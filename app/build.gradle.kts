@@ -1,4 +1,4 @@
-plugins { id("com.android.application"); id("org.jetbrains.kotlin.android"); id("com.google.devtools.ksp") }
+plugins { id("com.android.application"); id("org.jetbrains.kotlin.android"); id("org.jetbrains.kotlin.plugin.compose"); id("com.google.devtools.ksp") }
 
 android { namespace = "com.zui.notes"; compileSdk = 35
     defaultConfig { applicationId = "com.zui.notes"; minSdk = 24; targetSdk = 35; versionCode = 1; versionName = "1.0.0" }
