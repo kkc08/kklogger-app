@@ -1,2 +1,32 @@
-# kklogger-app
-we are gonna build an app using github workflow 
+# Notepad for Android
+
+Native Kotlin + Jetpack Compose app with application ID `com.zui.notes` and display name **Notepad**. The launcher artwork comes from `zuinnotes.webp` in this repository.
+
+## Current scope
+
+The app is designed to work locally: notes use a Room SQLite database; no login or server is needed. Settings allow optional server URL, API key, bot ID, and connector values, stored using Android Keystore-backed encrypted preferences. These integration values are blank by default and this build does not transmit them. See [CHANGELOG.md](CHANGELOG.md) for feature parity and the next-phase plan.
+
+The supplied `batch (1).zip` was used as a feature reference. The app implements local notes with gallery/photo attachments and on-device ML Kit OCR, a Room-persisted 24-hour calendar, a basic focus timer, and integration settings. It does **not** claim full parity for video recording/uploads, remote authentication/admin, Hermes proxy, drawing, or background sync. Those server-dependent or device-intensive features are documented as remaining work in the changelog.
+
+## Build APK
+
+GitHub Actions workflow `.github/workflows/android-apk.yml` runs `assembleDebug` and publishes the `Notepad-debug-apk` artifact. Trigger it by pushing a branch, opening a pull request, or selecting **Build Android APK → Run workflow** in GitHub Actions.
+
+Local build requirements: JDK 17, Android SDK platform 35/build tools 35, Gradle 8.9.
+
+```sh
+gradle assembleDebug
+```
+
+Output: `app/build/outputs/apk/debug/app-debug.apk`. The debug APK is unsigned for release distribution. For a Play Store release, configure signing secrets in CI and use a separately reviewed release workflow; never commit keystores or credentials.
+
+## Security and local-first behavior
+
+- There are no embedded server credentials, bot IDs, API keys, or operational credentials from the reference ZIP.
+- API key/bot ID/connector preferences are encrypted at rest using Android Keystore-backed AndroidX Security storage.
+- Saving a server URL or key currently does not enable network access, sync, or uploads. The next-phase proposal for a server API key is deliberately low priority and is in `CHANGELOG.md`.
+- Any future remote integration must use HTTPS, least privilege, explicit opt-in, revocation/rotation, and should not rely on an API key embedded in the APK (extractable by users).
+
+## Project notes
+
+The decision rationale and action log are in [docs/DECISIONS_AND_ACTION_LOG.md](docs/DECISIONS_AND_ACTION_LOG.md). Local build could not be run in the implementation sandbox because Java, Gradle, and Android SDK are absent; use CI to verify the APK.
