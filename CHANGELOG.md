@@ -6,12 +6,12 @@
 |---|---|---|
 | Notes, search, tags, create/edit/delete | Implemented with Room SQLite | Fully on-device; gallery/photo attachments, camera still capture, on-device OCR, and persisted freehand sketches are supported. Book hierarchy is a separate local library section. |
 | 24-slot daily calendar, previous/next day, inline edits | Implemented with Room persistence keyed by ISO calendar date | Entries survive app restarts; database migration added.
-| Study recorder/session setup | Local focus session, Economy/Standard/Sharp selector, quick break timer, and Room-backed session history | It is a focus timer, not camera/microphone/video recording; media capture and uploads remain unimplemented. |
+| Study recorder/session setup | Local focus session, presets, quick break timer, Room-backed history, and still-external-camera video capture saved into a study session | Video recording is delegated to Android's installed camera app; no in-app camera compositor, continuous background service, auto-splitting, or upload queue yet. |
 | Settings / server URL | Implemented, optional | Does not initiate sync in this phase. |
 | Server API key, bot ID, connectors | Implemented with encrypted settings storage | Empty by default; values are not sent anywhere by this local-only build. |
 | Remote authentication and admin approval/user management | Implemented as optional HTTPS flows | Sign-in/registration and admin approval/rejection/deletion use the reference API; JWT is stored in encrypted preferences. Requires configured server and appropriate account role. |
 | Gallery/photo, camera still capture, OCR, sketch | Implemented locally | Photo picker/camera capture, ML Kit OCR appending to note content, and normalized touch drawing saved with each note. |
-| Study video capture, breaks, background recording, split uploads, Telegram | Not implemented | Requires foreground-service lifecycle and extensive device testing; do not interpret the timer as full recording parity. |
+| Study video capture, breaks, background recording, split uploads, Telegram | External camera capture and local break tracking implemented; background/queue integrations remain unimplemented | The app launches the device camera to save a video with a local study record. Reliable background capture, automatic split, resumable upload, and Telegram delivery still need native service/WorkManager implementation and device tests. |
 | Hermes assistant chat | Implemented as optional remote API call | Calls `/api/hermes/chat` over HTTPS with the signed-in bearer token. Full Hermes web UI/proxy WebView is not included. |
 | Import/export, background sync, conflict handling | Not implemented | Local data should remain independent until a versioned backup/sync format is defined. |
 

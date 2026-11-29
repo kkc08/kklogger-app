@@ -8,6 +8,7 @@ import java.io.FileOutputStream
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.FileProvider
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -56,6 +57,7 @@ import androidx.activity.result.PickVisualMediaRequest
 data class Note(@PrimaryKey val id: String = UUID.randomUUID().toString(), val title: String, val body: String, val tags: String = "", val updated: Long = System.currentTimeMillis(), val imageUri: String? = null, val drawingData: String? = null)
 @Dao interface NoteDao {
     @Query("SELECT * FROM notes ORDER BY updated DESC") fun observe(): kotlinx.coroutines.flow.Flow<List<Note>>
+    @Query("SELECT * FROM notes") suspend fun all(): List<Note>
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun put(note: Note)
     @Query("DELETE FROM notes WHERE id=:id") suspend fun delete(id: String)
 }
@@ -63,6 +65,7 @@ data class Note(@PrimaryKey val id: String = UUID.randomUUID().toString(), val t
 data class CalendarEntry(val date: String, val hour: Int, val text: String)
 @Dao interface CalendarDao {
     @Query("SELECT * FROM calendar_entries WHERE date=:date") fun observeDay(date: String): kotlinx.coroutines.flow.Flow<List<CalendarEntry>>
+    @Query("SELECT * FROM calendar_entries") suspend fun all(): List<CalendarEntry>
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun put(entry: CalendarEntry)
     @Query("DELETE FROM calendar_entries WHERE date=:date AND hour=:hour") suspend fun delete(date: String, hour: Int)
 }
@@ -70,16 +73,18 @@ data class CalendarEntry(val date: String, val hour: Int, val text: String)
 data class LibraryItem(@PrimaryKey val id: String = UUID.randomUUID().toString(), val name: String, val type: String, val parentId: String? = null)
 @Dao interface LibraryDao {
     @Query("SELECT * FROM library_items ORDER BY name COLLATE NOCASE") fun observe(): kotlinx.coroutines.flow.Flow<List<LibraryItem>>
+    @Query("SELECT * FROM library_items") suspend fun all(): List<LibraryItem>
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun put(item: LibraryItem)
     @Query("DELETE FROM library_items WHERE id=:id OR parentId=:id") suspend fun deleteTree(id: String)
 }
 @Entity(tableName = "study_sessions")
-data class StudySession(@PrimaryKey val id: String = UUID.randomUUID().toString(), val title: String, val startedAt: Long, val endedAt: Long, val breakSeconds: Long = 0)
+data class StudySession(@PrimaryKey val id: String = UUID.randomUUID().toString(), val title: String, val startedAt: Long, val endedAt: Long, val breakSeconds: Long = 0, val videoUri: String? = null)
 @Dao interface SessionDao {
     @Query("SELECT * FROM study_sessions ORDER BY startedAt DESC") fun observe(): kotlinx.coroutines.flow.Flow<List<StudySession>>
+    @Query("SELECT * FROM study_sessions") suspend fun all(): List<StudySession>
     @Insert suspend fun put(session: StudySession)
 }
-@Database(entities = [Note::class, CalendarEntry::class, LibraryItem::class, StudySession::class], version = 5, exportSchema = true)
+@Database(entities = [Note::class, CalendarEntry::class, LibraryItem::class, StudySession::class], version = 6, exportSchema = true)
 abstract class NotesDb : RoomDatabase() { abstract fun notes(): NoteDao; abstract fun calendar(): CalendarDao; abstract fun library(): LibraryDao; abstract fun sessions(): SessionDao }
 private val MIGRATION_1_2 = object : androidx.room.migration.Migration(1, 2) {
     override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
@@ -98,11 +103,14 @@ private val MIGRATION_4_5 = object : androidx.room.migration.Migration(4, 5) {
         db.execSQL("CREATE TABLE IF NOT EXISTS study_sessions (id TEXT NOT NULL PRIMARY KEY, title TEXT NOT NULL, startedAt INTEGER NOT NULL, endedAt INTEGER NOT NULL, breakSeconds INTEGER NOT NULL)")
     }
 }
+private val MIGRATION_5_6 = object : androidx.room.migration.Migration(5, 6) {
+    override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) { db.execSQL("ALTER TABLE study_sessions ADD COLUMN videoUri TEXT") }
+}
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val db = Room.databaseBuilder(applicationContext, NotesDb::class.java, "notepad.db").addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5).build()
+        val db = Room.databaseBuilder(applicationContext, NotesDb::class.java, "notepad.db").addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6).build()
         val master = MasterKey.Builder(this).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build()
         val secure = EncryptedSharedPreferences.create(this, "private_settings", master, EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV, EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM)
         setContent { Notepad(db.notes(), db.calendar(), db.library(), db.sessions(), secure) }
@@ -153,7 +161,7 @@ private suspend fun serverJson(baseUrl: String, path: String, method: String = "
                 }
                 Spacer(Modifier.height(16.dp))
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("Notes", "Calendar", "Study", "Books", "Account", "Admin", "Hermes", "Settings").forEach { name -> FilterChip(selected = tab == name, onClick = { tab = name }, label = { Text(name) }, leadingIcon = if (name == "Notes") ({ Icon(Icons.Default.EditNote, null, Modifier.size(18.dp)) }) else null) }
+                    listOf("Notes", "Calendar", "Study", "Books", "Account", "Admin", "Hermes", "Data", "Settings").forEach { name -> FilterChip(selected = tab == name, onClick = { tab = name }, label = { Text(name) }, leadingIcon = if (name == "Notes") ({ Icon(Icons.Default.EditNote, null, Modifier.size(18.dp)) }) else null) }
                 }
             }
         }, floatingActionButton = { if (tab == "Notes") FloatingActionButton(onClick = { edit = null; showEditor = true }, containerColor = accent, contentColor = Color.White) { Icon(Icons.Default.Add, "New note") } }) { pad ->
@@ -184,6 +192,7 @@ private suspend fun serverJson(baseUrl: String, path: String, method: String = "
                     "Account" -> RemoteAccountScreen(serverUrl, accountToken, accountName, isAdmin, onSignedIn = { token, user, admin -> accountToken = token; accountName = user; isAdmin = admin; secure.edit().putString("access_token", token).putString("account_name", user).putBoolean("is_admin", admin).apply() }, onSignedOut = { accountToken = ""; accountName = ""; isAdmin = false; secure.edit().remove("access_token").remove("account_name").remove("is_admin").apply() })
                     "Admin" -> AdminScreen(serverUrl, accountToken, isAdmin)
                     "Hermes" -> HermesScreen(serverUrl, accountToken)
+                    "Data" -> DataToolsScreen(dao, calendarDao, libraryDao, sessionDao)
                     else -> SettingsScreen(serverUrl, { serverUrl = it; secure.edit().putString("server_url", it).apply() }, apiKey, { apiKey = it; secure.edit().putString("api_key", it).apply() }, botId, { botId = it; secure.edit().putString("bot_id", it).apply() }, connectors, { connectors = it; secure.edit().putString("connectors", it).apply() }, keyVisible, { keyVisible = it })
                 }
             }
@@ -271,7 +280,8 @@ private fun encodeStrokes(strokes: List<List<Offset>>): String = strokes.joinToS
     val context = LocalContext.current
     val sessions by dao.observe().collectAsState(initial = emptyList())
     val scope = rememberCoroutineScope()
-    var title by remember { mutableStateOf("") }; var preset by remember { mutableStateOf("Standard") }; var start by remember { mutableLongStateOf(0L) }; var breakUntil by remember { mutableLongStateOf(0L) }; var breaks by remember { mutableLongStateOf(0L) }; var tick by remember { mutableLongStateOf(System.currentTimeMillis()) }; var showBreak by remember { mutableStateOf(false) }
+    var title by remember { mutableStateOf("") }; var preset by remember { mutableStateOf("Standard") }; var start by remember { mutableLongStateOf(0L) }; var breakUntil by remember { mutableLongStateOf(0L) }; var breaks by remember { mutableLongStateOf(0L) }; var tick by remember { mutableLongStateOf(System.currentTimeMillis()) }; var showBreak by remember { mutableStateOf(false) }; var recordedVideo by remember { mutableStateOf<String?>(null) }; var status by remember { mutableStateOf("") }
+    val videoCapture = rememberLauncherForActivityResult(ActivityResultContracts.CaptureVideo()) { success -> status = if (success && recordedVideo != null) "Video saved with this study session." else "Video capture cancelled." }
     LaunchedEffect(start, breakUntil) { while (start != 0L) { tick = System.currentTimeMillis(); kotlinx.coroutines.delay(1000) } }
     val active = start != 0L
     val elapsed = if (active) ((tick - start) / 1000).coerceAtLeast(0) else 0
@@ -287,11 +297,13 @@ private fun encodeStrokes(strokes: List<List<Offset>>): String = strokes.joinToS
             Text(if (onBreak) "BREAK · ${((breakUntil - tick).coerceAtLeast(0) / 60000)} min left" else "FOCUS · ${elapsed / 60} min ${elapsed % 60} sec", color = accent, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = { showBreak = true }, enabled = !onBreak) { Icon(Icons.Default.Coffee, null); Text(" Break") }
-                Button(onClick = { val ended = System.currentTimeMillis(); scope.launch { dao.put(StudySession(title = title.ifBlank { "Study session" }, startedAt = start, endedAt = ended, breakSeconds = breaks)) }; start = 0; breakUntil = 0; title = "" }, modifier = Modifier.weight(1f)) { Icon(Icons.Default.Stop, null); Text(" End session") }
+                OutlinedButton(onClick = { try { val dir = File(context.filesDir, "recordings").apply { mkdirs() }; val file = File(dir, "study-${System.currentTimeMillis()}.mp4"); val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file); recordedVideo = uri.toString(); videoCapture.launch(uri) } catch (e: Exception) { status = e.message ?: "Could not launch camera" } }) { Icon(Icons.Default.Videocam, null); Text(" Video") }
+                Button(onClick = { val ended = System.currentTimeMillis(); scope.launch { dao.put(StudySession(title = title.ifBlank { "Study session" }, startedAt = start, endedAt = ended, breakSeconds = breaks, videoUri = recordedVideo)) }; start = 0; breakUntil = 0; title = ""; recordedVideo = null }, modifier = Modifier.weight(1f)) { Icon(Icons.Default.Stop, null); Text(" End session") }
             }
         } else Button(onClick = { start = System.currentTimeMillis(); breaks = 0; breakUntil = 0 }, modifier = Modifier.fillMaxWidth()) { Icon(Icons.Default.PlayArrow, null); Text(" Start study session") }
+        if (status.isNotBlank()) Text(status, color = accent, style = MaterialTheme.typography.bodySmall)
         Text("SESSION HISTORY · ${sessions.size}", color = muted, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 8.dp))
-        sessions.take(12).forEach { s -> Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(16.dp)) { Column(Modifier.fillMaxWidth().padding(14.dp)) { Text(s.title, fontWeight = FontWeight.Bold); Text("${((s.endedAt - s.startedAt).coerceAtLeast(0) / 60000)} min · ${java.text.SimpleDateFormat("MMM d, h:mm a", java.util.Locale.getDefault()).format(java.util.Date(s.startedAt))} · ${s.breakSeconds / 60} min breaks", color = muted, style = MaterialTheme.typography.bodySmall) } } }
+        sessions.take(12).forEach { s -> Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(16.dp)) { Column(Modifier.fillMaxWidth().padding(14.dp)) { Text(s.title, fontWeight = FontWeight.Bold); Text("${((s.endedAt - s.startedAt).coerceAtLeast(0) / 60000)} min · ${java.text.SimpleDateFormat("MMM d, h:mm a", java.util.Locale.getDefault()).format(java.util.Date(s.startedAt))} · ${s.breakSeconds / 60} min breaks", color = muted, style = MaterialTheme.typography.bodySmall); if (s.videoUri != null) TextButton(onClick = { try { context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse(s.videoUri), "video/mp4").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)) } catch (_: Exception) { status = "No video player available" } }) { Text("Play saved video") } } } }
     }
     if (showBreak) AlertDialog(onDismissRequest = { showBreak = false }, title = { Text("Take a break") }, text = { Column { Text("Choose a break duration.", color = muted); Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) { listOf(5, 10, 15, 30).forEach { mins -> TextButton(onClick = { breakUntil = System.currentTimeMillis() + mins * 60_000L; breaks += mins * 60L; showBreak = false }) { Text("${mins}m") } } } } }, confirmButton = { TextButton(onClick = { showBreak = false }) { Text("Cancel") } })
 }

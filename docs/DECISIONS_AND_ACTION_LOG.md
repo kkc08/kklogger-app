@@ -23,7 +23,7 @@ This file records observable project decisions and their rationale; it is not a 
 - Added the supplied `zuinnotes.webp` as launcher icon and configured application identity.
 - Added GitHub Actions workflow to build and upload the debug APK artifact.
 - Added this decision/action record and a feature mapping/roadmap in `CHANGELOG.md`.
-- Expanded app capabilities in response to follow-ups: persisted calendar entries using Room and schema migrations; added photo picker and still-photo capture, on-device ML Kit OCR, freehand touch sketches, local book/chapter/subtopic hierarchy, local study session history and break timer. Updated feature documentation to distinguish remaining server-dependent and media-intensive work.
+- Expanded app capabilities in response to follow-ups: persisted calendar entries using Room and schema migrations; added photo picker/still capture, on-device ML Kit OCR, freehand sketches, local book hierarchy, study history/breaks, external camera video capture, local JSON export/restore, and opt-in HTTPS login/registration/admin/Hermes API operations. Updated feature documentation to distinguish remaining background media/sync and non-API proxy work.
 
 ## Validation notes
 
