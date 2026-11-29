@@ -31,7 +31,7 @@ jobs:
       - name: Assemble debug APK
         run: |
           set -o pipefail
-          gradle assembleDebug --stacktrace --console=plain 2>&1 | tee build.log
+          ./gradlew assembleDebug --stacktrace --console=plain 2>&1 | tee build.log
       - name: Surface compiler diagnostics
         if: failure()
         run: |

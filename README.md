@@ -12,10 +12,10 @@ The supplied `batch (1).zip` was used as a feature reference. The app implements
 
 GitHub Actions workflow `.github/workflows/android-apk.yml` runs `assembleDebug` and publishes the `Notepad-debug-apk` artifact. Trigger it by pushing a branch, opening a pull request, or selecting **Build Android APK → Run workflow** in GitHub Actions.
 
-Local build requirements: JDK 17, Android SDK platform 35/build tools 35, Gradle 8.9.
+Local build requirements: JDK 17 and Android SDK platform 35/build tools 35. The checked-in Gradle wrapper downloads the pinned Gradle 8.9 distribution automatically.
 
 ```sh
-gradle assembleDebug
+./gradlew assembleDebug
 ```
 
 Output: `app/build/outputs/apk/debug/app-debug.apk`. The debug APK is unsigned for release distribution. For a Play Store release, configure signing secrets in CI and use a separately reviewed release workflow; never commit keystores or credentials.
