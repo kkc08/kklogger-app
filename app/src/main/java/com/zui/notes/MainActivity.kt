@@ -129,8 +129,8 @@ private val accent = Color(0xFF286A54)
                     Surface(color = Color(0xFFE5F0E9), shape = RoundedCornerShape(30.dp)) { Text("●  ON DEVICE", Modifier.padding(horizontal = 11.dp, vertical = 8.dp), color = accent, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold) }
                 }
                 Spacer(Modifier.height(16.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) { listOf("Notes", "Calendar", "Study", "Books", "Settings").forEach { name -> FilterChip(selected = tab == name, onClick = { tab = name }, label = { Text(name) }, leadingIcon = if (name == "Notes") ({ Icon(Icons.Default.EditNote, null, Modifier.size(18.dp)) }) else null) }
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("Notes", "Calendar", "Study", "Books", "Settings").forEach { name -> FilterChip(selected = tab == name, onClick = { tab = name }, label = { Text(name) }, leadingIcon = if (name == "Notes") ({ Icon(Icons.Default.EditNote, null, Modifier.size(18.dp)) }) else null) }
                 }
             }
         }, floatingActionButton = { if (tab == "Notes") FloatingActionButton(onClick = { edit = null; showEditor = true }, containerColor = accent, contentColor = Color.White) { Icon(Icons.Default.Add, "New note") } }) { pad ->
