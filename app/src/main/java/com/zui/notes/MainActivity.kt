@@ -211,7 +211,7 @@ private val accent = Color(0xFF286A54)
             OutlinedTextField(server, setServer, Modifier.fillMaxWidth(), label = { Text("Optional server URL") }, singleLine = true)
             OutlinedTextField(key, setKey, Modifier.fillMaxWidth(), label = { Text("Server API key") }, singleLine = true, visualTransformation = if (visible) androidx.compose.ui.text.input.VisualTransformation.None else androidx.compose.ui.text.input.PasswordVisualTransformation(), trailingIcon = { IconButton(onClick = { setVisible(!visible) }) { Icon(if (visible) Icons.Default.VisibilityOff else Icons.Default.Visibility, "Toggle visibility") } })
             OutlinedTextField(bot, setBot, Modifier.fillMaxWidth(), label = { Text("Bot ID / chat ID") }, singleLine = true, visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation())
-            OutlinedTextField(connectors, setConnectors, Modifier.fillMaxWidth(), label = { Text("Connectors (comma-separated)"), }, placeholder = { Text("Telegram, Hermes…") })
+            OutlinedTextField(connectors, setConnectors, Modifier.fillMaxWidth(), label = { Text("Connectors (comma-separated)") }, placeholder = { Text("Telegram, Hermes…") })
             Text("Credentials are never shipped as defaults. Treat API keys as secrets; avoid sharing device backups.", color = muted, style = MaterialTheme.typography.bodySmall)
         } }
         Card(shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = Color.White)) { Column(Modifier.padding(18.dp)) { Text("Offline status", fontWeight = FontWeight.Bold); Text("Local notes & calendar · active\nRemote sync · off until configured", color = muted) } }
