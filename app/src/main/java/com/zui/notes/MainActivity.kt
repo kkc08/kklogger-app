@@ -44,6 +44,11 @@ import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import kotlinx.coroutines.launch
 import java.util.UUID
+import java.net.HttpURLConnection
+import java.net.URL
+import org.json.JSONObject
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import coil.compose.AsyncImage
 import androidx.activity.result.PickVisualMediaRequest
 
@@ -108,6 +113,21 @@ private val ink = Color(0xFF162522)
 private val muted = Color(0xFF68716D)
 private val accent = Color(0xFF286A54)
 
+private suspend fun serverJson(baseUrl: String, path: String, method: String = "GET", token: String? = null, body: JSONObject? = null): JSONObject = withContext(Dispatchers.IO) {
+    val base = baseUrl.trim().trimEnd('/')
+    require(base.startsWith("https://", true)) { "Use an HTTPS server URL for account and Hermes features." }
+    val connection = (URL(base + path).openConnection() as HttpURLConnection).apply { requestMethod = method; connectTimeout = 12000; readTimeout = 130000; setRequestProperty("Accept", "application/json"); token?.takeIf { it.isNotBlank() }?.let { setRequestProperty("Authorization", "Bearer $it") } }
+    try {
+        if (body != null) { connection.doOutput = true; connection.setRequestProperty("Content-Type", "application/json"); connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) } }
+        val code = connection.responseCode
+        val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+        val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+        val result = try { JSONObject(text) } catch (_: Exception) { JSONObject().put("message", text.ifBlank { "HTTP $code" }) }
+        if (code !in 200..299) throw IllegalStateException(result.optString("detail", result.optString("message", "Request failed (HTTP $code)")))
+        result
+    } finally { connection.disconnect() }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable fun Notepad(dao: NoteDao, calendarDao: CalendarDao, libraryDao: LibraryDao, sessionDao: SessionDao, secure: android.content.SharedPreferences) {
     var tab by remember { mutableStateOf("Notes") }
@@ -121,6 +141,9 @@ private val accent = Color(0xFF286A54)
     var botId by remember { mutableStateOf(secure.getString("bot_id", "") ?: "") }
     var connectors by remember { mutableStateOf(secure.getString("connectors", "") ?: "") }
     var keyVisible by remember { mutableStateOf(false) }
+    var accountToken by remember { mutableStateOf(secure.getString("access_token", "") ?: "") }
+    var accountName by remember { mutableStateOf(secure.getString("account_name", "") ?: "") }
+    var isAdmin by remember { mutableStateOf(secure.getBoolean("is_admin", false)) }
     MaterialTheme(colorScheme = lightColorScheme(primary = accent, background = Color(0xFFF7F8F5), surface = Color.White, onSurface = ink)) {
         Scaffold(containerColor = Color(0xFFF7F8F5), topBar = {
             Column(Modifier.fillMaxWidth().background(Color(0xFFF7F8F5)).padding(horizontal = 22.dp, vertical = 18.dp)) {
@@ -130,7 +153,7 @@ private val accent = Color(0xFF286A54)
                 }
                 Spacer(Modifier.height(16.dp))
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("Notes", "Calendar", "Study", "Books", "Settings").forEach { name -> FilterChip(selected = tab == name, onClick = { tab = name }, label = { Text(name) }, leadingIcon = if (name == "Notes") ({ Icon(Icons.Default.EditNote, null, Modifier.size(18.dp)) }) else null) }
+                    listOf("Notes", "Calendar", "Study", "Books", "Account", "Admin", "Hermes", "Settings").forEach { name -> FilterChip(selected = tab == name, onClick = { tab = name }, label = { Text(name) }, leadingIcon = if (name == "Notes") ({ Icon(Icons.Default.EditNote, null, Modifier.size(18.dp)) }) else null) }
                 }
             }
         }, floatingActionButton = { if (tab == "Notes") FloatingActionButton(onClick = { edit = null; showEditor = true }, containerColor = accent, contentColor = Color.White) { Icon(Icons.Default.Add, "New note") } }) { pad ->
@@ -158,6 +181,9 @@ private val accent = Color(0xFF286A54)
                     "Calendar" -> CalendarScreen(calendarDao)
                     "Study" -> StudyScreen(sessionDao)
                     "Books" -> BooksScreen(libraryDao)
+                    "Account" -> RemoteAccountScreen(serverUrl, accountToken, accountName, isAdmin, onSignedIn = { token, user, admin -> accountToken = token; accountName = user; isAdmin = admin; secure.edit().putString("access_token", token).putString("account_name", user).putBoolean("is_admin", admin).apply() }, onSignedOut = { accountToken = ""; accountName = ""; isAdmin = false; secure.edit().remove("access_token").remove("account_name").remove("is_admin").apply() })
+                    "Admin" -> AdminScreen(serverUrl, accountToken, isAdmin)
+                    "Hermes" -> HermesScreen(serverUrl, accountToken)
                     else -> SettingsScreen(serverUrl, { serverUrl = it; secure.edit().putString("server_url", it).apply() }, apiKey, { apiKey = it; secure.edit().putString("api_key", it).apply() }, botId, { botId = it; secure.edit().putString("bot_id", it).apply() }, connectors, { connectors = it; secure.edit().putString("connectors", it).apply() }, keyVisible, { keyVisible = it })
                 }
             }
@@ -303,7 +329,78 @@ private fun encodeStrokes(strokes: List<List<Offset>>): String = strokes.joinToS
     AlertDialog(onDismissRequest = onDismiss, title = { Text("Add $label") }, text = { OutlinedTextField(name, { name = it }, label = { Text("$label name") }, singleLine = true) }, confirmButton = { TextButton(onClick = { if (name.isNotBlank()) onSave(name.trim()) }, enabled = name.isNotBlank()) { Text("Save") } }, dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } })
 }
 
-@Composable private fun SettingsScreen( server: String, setServer: (String) -> Unit, key: String, setKey: (String) -> Unit, bot: String, setBot: (String) -> Unit, connectors: String, setConnectors: (String) -> Unit, visible: Boolean, setVisible: (Boolean) -> Unit) {
+@Composable private fun RemoteAccountScreen(server: String, token: String, username: String, isAdmin: Boolean, onSignedIn: (String, String, Boolean) -> Unit, onSignedOut: () -> Unit) {
+    var user by remember { mutableStateOf("") }; var password by remember { mutableStateOf("") }; var status by remember { mutableStateOf("") }; var busy by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text("ACCOUNT", color = muted, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+        Text("Optional server account", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+        Text("Local notes work without an account. The configured HTTPS server is used only for sign-in, account requests and opt-in remote features.", color = muted)
+        if (server.isBlank()) Text("Set an HTTPS Server URL in Settings first.", color = Color(0xFF9A5428))
+        if (token.isNotBlank()) {
+            Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(18.dp)) { Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { Text("Signed in as $username", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold); Text(if (isAdmin) "Administrator access" else "Standard account", color = muted); Button(onClick = { onSignedOut(); status = "Signed out on this device." }, modifier = Modifier.fillMaxWidth()) { Text("Sign out") } } }
+        } else {
+            OutlinedTextField(user, { user = it }, Modifier.fillMaxWidth(), label = { Text("Username") }, singleLine = true)
+            OutlinedTextField(password, { password = it }, Modifier.fillMaxWidth(), label = { Text("Password") }, singleLine = true, visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation())
+            Button(enabled = server.isNotBlank() && user.isNotBlank() && password.isNotBlank() && !busy, onClick = { scope.launch {
+                busy = true; status = "Signing in…"
+                try { val login = serverJson(server, "/api/auth/login", "POST", body = JSONObject().put("username", user).put("password", password)); val access = login.getString("access_token"); val me = serverJson(server, "/api/auth/me", token = access); onSignedIn(access, me.optString("username", user), me.optBoolean("is_admin")); password = ""; status = "Signed in successfully." }
+                catch (e: Exception) { status = e.message ?: "Sign in failed" } finally { busy = false }
+            } }, modifier = Modifier.fillMaxWidth()) { Text(if (busy) "Please wait…" else "Sign in") }
+            OutlinedButton(enabled = server.isNotBlank() && user.isNotBlank() && password.length >= 8 && !busy, onClick = { scope.launch {
+                busy = true; status = "Submitting registration…"
+                try { val result = serverJson(server, "/api/auth/register", "POST", body = JSONObject().put("username", user).put("password", password)); status = result.optString("message", "Registration submitted. Await admin approval."); password = "" }
+                catch (e: Exception) { status = e.message ?: "Registration failed" } finally { busy = false }
+            } }, modifier = Modifier.fillMaxWidth()) { Text("Register (approval may be required)") }
+            Text("Use at least 8 characters. Only send credentials to a server you trust.", color = muted, style = MaterialTheme.typography.bodySmall)
+        }
+        if (status.isNotBlank()) Text(status, color = if (status.contains("fail", true) || status.contains("error", true)) Color(0xFF9B342C) else accent)
+    }
+}
+
+@Composable private fun AdminScreen(server: String, token: String, isAdmin: Boolean) {
+    val scope = rememberCoroutineScope(); var output by remember { mutableStateOf("") }; var busy by remember { mutableStateOf(false) }; var users by remember { mutableStateOf(listOf<JSONObject>()) }; var deleteUser by remember { mutableStateOf<JSONObject?>(null) }
+    fun load(path: String, action: String = "GET", userId: String? = null) {
+        scope.launch { busy = true; try { val result = serverJson(server, if (userId == null) path else path + userId, action, token); val list = result.optJSONArray("users"); users = if (list == null) emptyList() else (0 until list.length()).mapNotNull { list.optJSONObject(it) }; output = if (list == null) result.toString(2) else "Loaded ${users.size} users." } catch (e: Exception) { output = e.message ?: "Request failed"; users = emptyList() } finally { busy = false } }
+    }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text("ADMIN CONSOLE", color = muted, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+        Text("User management", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+        if (token.isBlank()) Text("Sign in using Account first.", color = muted)
+        else if (!isAdmin) Text("Your server account does not have admin privileges.", color = muted)
+        else {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { OutlinedButton(onClick = { load("/api/admin/pending-users") }, enabled = !busy) { Text("Pending") }; Button(onClick = { load("/api/admin/all-users") }, enabled = !busy) { Text("All users") } }
+            users.forEach { row ->
+                val uid = row.optString("id"); val state = row.optString("status", "pending")
+                Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(16.dp)) { Column(Modifier.fillMaxWidth().padding(14.dp)) {
+                    Text(row.optString("username", "User $uid"), fontWeight = FontWeight.Bold)
+                    Text("${state.uppercase()}${if (row.optBoolean("is_admin")) " · ADMIN" else ""}", color = muted, style = MaterialTheme.typography.labelSmall)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (state == "pending") { TextButton(onClick = { load("/api/admin/approve-user/", "POST", uid) }, enabled = !busy) { Text("Approve") }; TextButton(onClick = { load("/api/admin/reject-user/", "POST", uid) }, enabled = !busy) { Text("Reject") } }
+                        TextButton(onClick = { deleteUser = row }) { Text("Delete", color = Color(0xFF9B342C)) }
+                    }
+                } }
+            }
+            if (output.isNotBlank()) Text(output, style = MaterialTheme.typography.bodySmall, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
+        }
+        if (server.isBlank()) Text("Configure an HTTPS Server URL in Settings.", color = muted)
+    }
+    deleteUser?.let { row -> AlertDialog(onDismissRequest = { deleteUser = null }, title = { Text("Delete ${row.optString("username")}? ") }, text = { Text("This removes their remote service account and server data. This cannot be undone.") }, confirmButton = { TextButton(onClick = { val uid = row.optString("id"); deleteUser = null; scope.launch { busy = true; try { serverJson(server, "/api/admin/user/$uid", "DELETE", token); output = "Deleted user $uid."; users = users.filterNot { it.optString("id") == uid } } catch (e: Exception) { output = e.message ?: "Delete failed" } finally { busy = false } } }) { Text("Delete", color = Color(0xFF9B342C)) } }, dismissButton = { TextButton(onClick = { deleteUser = null }) { Text("Cancel") } }) }
+}
+
+@Composable private fun HermesScreen(server: String, token: String) {
+    val scope = rememberCoroutineScope(); var message by remember { mutableStateOf("") }; var answer by remember { mutableStateOf("") }; var busy by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text("HERMES", color = muted, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+        Text("Ask your connected agent", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+        Text("This feature requires your configured HTTPS server and a valid signed-in account.", color = muted)
+        OutlinedTextField(message, { message = it }, Modifier.fillMaxWidth(), label = { Text("Message") }, minLines = 3, enabled = !busy)
+        Button(enabled = server.isNotBlank() && token.isNotBlank() && message.isNotBlank() && !busy, onClick = { val request = message.trim(); scope.launch { busy = true; answer = "Waiting for Hermes…"; try { val result = serverJson(server, "/api/hermes/chat", "POST", token, JSONObject().put("message", request)); answer = result.optString("response", result.toString()); message = "" } catch (e: Exception) { answer = e.message ?: "Hermes request failed" } finally { busy = false } } }, modifier = Modifier.fillMaxWidth()) { Text(if (busy) "Waiting…" else "Send to Hermes") }
+        if (answer.isNotBlank()) Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(18.dp)) { Text(answer, Modifier.fillMaxWidth().padding(16.dp)) }
+    }
+}
+
+@Composable private fun SettingsScreen(server: String, setServer: (String) -> Unit, key: String, setKey: (String) -> Unit, bot: String, setBot: (String) -> Unit, connectors: String, setConnectors: (String) -> Unit, visible: Boolean, setVisible: (Boolean) -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(13.dp), modifier = Modifier.verticalScroll(rememberScrollState()).padding(bottom = 32.dp)) {
         Text("SETTINGS & PRIVACY", color = muted, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
         Card(shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = Color.White)) { Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {

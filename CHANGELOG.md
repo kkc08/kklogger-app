@@ -9,10 +9,10 @@
 | Study recorder/session setup | Local focus session, Economy/Standard/Sharp selector, quick break timer, and Room-backed session history | It is a focus timer, not camera/microphone/video recording; media capture and uploads remain unimplemented. |
 | Settings / server URL | Implemented, optional | Does not initiate sync in this phase. |
 | Server API key, bot ID, connectors | Implemented with encrypted settings storage | Empty by default; values are not sent anywhere by this local-only build. |
-| Authentication and admin approval | Not implemented | Account flows require a carefully scoped remote protocol and secure auth UX. |
+| Remote authentication and admin approval/user management | Implemented as optional HTTPS flows | Sign-in/registration and admin approval/rejection/deletion use the reference API; JWT is stored in encrypted preferences. Requires configured server and appropriate account role. |
 | Gallery/photo, camera still capture, OCR, sketch | Implemented locally | Photo picker/camera capture, ML Kit OCR appending to note content, and normalized touch drawing saved with each note. |
 | Study video capture, breaks, background recording, split uploads, Telegram | Not implemented | Requires foreground-service lifecycle and extensive device testing; do not interpret the timer as full recording parity. |
-| Hermes proxy / WebView | Not implemented | Requires server URL and authentication contract. |
+| Hermes assistant chat | Implemented as optional remote API call | Calls `/api/hermes/chat` over HTTPS with the signed-in bearer token. Full Hermes web UI/proxy WebView is not included. |
 | Import/export, background sync, conflict handling | Not implemented | Local data should remain independent until a versioned backup/sync format is defined. |
 
 ## Next phase (planned, intentionally not high priority)

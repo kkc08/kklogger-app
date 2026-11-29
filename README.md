@@ -4,7 +4,7 @@ Native Kotlin + Jetpack Compose app with application ID `com.zui.notes` and disp
 
 ## Current scope
 
-The app is designed to work locally: notes use a Room SQLite database; no login or server is needed. Settings allow optional server URL, API key, bot ID, and connector values, stored using Android Keystore-backed encrypted preferences. These integration values are blank by default and this build does not transmit them. See [CHANGELOG.md](CHANGELOG.md) for feature parity and the next-phase plan.
+The core app works locally without sign-in: notes, calendar, library, drawings, and study focus history use Room. Optional HTTPS Account, Admin, and Hermes features use the reference service API when a server is configured. Settings store the server URL and secrets in Android Keystore-backed encrypted preferences; no service request is made until the user explicitly signs in or sends a Hermes message. See [CHANGELOG.md](CHANGELOG.md) for feature mapping.
 
 The supplied `batch (1).zip` was used as a feature reference. The app implements local notes with gallery/camera-still attachments, on-device ML Kit OCR, freehand sketches, a Room-persisted 24-hour calendar, a local book/chapter/subtopic library, focus sessions with breaks and saved history, and integration settings. Full service parity is not complete: real video/audio study recording and uploads, remote authentication/admin, Hermes proxy, full database backup/restore, and background sync remain future work. See `CHANGELOG.md` for exact mappings.
 
