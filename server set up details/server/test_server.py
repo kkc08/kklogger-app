@@ -258,6 +258,38 @@ with TestClient(main.app) as client:
                 proc = subprocess.run([sys.executable, '-c', script], cwd=str(Path(__file__).parent), env=env, capture_output=True, text=True, timeout=30)
                 self.assertEqual(proc.returncode, 0, proc.stderr)
 
+    def test_crash_recovery_with_existing_wal_database(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            key = Path(tmp) / 'key'
+            key.write_bytes(Fernet.generate_key())
+            env = {**os.environ, 'NOTEPAD_DB': str(Path(tmp) / 'wal.db'), 'NOTEPAD_KEY_FILE': str(key)}
+            first = r'''
+import os, sqlite3
+import main
+c = sqlite3.connect(main.DB_PATH)
+assert c.execute('PRAGMA journal_mode=WAL').fetchone()[0] == 'wal'
+c.close()
+main.init_db()
+with main.db() as db:
+    assert db.execute('PRAGMA synchronous').fetchone()[0] == 2
+    db.execute('INSERT INTO users VALUES (?,?,?,?,?)', ('u','waluser','hash','user','approved'))
+c = sqlite3.connect(main.DB_PATH)
+c.execute('BEGIN IMMEDIATE')
+c.execute("UPDATE users SET username='uncommitted' WHERE id='u'")
+os._exit(0)
+'''
+            second = r'''
+import main
+with main.db() as db:
+    assert db.execute('PRAGMA journal_mode').fetchone()[0] == 'wal'
+    assert db.execute('PRAGMA synchronous').fetchone()[0] == 2
+    assert db.execute('PRAGMA integrity_check').fetchone()[0] == 'ok'
+    assert db.execute("SELECT username FROM users WHERE id='u'").fetchone()[0] == 'waluser'
+'''
+            for script in (first, second):
+                proc = subprocess.run([sys.executable, '-c', script], cwd=str(Path(__file__).parent), env=env, capture_output=True, text=True, timeout=30)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+
     def test_server_does_not_start_legacy_telegram_scheduler(self):
         # The phone is now the only sender; service startup must not create a sender.
         self.assertFalse(hasattr(main, 'scheduler'))
