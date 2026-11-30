@@ -117,6 +117,8 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(c.post(main.PREFIX + '/media', json=spec).status_code, 401)
         self.assertEqual(c.post(main.PREFIX + '/media', json=spec, headers=a).json()['received'], 0)
         self.assertEqual(c.get(path, headers=b).status_code, 404)
+        self.assertEqual(c.get(path + '/chunks/' + str(10 ** 30), headers=a).status_code, 422)
+        self.assertEqual(c.put(path + '/chunks/' + str(10 ** 30), headers=a, content=b'x').status_code, 422)
         self.assertEqual(c.get(path + '/chunks/0', headers=a).status_code, 404)
         incomplete = {'kind': 'study', 'id': 'incomplete-session', 'base_version': 0,
                       'data': {'title': 'x', 'startedAt': 1, 'endedAt': 2, 'breakSeconds': 0, 'media': spec}}

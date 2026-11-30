@@ -409,7 +409,7 @@ def media_status(media_id: str, current=Depends(user)):
 
 @app.put(PREFIX + '/media/{media_id}/chunks/{offset}')
 async def put_media_chunk(media_id: str, offset: int, request: Request, current=Depends(user)):
-    if offset < 0:
+    if not 0 <= offset <= MEDIA_MAX_FILE:
         raise HTTPException(422, 'Invalid offset')
     data = await request.body()
     if not data or len(data) > MEDIA_CHUNK:
@@ -464,6 +464,8 @@ def complete_media(media_id: str, current=Depends(user)):
 
 @app.get(PREFIX + '/media/{media_id}/chunks/{offset}')
 def get_media_chunk(media_id: str, offset: int, current=Depends(user)):
+    if not 0 <= offset <= MEDIA_MAX_FILE:
+        raise HTTPException(422, 'Invalid offset')
     with db() as c:
         row = c.execute('''SELECT m.size,m.digest,m.media_type,ch.data FROM media_objects m
           JOIN media_chunks ch ON ch.user_id=m.user_id AND ch.media_id=m.media_id
