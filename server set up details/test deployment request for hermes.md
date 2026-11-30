@@ -6,13 +6,13 @@ This is a **work-in-progress test deployment**, not a finished production releas
 
 ## Package to use
 
-Use the server ZIP from the immutable Git commit `28a261fcb5716be6f4648f3a9b970721f7fab3f0` on branch `arena/1b64e13a-kklogger-app`:
+Use the server ZIP from immutable commit `07e2fcce98ca62a60875cc882cadb70105e9e64f` on branch `arena/1b64e13a-kklogger-app`:
 
-https://github.com/kkc08/kklogger-app/blob/28a261fcb5716be6f4648f3a9b970721f7fab3f0/server%20set%20up%20details/notepad-server-package.zip
+https://github.com/kkc08/kklogger-app/blob/07e2fcce98ca62a60875cc882cadb70105e9e64f/server%20set%20up%20details/notepad-server-package.zip
 
-Expected SHA-256: `cdaadd71fd5b09597ed59075b2ebf415b13ef725ebb410335732b3a214dc7f23`.
+Expected SHA-256: `fb6bef95241241ee2c6dc4fddcef9766e4060428c4119384b2e2927feb09b858`.
 
-Verify the hash before extraction. The owner will build the matching Android source from this branch. The server has 11 passing local tests, including simulated process crashes; Android unit tests and debug APK build passed for commit `28a261f` in https://github.com/kkc08/kklogger-app/actions/runs/46454400005. No real-device, deployed-server, power-cut, Telegram or provider test has been performed.
+Verify the hash before extraction. This package supports book-view note placement and protects organized notes from older clients. The newer Android app blocks sync until the server has this capability; an older server rollback may lose placement and must not be used with newly organized records without a reviewed compatibility plan. The server has 12 passing local tests, including simulated process crashes. Android unit tests and debug APK build passed for `07e2fcc` at https://github.com/kkc08/kklogger-app/actions/runs/46500356947. No Room upgrade on a real device, multi-device sync, deployed-server, power-cut, Telegram or provider test has been performed.
 
 ## Deployment requirements
 
