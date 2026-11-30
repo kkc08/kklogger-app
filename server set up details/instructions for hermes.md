@@ -13,7 +13,7 @@ The Android app uses a fixed HTTPS origin, `https://kk.tail86341f.ts.net`, and a
 ```text
 Android online user -- HTTPS --> kk.tail86341f.ts.net (Tailscale Funnel)
                                     |
-                                    +--> localhost:8000 Notepad API (/api/notepad/v1)
+                                    +--> localhost:8925 Notepad API (/api/notepad/v1)
                                             +--> SQLite database
                                             +--> encrypted provider and bot credentials
 Android sender -- direct HTTPS --> Telegram (at Kerala midnight; previous day)
@@ -25,22 +25,28 @@ The server encrypts legacy provider API keys and bot tokens with a Fernet key ke
 
 The updated app holds its online session in memory through activity recreation, but the user must sign in again after process death. Sign out from Settings to revoke the current session; merely exiting to mode selection discards the app's copy but does not revoke the server session, which expires after seven days. An administrator password reset revokes all their sessions.
 
+## Existing deployment and requested port
+
+The owner reports that the current Notepad service uses **127.0.0.1:8003**, and requests migration to **127.0.0.1:8925**, not ports 8000, 8001, 8002 or other nearby ports used by other services. Confirm the current listener and verify that 8925 is free before proposing a change. Keep the working service and Funnel route untouched until the owner approves the migration, backups and rollback. Inspect existing Funnel/Serve configuration carefully; do not reset or overwrite unrelated/shared listeners. If 8925 is occupied or the required route cannot be changed without affecting another service, stop and ask the owner. The example below is for a new installation and must not be run blindly over the existing deployment.
+
+The current package does **not** yet implement automatic restoration of AI keys, Telegram tokens, photos/videos, books/library and study history. The owner requested these features; wait for their implementation, testing and a new migration plan before presenting the upgrade as complete.
+
 ## 2. Before installing
 
 1. Get the server package from the owner and extract it on the intended server. The package should contain the files listed above; never use a random older prototype. Do not extract untrusted archives as root.
 2. This guide assumes Debian/Ubuntu, systemd and a server that remains on. Adapt for other systems. You need administrator access to the host, Python **3.10 or newer**, `python3-venv`, `pip`, network access to PyPI, and Tailscale installed and connected. Install prerequisites according to your OS's official documentation. The owner must control this machine and its tailnet.
-3. Check existing services and ask permission before changing anything. In particular, do not replace an existing port 8000 service or alter an existing Funnel listener blindly:
+3. Check existing services and ask permission before changing anything. In particular, do not replace an existing port 8925 service or alter an existing Funnel listener blindly:
 
    ```sh
    tailscale version
    tailscale status
    tailscale serve status
    tailscale funnel status
-   sudo ss -ltnp | grep ':8000' || true
+   sudo ss -ltnp | grep ':8925' || true
    ```
 
    Verify the Tailscale DNS name of **this machine** is exactly `kk.tail86341f.ts.net`. If it is not, stop and ask the owner; the Android app is fixed to that name. Enable MagicDNS and HTTPS certificates and the node's Funnel permission if needed. Tailscale's official references: <https://tailscale.com/docs/features/tailscale-funnel> and <https://tailscale.com/docs/reference/tailscale-cli/funnel>.
-4. The following example assumes port 8000, `/opt/notepad-server`, `/var/lib/notepad`, `/etc/notepad`, and a new service account `notepad` are free. If any already exist, stop and adapt the service unit and every command consistently. Do not overwrite another service or its files.
+4. The following example assumes port 8925, `/opt/notepad-server`, `/var/lib/notepad`, `/etc/notepad`, and a new service account `notepad` are free. If any already exist, stop and adapt the service unit and every command consistently. Do not overwrite another service or its files.
 
 ## 3. Install and initialize on the server
 
@@ -76,7 +82,7 @@ sudo -u notepad env NOTEPAD_DB=/var/lib/notepad/notepad.db NOTEPAD_KEY_FILE=/etc
 
 `init-key` refuses to overwrite an existing key. The bootstrap command refuses if an administrator already exists. Keep a protected backup of the key **separately** from the database: without it encrypted bot/API secrets cannot be recovered. Do not generate a replacement key over an existing installation. If the bootstrap fails because a username exists, inspect the situation rather than deleting the database.
 
-Install and start the included unit after reviewing it. It runs one process, listens on `127.0.0.1:8000`, and stores data in the paths above. **This version does not send Telegram reports.** An older deployed version will continue its old 21:00 server scheduler until explicitly upgraded and restarted, or stopped. Before enabling the phone sender, coordinate with the owner, back up the database and encryption key, replace the server files with this package, install the updated unit, and restart the existing service. Verify the running process is the new code; changing the repository alone does not update a deployment. Do not replace the database or regenerate its key.
+Install and start the included unit after reviewing it. It runs one process, listens on `127.0.0.1:8925`, and stores data in the paths above. **This version does not send Telegram reports.** An older deployed version will continue its old 21:00 server scheduler until explicitly upgraded and restarted, or stopped. Before enabling the phone sender, coordinate with the owner, back up the database and encryption key, replace the server files with this package, install the updated unit, and restart the existing service. Verify the running process is the new code; changing the repository alone does not update a deployment. Do not replace the database or regenerate its key.
 
 ```sh
 # First return to the actual extracted package directory.
@@ -85,13 +91,13 @@ sudo install -m 0644 notepad-server.service /etc/systemd/system/notepad-server.s
 sudo systemctl daemon-reload
 sudo systemctl enable --now notepad-server.service
 sudo systemctl status notepad-server.service --no-pager
-curl --fail http://127.0.0.1:8000/api/notepad/v1/health
+curl --fail http://127.0.0.1:8925/api/notepad/v1/health
 ```
 
 Expected local health response identifies `notepad` and version `1`. A private endpoint should return 401 without credentials:
 
 ```sh
-curl -i http://127.0.0.1:8000/api/notepad/v1/records
+curl -i http://127.0.0.1:8925/api/notepad/v1/records
 ```
 
 The service disables Uvicorn access logs to avoid exposing credentials. Do not enable debug logs or log Authorization headers, request bodies, Telegram token-bearing URLs or passwords. Do not expose the loopback port directly through the firewall.
@@ -106,10 +112,10 @@ For an existing installation, **first inspect the actual running service, versio
 
 First inspect both `tailscale serve status` and `tailscale funnel status`. If port 443 or the root path already serves anything, **do not overwrite or reset it**. Plan a reviewed gateway or path routing arrangement with the owner and verify path forwarding; publishing a listener can expose other paths on it. Keep the future cash app separate and unexposed until independently implemented and reviewed.
 
-If the HTTPS listener is unused, the API is running on localhost:8000, the security review is complete, and the owner approves public access, the current Tailscale CLI supports this example:
+If the HTTPS listener is unused, the API is running on localhost:8925, the security review is complete, and the owner approves public access, the current Tailscale CLI supports this example:
 
 ```sh
-sudo tailscale funnel --bg 8000
+sudo tailscale funnel --bg 8925
 sudo tailscale funnel status
 ```
 
