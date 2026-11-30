@@ -53,6 +53,7 @@
 
 ## Progress
 
+- AI chat verification: 7 server tests passed including mocked AI and search; Android unit tests and debug APK build passed for `8f260a6` in GitHub Actions run 46414328084. Real AI providers, SearXNG, Android device and deployed server have not been tested.
 - AI chat bug review cycle 1: bounded and redacted upstream calls, disabled redirects/proxies, enforced key ownership and explicit search failures, and removed invalid leading assistant context when trimming long chats.
 - AI chat bug review cycle 2: prevented duplicate tap/key-refresh requests, prohibited implicit OpenRouter :online model suffixes, filtered unsafe result links, and clarified that some providers may have their own web access. Added mocked authentication, isolation, provider, failure and search tests; actual deployment/device/integration checks remain open.
 - AI chat: user requested a free search service. Use a separately installed private SearXNG instance on loopback, with JSON enabled, no additional search API key. It queries external engines and may be blocked/rate-limited; search errors must be explicit. Both AI providers use the same search path, and AI provider charges may still apply. Hermes must install/configure the service; do not expose it through Funnel.
