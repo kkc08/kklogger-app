@@ -121,7 +121,8 @@ jobs:
           m = re.search(r'\d\d:\d\d:\d\d\.\d+\s+(\d+)\s+\d+.*NEXTVM Application started', log)
           pid = m.group(1) if m else '2282'
           lines = [line for line in log.splitlines() if re.search(r'\b' + re.escape(pid) + r'\b|Fatal signal|FATAL EXCEPTION|Process crashed|Process com.zui.notes|SIGSEGV|SIGABRT', line)]
-          text = '\n'.join(lines[-150:])[-18000:]
+          lines = [line for line in lines if 'NextVM-Native: Hooked' not in line and 'NextVM-Native: DIAG' not in line]
+          text = '\n'.join(lines[-30:])[-3500:]
           text = text.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
           print('::warning title=VM crash details::' + text)
           for report in Path('logs').rglob('*VmLaunchSmokeTest.html'):
