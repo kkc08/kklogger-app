@@ -61,6 +61,7 @@
 
 ## Progress
 
+- Phone-only verification: 5 server tests, 3 standalone phone policy tests and Android unit tests/debug APK build passed for `dee80f7` in GitHub Actions run 46416630258. No physical-device, Termux/SearXNG, provider, Telegram or real server integration test has been performed.
 - Phone-only AI/search implementation: Android calls only fixed HTTPS AI provider endpoints with phone-keystore secrets and contacts SearXNG at phone loopback. New key creation sends metadata only; old server-side secrets are preserved. Server `/chat` and server-side search code were removed. Phone SearXNG is a separate experimental Termux install, not bundled or tested.
 - Phone revision bug review 1: kept credentials out of search requests, blocked AI redirects/proxies and exposed only loopback HTTP; retained prior server secrets rather than destructively migrating them. Fixed key-refresh cleanup racing with a newly added phone key.
 - Phone revision bug review 2: preserved failed prompts, reject unsafe source URLs and implicit online models, mask key entry and bound upstream responses; documented Android loopback impersonation, process lifetime, provider billing, legacy compatibility and unverified Termux/native dependency risk.
