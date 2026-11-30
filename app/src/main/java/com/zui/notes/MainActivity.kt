@@ -142,6 +142,14 @@ private val MIGRATION_7_8 = object : androidx.room.migration.Migration(7, 8) {
 
 internal fun openNotesDb(context: Context, name: String): NotesDb =
     Room.databaseBuilder(context.applicationContext, NotesDb::class.java, name)
+        // Use rollback journaling with full sync for durable local commits, including media bindings.
+        .setJournalMode(RoomDatabase.JournalMode.TRUNCATE)
+        .addCallback(object : RoomDatabase.Callback() {
+            override fun onOpen(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                super.onOpen(db)
+                db.execSQL("PRAGMA synchronous=FULL")
+            }
+        })
         .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8).build()
 
 class MainActivity : ComponentActivity() {

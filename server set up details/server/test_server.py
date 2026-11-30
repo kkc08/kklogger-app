@@ -4,6 +4,8 @@ import tempfile
 import unittest
 import hashlib
 import shutil
+import subprocess
+import sys
 from unittest.mock import patch
 from pathlib import Path
 from cryptography.fernet import Fernet
@@ -176,6 +178,85 @@ class ServerTests(unittest.TestCase):
         with main.db() as db:
             self.assertEqual(db.execute('SELECT COUNT(*) FROM media_chunks WHERE media_id=?', (media_id,)).fetchone()[0], 0)
         self.assertEqual(c.post(main.PREFIX + '/media', json={**spec, 'size': True}, headers=h).status_code, 422)
+
+    def test_admin_key_creation_never_overwrites(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'key'
+            env = {**os.environ, 'NOTEPAD_DB': str(Path(tmp) / 'unused.db'), 'NOTEPAD_KEY_FILE': str(path)}
+            command = [sys.executable, 'admin.py', 'init-key']
+            result = subprocess.run(command, cwd=str(Path(__file__).parent), env=env, capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            key = path.read_bytes()
+            Fernet(key.strip())
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            again = subprocess.run(command, cwd=str(Path(__file__).parent), env=env, capture_output=True, text=True, timeout=30)
+            self.assertNotEqual(again.returncode, 0)
+            self.assertEqual(path.read_bytes(), key)
+            self.assertNotIn(key.strip().decode(), result.stdout + result.stderr + again.stdout + again.stderr)
+
+    def test_process_crash_recovery_for_records_and_uploads(self):
+        # Separate disposable DB and processes: this does not simulate a power cut.
+        with tempfile.TemporaryDirectory() as tmp:
+            key = Path(tmp) / 'key'
+            key.write_bytes(Fernet.generate_key())
+            env = {**os.environ, 'NOTEPAD_DB': str(Path(tmp) / 'crash.db'), 'NOTEPAD_KEY_FILE': str(key)}
+            first = r'''
+import hashlib, json, os, sqlite3, time
+import main
+main.MEDIA_MIN_FREE = 0
+main.init_db()
+user = {'id': 'crash-user'}
+with main.db() as db:
+    assert db.execute('PRAGMA synchronous').fetchone()[0] == 2
+    db.execute('INSERT INTO users VALUES (?,?,?,?,?)', ('crash-user','crashuser','unused','user','approved'))
+    db.execute('INSERT INTO sessions VALUES (?,?,?)', (hashlib.sha256(b'fake-token').hexdigest(), 'crash-user', int(time.time())+3600))
+    data = json.dumps({'title':'committed','body':'','tags':'','updated':1,'drawingData':None})
+    db.execute('INSERT INTO records VALUES (?,?,?,?,?,?)', ('crash-user','note','n1',1,0,data))
+media_id = 'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa'
+content = b'a' * main.MEDIA_CHUNK + b'end'
+spec = main.MediaInput(id=media_id, size=len(content), sha256=hashlib.sha256(content).hexdigest(), media_type='image')
+main.start_media(spec, user)
+main.store_media_chunk(user['id'], media_id, 0, content[:main.MEDIA_CHUNK])
+# An abrupt process exit while a transaction is open must not commit it.
+c = sqlite3.connect(main.DB_PATH)
+c.execute('PRAGMA synchronous=FULL')
+c.execute('BEGIN IMMEDIATE')
+c.execute("UPDATE records SET data='uncommitted' WHERE record_id='n1'")
+c.execute('UPDATE media_objects SET received=0')
+os._exit(0)
+'''
+            second = r'''
+import os
+import main
+from fastapi.testclient import TestClient
+main.MEDIA_MIN_FREE = 0
+headers = {'Authorization':'Bearer fake-token'}
+media_id = 'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa'
+path = main.PREFIX + '/media/' + media_id
+with TestClient(main.app) as client:
+    assert client.get(main.PREFIX + '/records', headers=headers).json()['records'][0]['data']['title'] == 'committed'
+    status = client.get(path, headers=headers).json()
+    assert status['received'] == main.MEDIA_CHUNK and not status['complete']
+    assert client.put(path + '/chunks/' + str(main.MEDIA_CHUNK), headers=headers, content=b'end').status_code == 200
+    assert client.post(path + '/complete', headers=headers).status_code == 200
+    assert client.get(path + '/chunks/0', headers=headers).content == b'a' * main.MEDIA_CHUNK
+    with main.db() as db:
+        assert db.execute('PRAGMA integrity_check').fetchone()[0] == 'ok'
+os._exit(0)
+'''
+            third = r'''
+import main
+from fastapi.testclient import TestClient
+headers = {'Authorization':'Bearer fake-token'}
+path = main.PREFIX + '/media/aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa'
+with TestClient(main.app) as client:
+    assert client.get(path, headers=headers).json()['complete'] is True
+    assert client.get(path + '/chunks/' + str(main.MEDIA_CHUNK), headers=headers).content == b'end'
+    assert client.get(main.PREFIX + '/records', headers=headers).json()['records'][0]['data']['title'] == 'committed'
+'''
+            for script in (first, second, third):
+                proc = subprocess.run([sys.executable, '-c', script], cwd=str(Path(__file__).parent), env=env, capture_output=True, text=True, timeout=30)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
 
     def test_server_does_not_start_legacy_telegram_scheduler(self):
         # The phone is now the only sender; service startup must not create a sender.

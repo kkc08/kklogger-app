@@ -94,6 +94,8 @@ sudo systemctl status notepad-server.service --no-pager
 curl --fail http://127.0.0.1:8925/api/notepad/v1/health
 ```
 
+After a separately approved deployment, verify that the chosen Notepad unit and Tailscale are enabled to start at boot, and that the approved Funnel configuration persists after reboot. The unit uses `Restart=on-failure`; that alone does not enable boot startup. Do not change units, routes or reboot the existing machine without separate approval. Test recovery first in an isolated environment. SQLite requests full-sync commits, but hardware, filesystem, power loss, insufficient disk space and backup failures can still cause loss; keep independent, encrypted and tested backups. The Android app currently requires sign-in again after process death and only resumes synchronization while open; a powered-off phone may miss its Telegram report.
+
 Expected local health response identifies `notepad` and version `1`. A private endpoint should return 401 without credentials:
 
 ```sh

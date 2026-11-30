@@ -2,6 +2,8 @@ package com.zui.notes
 
 import android.content.Context
 import android.net.Uri
+import android.system.Os
+import android.system.OsConstants
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
@@ -16,15 +18,29 @@ import java.net.URL
 import java.security.MessageDigest
 import java.util.UUID
 
-/** WIP transfer primitive. It is not yet wired into record sync or the UI. */
+/** Experimental media transfer; device and power-interruption tests are still required. */
 internal class MediaTransfer(context: Context, accountId: String, private val token: String) {
     private val app = context.applicationContext
     private val account = UUID.fromString(accountId).toString().also { require(it == accountId) }
     private val directory = File(app.filesDir, "account-media/$account")
+    private val verified = mutableMapOf<String, MediaDescriptor>()
 
     private fun mediaFile(id: String): File = File(directory, id)
     private fun path(id: String): String = "/media/$id"
-    private fun ensureDirectory() { check(directory.isDirectory || directory.mkdirs()) { "Cannot create private media folder" } }
+
+    private fun syncDirectory(dir: File) {
+        val fd = Os.open(dir.absolutePath, OsConstants.O_RDONLY or OsConstants.O_DIRECTORY, 0)
+        try { Os.fsync(fd) } finally { Os.close(fd) }
+    }
+
+    private fun ensureDirectory() {
+        // Persist each new directory entry before it can be referenced by a Room transaction.
+        val root = requireNotNull(directory.parentFile)
+        for (dir in listOf(root, directory)) {
+            check(dir.isDirectory || dir.mkdir() || dir.isDirectory) { "Cannot create private media folder" }
+            syncDirectory(requireNotNull(dir.parentFile))
+        }
+    }
 
     /** Copy once into private storage so the upload is not affected by provider permissions or edits. */
     suspend fun snapshot(uri: Uri, mediaType: String): MediaDescriptor = withContext(Dispatchers.IO) {
@@ -51,6 +67,7 @@ internal class MediaTransfer(context: Context, accountId: String, private val to
             } }
             val descriptor = MediaDescriptor(id, size, digest.digest().hex(), mediaType)
             check(temp.renameTo(mediaFile(id))) { "Cannot save attachment snapshot" }
+            syncDirectory(directory)
             descriptor
         } finally { temp.delete() }
     }
@@ -93,6 +110,8 @@ internal class MediaTransfer(context: Context, accountId: String, private val to
         val destination = mediaFile(item.id)
         if (destination.exists()) {
             check(verifyFile(destination, item)) { "Local media failed integrity verification" }
+            // It may have been renamed by a previous interrupted attempt.
+            syncDirectory(directory)
             return@withContext mediaUri(destination)
         }
         val status = request(path(item.id), token = token)
@@ -118,14 +137,21 @@ internal class MediaTransfer(context: Context, accountId: String, private val to
             }
             check(digest.digest().hex() == item.sha256) { "Media integrity check failed" }
             check(!destination.exists() && temp.renameTo(destination)) { "Cannot save restored media" }
+            syncDirectory(directory)
             mediaUri(destination)
         } finally { temp.delete() }
     }
 
-    suspend fun ensureLocal(item: MediaDescriptor) {
+    suspend fun ensureLocal(item: MediaDescriptor) = withContext(Dispatchers.IO) {
         val file = mediaFile(item.id)
-        if (!file.exists()) download(item)
-        else check(file.isFile && file.length() == item.size) { "Local media is damaged; keep the file and contact the administrator" }
+        if (!file.exists()) {
+            verified.remove(item.id)
+            download(item)
+        }
+        if (verified[item.id] != item) {
+            check(verifyFile(file, item)) { "Local media is damaged; keep the file and contact the administrator" }
+            verified[item.id] = item
+        } else check(file.isFile && file.length() == item.size) { "Local media is damaged; keep the file and contact the administrator" }
     }
 
     fun uriFor(item: MediaDescriptor): Uri = mediaUri(mediaFile(item.id))

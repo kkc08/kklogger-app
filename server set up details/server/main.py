@@ -10,7 +10,7 @@ import threading
 import time
 import uuid
 from collections import deque
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from datetime import date
 from pathlib import Path
 
@@ -38,11 +38,22 @@ _attempts = deque()
 _limit_lock = threading.Lock()
 
 
+@contextmanager
 def db():
     con = sqlite3.connect(DB_PATH, timeout=15)
-    con.row_factory = sqlite3.Row
-    con.execute('PRAGMA foreign_keys=ON')
-    return con
+    try:
+        con.row_factory = sqlite3.Row
+        con.execute('PRAGMA foreign_keys=ON')
+        # Do not silently use a non-durable SQLite journal. Never change the
+        # journal mode of an existing installation without a reviewed migration.
+        if con.execute('PRAGMA journal_mode').fetchone()[0].lower() not in ('delete', 'truncate', 'persist', 'wal'):
+            raise RuntimeError('Unsafe database journal mode')
+        # Hardware/filesystem failures can still defeat fsync; backups remain essential.
+        con.execute('PRAGMA synchronous=FULL')
+        with con:
+            yield con
+    finally:
+        con.close()
 
 
 def init_db():

@@ -31,6 +31,13 @@ def main_cli():
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, 'wb') as f:
             f.write(Fernet.generate_key() + b'\n')
+            f.flush()
+            os.fsync(f.fileno())
+        parent_fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(parent_fd)
+        finally:
+            os.close(parent_fd)
         print('Encryption key created. Back it up separately and securely.')
         return
     if not args.username or not re.fullmatch(r'[A-Za-z0-9_.-]{3,64}', args.username):
