@@ -29,7 +29,7 @@ The updated app holds its online session in memory through activity recreation, 
 
 The owner reports that the current Notepad service uses **127.0.0.1:8003**, and requests migration to **127.0.0.1:8925**, not ports 8000, 8001, 8002 or other nearby ports used by other services. Confirm the current listener and verify that 8925 is free before proposing a change. Keep the working service and Funnel route untouched until the owner approves the migration, backups and rollback. Inspect existing Funnel/Serve configuration carefully; do not reset or overwrite unrelated/shared listeners. If 8925 is occupied or the required route cannot be changed without affecting another service, stop and ask the owner. The example below is for a new installation and must not be run blindly over the existing deployment.
 
-This work-in-progress package starts secret restoration and library/study metadata sync, but photo/video transfer remains unimplemented and these changes need further testing. **Do not deploy it as the final requested upgrade.** Wait for full implementation, review and a new migration plan.
+This work-in-progress package starts secret restoration and library/study metadata sync, but photo/video transfer remains unimplemented and these changes need further testing. The WIP passed Android unit tests and debug APK build for `6da25d8` in GitHub Actions run 46425852788, but not device/end-to-end tests. **Do not deploy it as the final requested upgrade.** Wait for full implementation, review and a new migration plan.
 
 ## 2. Before installing
 

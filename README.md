@@ -36,7 +36,7 @@ At Kerala midnight the phone queues a direct Telegram message for the day that j
 
 ### AI Chat
 
-**Work in progress:** automatic secret restoration and library/study sync are under development; photo/video sync is not implemented. Do not deploy this revision as the final requested upgrade. Android build and device testing for these changes are outstanding.
+**Work in progress:** automatic secret restoration and library/study sync are under development; photo/video sync is not implemented. Do not deploy this revision as the final requested upgrade. Android unit tests and the debug APK build passed for `6da25d8` in [GitHub Actions](https://github.com/kkc08/kklogger-app/actions/runs/46425852788); device and end-to-end testing remain outstanding.
 
 
 AI Chat is online-only. In AI Chat select a named OpenRouter or NVIDIA key and a model. **AI API calls are made directly by the phone**, not the Notepad server. The work-in-progress version saves keys encrypted on the server and restores them to a signed-in phone using Android Keystore-backed storage. A server or account compromise could expose saved keys. Empty legacy entries cannot be restored. Chat history stays in memory only and is not synced.

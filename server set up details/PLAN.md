@@ -72,6 +72,7 @@
 
 ## Progress
 
+- Restoration WIP verification: 6 server tests, 28 standalone Kotlin checks, and Android unit tests/debug APK build passed for `6da25d8` in GitHub Actions run 46425852788. No real-device or end-to-end validation; photo/video synchronization is not implemented, and two complete review/fix cycles are not yet finished.
 - Restoration work in progress: added a user-scoped authenticated server endpoint to restore encrypted AI and Telegram secrets to phone caches on sign-in, plus library/study metadata synchronization. Photos and videos are **not yet synced**; device/end-to-end tests and full review remain required. This is not a final deployable upgrade.
 - Server tests cover per-user secret isolation, revoked sessions, record validation and conflicts. A first code review corrected stale UI state after secret restore and avoids deleting newly created local keys during an in-flight restore. Review remains incomplete.
 
