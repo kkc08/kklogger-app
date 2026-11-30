@@ -29,4 +29,4 @@ Output: `app/build/outputs/apk/debug/app-debug.apk`. The debug APK is unsigned f
 
 ## Project notes
 
-The decision rationale and action log are in [docs/DECISIONS_AND_ACTION_LOG.md](docs/DECISIONS_AND_ACTION_LOG.md). Local build could not be run in the implementation sandbox because Java, Gradle, and Android SDK are absent; use CI to verify the APK.
+The [AI developer handoff](docs/AI_HANDOFF.md) documents architecture, files, migrations, API routes, build verification, limitations, and suggested continuation tasks. The rationale/action log is in [docs/DECISIONS_AND_ACTION_LOG.md](docs/DECISIONS_AND_ACTION_LOG.md).
