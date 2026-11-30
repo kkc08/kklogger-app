@@ -17,3 +17,5 @@ include(":feature:launcher")
 include(":feature:appmanager")
 include(":feature:settings")
 include(":feature:filemanager")
+
+include(":vm-smoke-guest")

@@ -1,8 +1,9 @@
 plugins { id("com.android.application"); id("org.jetbrains.kotlin.android"); id("org.jetbrains.kotlin.plugin.compose"); id("com.google.devtools.ksp"); id("com.google.dagger.hilt.android") }
 
 android { namespace = "com.zui.notes"; compileSdk = 35
-    defaultConfig { applicationId = "com.zui.notes"; minSdk = 24; targetSdk = 35; versionCode = 1; versionName = "1.0.0" }
+    defaultConfig { applicationId = "com.zui.notes"; minSdk = 24; targetSdk = 35; versionCode = 1; versionName = "1.0.0"; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner" }
     buildFeatures { compose = true; buildConfig = true }
+    sourceSets.getByName("androidTest").assets.srcDir(layout.buildDirectory.dir("generated/vmSmokeAssets"))
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17; isCoreLibraryDesugaringEnabled = true }
     kotlinOptions { jvmTarget = "17" }
 }
@@ -39,9 +40,23 @@ dependencies {
     implementation("androidx.work:work-runtime-ktx:2.9.1")
     implementation("androidx.security:security-crypto:1.1.0-alpha06")
     testImplementation("junit:junit:4.13.2")
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    androidTestImplementation("androidx.test.uiautomator:uiautomator:2.3.0")
     implementation("androidx.room:room-runtime:2.6.1"); implementation("androidx.room:room-ktx:2.6.1"); ksp("androidx.room:room-compiler:2.6.1")
     implementation("androidx.activity:activity-ktx:1.10.0")
     implementation("io.coil-kt:coil-compose:2.7.0")
     implementation("com.google.mlkit:text-recognition:16.0.1")
     debugImplementation("androidx.compose.ui:ui-tooling")
+}
+
+// Package the fixture only in the instrumentation APK, never in the Notepad APK.
+val prepareVmSmokeGuest by tasks.registering(Copy::class) {
+    dependsOn(":vm-smoke-guest:assembleDebug")
+    from(project(":vm-smoke-guest").layout.buildDirectory.file("outputs/apk/debug/vm-smoke-guest-debug.apk"))
+    into(layout.buildDirectory.dir("generated/vmSmokeAssets"))
+    rename { "vm-smoke-guest.apk" }
+}
+tasks.matching { it.name == "mergeDebugAndroidTestAssets" }.configureEach {
+    dependsOn(prepareVmSmokeGuest)
 }

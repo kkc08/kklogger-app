@@ -267,11 +267,16 @@ class ActivityThreadHook(
             ctTokenField?.isAccessible = true
             val transactionToken = ctTokenField?.get(transaction) as? IBinder
 
-            val getCallbacks = transactionClass.getDeclaredMethod("getCallbacks")
-            getCallbacks.isAccessible = true
-
+            // Android 15+ can bundle transaction items; older releases expose
+            // callbacks separately. Prefer the complete list when available.
             @Suppress("UNCHECKED_CAST")
-            val callbacks = getCallbacks.invoke(transaction) as? List<Any> ?: return false
+            val callbacks = (try {
+                transactionClass.getDeclaredMethod("getTransactionItems").apply { isAccessible = true }
+                    .invoke(transaction) as? List<Any>
+            } catch (_: Exception) { null }) ?: (try {
+                transactionClass.getDeclaredMethod("getCallbacks").apply { isAccessible = true }
+                    .invoke(transaction) as? List<Any>
+            } catch (_: Exception) { null }) ?: return false
 
             // v76: delivery witness. Record every activity-related
             // transaction item AMS delivers INTO this process, with
