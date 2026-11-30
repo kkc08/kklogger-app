@@ -8,7 +8,7 @@
 
 - Implemented reusable bordered Settings sections and nested item cards, cohesive primary/secondary/destructive buttons, clear statuses, and matching online/offline layouts. Preserved all prior online controls, dialogs, warnings and admin-only access.
 - Review pass 1: made the offline screen and password dialog scrollable; kept long item names and buttons in vertical layouts and changed conflict choices from a potentially cramped row to stacked buttons. Icons are decorative with visible text labels, buttons retain at least 50dp height.
-- Review pass 2: surfaced action status both in a persistent summary and a transient message visible while scrolled down, avoided a success icon on error messages, and guarded against duplicate actions before coroutines start. Android CI and real-device/large-font visual testing remain pending.
+- Review pass 2: surfaced action status both in a persistent summary and a transient message visible while scrolled down, avoided a success icon on error messages, and guarded against duplicate actions before coroutines start. Android unit tests and debug APK build passed for `a35376c` (Actions run 46511560988); real-device, TalkBack and large-font visual testing remain pending.
 
 ## Hermes deployment report and follow-up (reported by user)
 

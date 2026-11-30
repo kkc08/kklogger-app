@@ -1,6 +1,6 @@
 # Notepad — feature mapping and roadmap
 
-- **Settings visual refresh:** redesigned online and offline Settings with bordered sections, nested cards, clearer statuses, and new primary, secondary and destructive button styles. Existing actions and account restrictions remain. Physical-device and large-text layout checks are still needed.
+- **Settings visual refresh:** redesigned online and offline Settings with bordered sections, nested cards, clearer statuses, and new primary, secondary and destructive button styles. Existing actions and account restrictions remain. Android unit tests and debug APK build passed for `a35376c` (Actions run 46511560988); physical-device, TalkBack and large-text layout checks are still needed.
 
 - **Book view correction (work in progress):** removed the separate Books tab and added an All notes / Book view switch within Notes. Notes can be created in and moved between book, chapter and topic sections; existing notes remain visible. Placement sync requires a matching updated server and includes protections against older clients. Twelve server tests passed; Android unit tests and debug APK build passed for `07e2fcc` (Actions run 46500356947). Real-device Room migration and end-to-end testing remain outstanding.
 
