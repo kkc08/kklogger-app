@@ -499,31 +499,19 @@ class ActivityThreadHook(
                 ?: return false
             val processSlot = intent.getIntExtra("_nextvm_process_slot", 0)
 
-            // Resolve activity-aliases: if the target is an alias (no real class),
-            // use the targetActivity (the real class it points to)
-            val targetActivity = engine.resolveActivityAlias(targetPackage, rawTargetActivity)
-            if (targetActivity != rawTargetActivity) {
-                Timber.tag(TAG).i("Resolved activity alias: $rawTargetActivity → $targetActivity")
-            }
-
-            Timber.tag(TAG).i("Intercepted stub launch → swapping to $targetActivity ($targetPackage)")
-
-            // === RACE CONDITION FIX: Wait for engine init if not ready ===
-            // Engine init runs on background thread, but launch intercept happens on main thread.
-            // We must ensure the engine is fully initialized before proceeding with class swap.
-            val engineStatus = engine.getEngineStatus()
-            if (engineStatus != com.nextvm.core.model.EngineStatus.READY) {
-                Timber.tag(TAG).w("Engine not ready ($engineStatus) — waiting (max 10s)...")
-                val waitStart = System.currentTimeMillis()
-                while (engine.getEngineStatus() != com.nextvm.core.model.EngineStatus.READY) {
-                    if (System.currentTimeMillis() - waitStart > 10_000) {
-                        Timber.tag(TAG).e("Engine init timed out during launch intercept!")
-                        break
-                    }
-                    Thread.sleep(50)
+            // The guest process starts asynchronously. Metadata and class loaders
+            // are not usable until restoration has finished.
+            val waitStart = System.currentTimeMillis()
+            while (engine.getEngineStatus() != com.nextvm.core.model.EngineStatus.READY) {
+                if (engine.getEngineStatus() == com.nextvm.core.model.EngineStatus.ERROR ||
+                    System.currentTimeMillis() - waitStart > 10_000) {
+                    Timber.tag(TAG).e("Engine did not initialize; guest launch cannot continue")
+                    return false
                 }
-                Timber.tag(TAG).i("Engine ready, proceeding with class swap")
+                Thread.sleep(50)
             }
+            val targetActivity = engine.resolveActivityAlias(targetPackage, rawTargetActivity)
+            Timber.tag(TAG).i("Intercepted stub launch → swapping to $targetActivity ($targetPackage)")
 
             // Get mInfo (ActivityInfo)
             val infoField = findField(itemClass, "mInfo")

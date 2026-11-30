@@ -315,8 +315,8 @@ class FrameworkApkParser @Inject constructor(
         // accidentally using a different installed version of the same package.
         var assets: android.content.res.AssetManager? = null
         try {
-            assets = android.content.res.AssetManager::class.java.getDeclaredConstructor().newInstance()
-            val addPath = android.content.res.AssetManager::class.java.getDeclaredMethod("addAssetPath", String::class.java)
+            assets = android.content.res.AssetManager::class.java.getDeclaredConstructor().apply { isAccessible = true }.newInstance()
+            val addPath = android.content.res.AssetManager::class.java.getDeclaredMethod("addAssetPath", String::class.java).apply { isAccessible = true }
             val cookie = addPath.invoke(assets, apkPath) as Int
             if (cookie != 0) {
                 assets.openXmlResourceParser(cookie, "AndroidManifest.xml").use { parser ->
