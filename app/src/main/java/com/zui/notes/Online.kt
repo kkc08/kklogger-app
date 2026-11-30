@@ -142,6 +142,12 @@ class ModeViewModel : ViewModel() {
                         model.session = null; model.mode = "offline"; model.restoreFinished = true
                     }
                 }, enabled = !restoreBusy) { Text("Use separate offline mode") }
+                TextButton(onClick = {
+                    if (disableReports() && clearSavedSession()) {
+                        model.session = null; model.mode = ""; model.restoreFinished = true
+                    }
+                }, enabled = !restoreBusy) { Text("Forget sign-in and choose mode") }
+                Text("Forgetting sign-in does not delete your notes or other local data.")
             }
         } }
         return

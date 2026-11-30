@@ -83,6 +83,11 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(session_response.json(), {'id': 'restore-1', 'username': 'restoreone', 'is_admin': False})
         self.assertNotIn(a['Authorization'][7:], session_response.text)
         self.assertEqual(c.get(main.PREFIX + '/auth/session').status_code, 401)
+        self.assertEqual(c.get(main.PREFIX + '/auth/session', headers=b).json()['id'], 'restore-2')
+        with main.db() as db:
+            db.execute('UPDATE sessions SET expires=0 WHERE token_hash=?', (hashlib.sha256(b['Authorization'][7:].encode()).hexdigest(),))
+        self.assertEqual(c.get(main.PREFIX + '/auth/session', headers=b).status_code, 401)
+        b = self.login('restoretwo', 'long-password-123')
         response = c.get(main.PREFIX + '/restore/secrets', headers=a)
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.headers['cache-control'], 'no-store')
