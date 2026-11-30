@@ -32,7 +32,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.util.UUID
 
-private const val BASE = "https://kk.tail86341f.ts.net/api/notepad/v1"
+internal const val BASE = "https://kk.tail86341f.ts.net/api/notepad/v1"
 data class OnlineSession(val token: String, val id: String, val username: String, val isAdmin: Boolean)
 
 internal suspend fun request(path: String, method: String = "GET", token: String? = null, body: JSONObject? = null): JSONObject = withContext(Dispatchers.IO) {
@@ -143,17 +143,32 @@ class ModeViewModel : ViewModel() {
     }
 }
 
-private fun noteJson(n: Note) = JSONObject().put("title", n.title).put("body", n.body).put("tags", n.tags).put("updated", n.updated).put("drawingData", n.drawingData ?: JSONObject.NULL)
+private fun descriptor(binding: MediaBinding) = MediaDescriptor(binding.mediaId, binding.size, binding.sha256, binding.mediaType)
+private fun mediaJson(item: MediaDescriptor) = JSONObject().put("id", item.id).put("size", item.size).put("sha256", item.sha256).put("media_type", item.mediaType)
+private fun readMedia(data: JSONObject, kind: String): MediaDescriptor? {
+    if (data.isNull("media")) return null
+    val media = data.getJSONObject("media")
+    val item = MediaDescriptor(media.getString("id"), media.getLong("size"), media.getString("sha256"), media.getString("media_type"))
+    require(item.mediaType == if (kind == "note") "image" else "video") { "Invalid attachment type" }
+    return item
+}
+private suspend fun localMedia(db: NotesDb, key: String, uri: String?): MediaDescriptor? {
+    if (uri.isNullOrBlank()) return null
+    val binding = db.mediaBindings().get(key)
+    check(binding != null && binding.localUri == uri && binding.uploaded) { "Attachment changed; sync again." }
+    return descriptor(binding)
+}
+private suspend fun noteJson(db: NotesDb, n: Note) = JSONObject().put("title", n.title).put("body", n.body).put("tags", n.tags).put("updated", n.updated).put("drawingData", n.drawingData ?: JSONObject.NULL).put("media", localMedia(db, "note:${n.id}", n.imageUri)?.let(::mediaJson) ?: JSONObject.NULL)
 private fun calendarJson(e: CalendarEntry) = JSONObject().put("text", e.text)
 private fun libraryJson(item: LibraryItem) = JSONObject().put("name", item.name).put("type", item.type).put("parentId", item.parentId ?: JSONObject.NULL)
-private fun studyJson(item: StudySession) = JSONObject().put("title", item.title).put("startedAt", item.startedAt).put("endedAt", item.endedAt).put("breakSeconds", item.breakSeconds)
+private suspend fun studyJson(db: NotesDb, item: StudySession) = JSONObject().put("title", item.title).put("startedAt", item.startedAt).put("endedAt", item.endedAt).put("breakSeconds", item.breakSeconds).put("media", localMedia(db, "study:${item.id}", item.videoUri)?.let(::mediaJson) ?: JSONObject.NULL)
 private fun canonical(kind: String, data: JSONObject?): String? {
     if (data == null) return null
     return when (kind) {
-        "note" -> JSONObject().put("title", data.getString("title")).put("body", data.getString("body")).put("tags", data.getString("tags")).put("updated", data.getLong("updated")).put("drawingData", if (data.isNull("drawingData")) JSONObject.NULL else data.getString("drawingData")).toString()
+        "note" -> JSONObject().put("title", data.getString("title")).put("body", data.getString("body")).put("tags", data.getString("tags")).put("updated", data.getLong("updated")).put("drawingData", if (data.isNull("drawingData")) JSONObject.NULL else data.getString("drawingData")).put("media", readMedia(data, kind)?.let(::mediaJson) ?: JSONObject.NULL).toString()
         "calendar" -> JSONObject().put("text", data.getString("text")).toString()
         "library" -> JSONObject().put("name", data.getString("name")).put("type", data.getString("type")).put("parentId", if (data.isNull("parentId")) JSONObject.NULL else data.getString("parentId")).toString()
-        "study" -> JSONObject().put("title", data.getString("title")).put("startedAt", data.getLong("startedAt")).put("endedAt", data.getLong("endedAt")).put("breakSeconds", data.getLong("breakSeconds")).toString()
+        "study" -> JSONObject().put("title", data.getString("title")).put("startedAt", data.getLong("startedAt")).put("endedAt", data.getLong("endedAt")).put("breakSeconds", data.getLong("breakSeconds")).put("media", readMedia(data, kind)?.let(::mediaJson) ?: JSONObject.NULL).toString()
         else -> error("Unsupported record kind")
     }
 }
@@ -177,9 +192,9 @@ private suspend fun remoteRecords(token: String): Map<String, RemoteRecord> {
 private suspend fun localValue(db: NotesDb, key: String): String? {
     val parts = key.split(':', limit = 2)
     return when (parts[0]) {
-        "note" -> db.notes().get(parts[1])?.let { canonical("note", noteJson(it)) }
+        "note" -> db.notes().get(parts[1])?.let { canonical("note", noteJson(db, it)) }
         "library" -> db.library().get(parts[1])?.let { canonical("library", libraryJson(it)) }
-        "study" -> db.sessions().get(parts[1])?.let { canonical("study", studyJson(it)) }
+        "study" -> db.sessions().get(parts[1])?.let { canonical("study", studyJson(db, it)) }
         "calendar" -> {
             val id = parts[1]; val index = id.lastIndexOf(':')
             require(index > 0) { "Invalid calendar entry" }
@@ -190,15 +205,48 @@ private suspend fun localValue(db: NotesDb, key: String): String? {
     }
 }
 
-/** The local-value check and remote application happen in the same database transaction. */
-private suspend fun applyRemote(db: NotesDb, key: String, record: RemoteRecord, expectedLocal: String?) {
+private suspend fun prepareAttachment(db: NotesDb, transfer: MediaTransfer, kind: String, id: String, uri: String?) {
+    if (uri.isNullOrBlank()) return
+    val key = "$kind:$id"
+    var binding = db.mediaBindings().get(key)
+    if (binding == null || binding.localUri != uri) {
+        val item = transfer.snapshot(Uri.parse(uri), if (kind == "note") "image" else "video")
+        val privateUri = transfer.uriFor(item).toString()
+        val created = MediaBinding(key, privateUri, item.id, item.size, item.sha256, item.mediaType, false)
+        binding = created
+        db.withTransaction {
+            if (kind == "note") {
+                val current = db.notes().get(id)
+                check(current != null && current.imageUri == uri) { "Attachment changed during sync." }
+                db.notes().put(current.copy(imageUri = privateUri))
+            } else {
+                val current = db.sessions().get(id)
+                check(current != null && current.videoUri == uri) { "Attachment changed during sync." }
+                db.sessions().put(current.copy(videoUri = privateUri))
+            }
+            db.mediaBindings().put(created)
+        }
+    }
+    val pending = requireNotNull(binding)
+    if (!pending.uploaded) {
+        transfer.upload(descriptor(pending))
+        db.withTransaction {
+            check(db.mediaBindings().get(key) == pending) { "Attachment changed during upload." }
+            db.mediaBindings().put(pending.copy(uploaded = true))
+        }
+    } else transfer.ensureLocal(descriptor(pending))
+}
+
+/** Download first, then atomically recheck the local record before applying it. */
+private suspend fun applyRemote(db: NotesDb, transfer: MediaTransfer, key: String, record: RemoteRecord, expectedLocal: String?) {
+    val attachment = if (record.canonical != null && record.kind in setOf("note", "study")) readMedia(JSONObject(record.canonical), record.kind) else null
+    val restoredUri = attachment?.let { transfer.download(it).toString() }
     db.withTransaction {
         check(localValue(db, key) == expectedLocal) { "Local record changed; sync again before resolving." }
         if (record.kind == "note") {
             if (record.canonical == null) db.notes().delete(record.id) else {
                 val obj = JSONObject(record.canonical)
-                val existing = db.notes().get(record.id)
-                db.notes().put(Note(id = record.id, title = obj.getString("title"), body = obj.getString("body"), tags = obj.getString("tags"), updated = obj.getLong("updated"), imageUri = existing?.imageUri, drawingData = if (obj.isNull("drawingData")) null else obj.getString("drawingData")))
+                db.notes().put(Note(id = record.id, title = obj.getString("title"), body = obj.getString("body"), tags = obj.getString("tags"), updated = obj.getLong("updated"), imageUri = restoredUri, drawingData = if (obj.isNull("drawingData")) null else obj.getString("drawingData")))
             }
         } else if (record.kind == "calendar") {
             val index = record.id.lastIndexOf(':'); require(index > 0) { "Invalid calendar entry" }
@@ -215,10 +263,13 @@ private suspend fun applyRemote(db: NotesDb, key: String, record: RemoteRecord, 
         } else if (record.kind == "study") {
             if (record.canonical == null) db.sessions().delete(record.id) else {
                 val obj = JSONObject(record.canonical)
-                val prior = db.sessions().get(record.id)
-                db.sessions().put(StudySession(id = record.id, title = obj.getString("title"), startedAt = obj.getLong("startedAt"), endedAt = obj.getLong("endedAt"), breakSeconds = obj.getLong("breakSeconds"), videoUri = prior?.videoUri))
+                db.sessions().put(StudySession(id = record.id, title = obj.getString("title"), startedAt = obj.getLong("startedAt"), endedAt = obj.getLong("endedAt"), breakSeconds = obj.getLong("breakSeconds"), videoUri = restoredUri))
             }
         } else error("Unsupported record kind")
+        if (record.kind in setOf("note", "study")) {
+            if (attachment == null) db.mediaBindings().delete(key)
+            else db.mediaBindings().put(MediaBinding(key, requireNotNull(restoredUri), attachment.id, attachment.size, attachment.sha256, attachment.mediaType, true))
+        }
         db.baselines().put(SyncBaseline(key, record.version, record.canonical))
     }
 }
@@ -231,13 +282,18 @@ private suspend fun pushRecord(token: String, key: String, value: String?, baseV
 }
 
 /** Manual three-way sync. A conflicting record is never overwritten without a user decision. */
-private suspend fun synchronize(db: NotesDb, token: String): SyncResult {
+private suspend fun synchronize(db: NotesDb, transfer: MediaTransfer, token: String): SyncResult {
+    db.notes().all().forEach { prepareAttachment(db, transfer, "note", it.id, it.imageUri) }
+    db.sessions().all().forEach { prepareAttachment(db, transfer, "study", it.id, it.videoUri) }
     val local = mutableMapOf<String, String?>()
-    db.notes().all().forEach { local["note:${it.id}"] = canonical("note", noteJson(it)) }
+    db.notes().all().forEach { local["note:${it.id}"] = canonical("note", noteJson(db, it)) }
     db.calendar().all().forEach { local["calendar:${it.date}:${"%02d".format(java.util.Locale.ROOT, it.hour)}"] = canonical("calendar", calendarJson(it)) }
     db.library().all().forEach { local["library:${it.id}"] = canonical("library", libraryJson(it)) }
-    db.sessions().all().forEach { local["study:${it.id}"] = canonical("study", studyJson(it)) }
-    val baselines = db.baselines().all().associateBy { it.key }
+    db.sessions().all().forEach { local["study:${it.id}"] = canonical("study", studyJson(db, it)) }
+    val baselines = db.baselines().all().associate { baseline ->
+        val kind = baseline.key.substringBefore(':')
+        baseline.key to baseline.copy(canonical = baseline.canonical?.let { canonical(kind, JSONObject(it)) })
+    }
     val remote = remoteRecords(token)
     val conflicts = mutableListOf<SyncConflict>()
     val keys = (local.keys + baselines.keys + remote.keys).sorted()
@@ -261,16 +317,16 @@ private suspend fun synchronize(db: NotesDb, token: String): SyncResult {
                     else -> false
                 }
                 if (needsAttachmentDeletionReview(record.kind, record.canonical, hasAttachment)) conflicts.add(SyncConflict(key, l, record))
-                else applyRemote(db, key, record, l)
+                else applyRemote(db, transfer, key, record, l)
             }
             SyncDecision.ADVANCE -> db.baselines().put(SyncBaseline(key, requireNotNull(r).version, l))
         }
     }
-    val message = if (conflicts.isEmpty()) "Text and history synced. Photos and videos are not yet synced." else "${conflicts.size} conflict(s) need your review. Other records were synced."
+    val message = if (conflicts.isEmpty()) "Records and attachments synced (experimental; verify on another device)." else "${conflicts.size} conflict(s) need your review. Other records were synced."
     return SyncResult(message, conflicts)
 }
 
-private suspend fun resolveConflict(db: NotesDb, token: String, conflict: SyncConflict, keepLocal: Boolean) {
+private suspend fun resolveConflict(db: NotesDb, transfer: MediaTransfer, token: String, conflict: SyncConflict, keepLocal: Boolean) {
     val latest = remoteRecords(token)[conflict.key]
     when (validateConflict(localValue(db, conflict.key), conflict.local, latest != null, latest?.version ?: 0, conflict.remote.version, latest?.canonical, conflict.remote.canonical)) {
         ConflictValidation.LOCAL_CHANGED -> error("Local record changed; sync again to review it.")
@@ -282,7 +338,7 @@ private suspend fun resolveConflict(db: NotesDb, token: String, conflict: SyncCo
         val version = pushRecord(token, conflict.key, conflict.local, verifiedRemote.version)
         db.baselines().put(SyncBaseline(conflict.key, version, conflict.local))
     } else {
-        applyRemote(db, conflict.key, verifiedRemote, conflict.local)
+        applyRemote(db, transfer, conflict.key, verifiedRemote, conflict.local)
     }
 }
 
@@ -330,7 +386,8 @@ internal class SecretRestoreCoordinator(private val context: android.content.Con
     }
 }
 
-internal class SyncCoordinator(private val db: NotesDb, private val session: OnlineSession) {
+internal class SyncCoordinator(context: android.content.Context, private val db: NotesDb, private val session: OnlineSession) {
+    private val transfer = MediaTransfer(context, session.id, session.token)
     private val mutex = Mutex()
     var busy by mutableStateOf(false)
         private set
@@ -343,7 +400,7 @@ internal class SyncCoordinator(private val db: NotesDb, private val session: Onl
         busy = true
         status = "Syncing…"
         try {
-            val result = synchronize(db, session.token)
+            val result = synchronize(db, transfer, session.token)
             conflicts = result.conflicts
             status = result.message
         } catch (e: CancellationException) {
@@ -360,7 +417,7 @@ internal class SyncCoordinator(private val db: NotesDb, private val session: Onl
     suspend fun resolve(conflict: SyncConflict, keepLocal: Boolean) = mutex.withLock {
         busy = true
         try {
-            resolveConflict(db, session.token, conflict, keepLocal)
+            resolveConflict(db, transfer, session.token, conflict, keepLocal)
             conflicts = conflicts.filterNot { it.key == conflict.key }
             status = if (conflicts.isEmpty()) "Conflict resolved. Sync will continue." else "${conflicts.size} conflict(s) need review."
         } finally {
@@ -410,7 +467,7 @@ internal class SyncCoordinator(private val db: NotesDb, private val session: Onl
     val exactAllowed = remember(phoneRevision) { PhoneReportScheduler.exactAllowed(context) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Online · ${session.username}", style = MaterialTheme.typography.headlineSmall)
-        Text("Notes, calendar, library and study history sync while online and the app is in use. Photos and videos stay on this device for now. Existing offline data stays separate.")
+        Text("Online sync for notes, calendar, library, study history and attachments is experimental. Keep backups until multi-device recovery is tested. Existing offline data stays separate.")
         Button(onClick = { runAction { sync.sync() } }, enabled = !busy && !sync.busy, modifier = Modifier.fillMaxWidth()) { Text("Sync now") }
         Text(sync.status)
         if (status.isNotBlank()) Text(status)
@@ -558,11 +615,13 @@ internal class SyncCoordinator(private val db: NotesDb, private val session: Onl
 private fun describeConflictValue(key: String, value: String?): String {
     if (value == null) return "Deleted"
     val data = JSONObject(value)
+    val media = data.optJSONObject("media")
+    val attachment = if (media == null) "No attachment" else "${media.optString("media_type")} attachment · ${media.optLong("size")} bytes · ${media.optString("sha256").take(12)}"
     return if (key.startsWith("note:")) {
         val drawing = if (data.isNull("drawingData") || data.optString("drawingData").isBlank()) "No drawing" else "Drawing included"
-        "Title: ${data.optString("title")}\n\n${data.optString("body")}\n\nTags: ${data.optString("tags")}\n$drawing"
+        "Title: ${data.optString("title")}\n\n${data.optString("body")}\n\nTags: ${data.optString("tags")}\n$drawing\n$attachment"
     } else if (key.startsWith("library:")) "${data.optString("type")}: ${data.optString("name")}\nParent: ${data.optString("parentId", "none")}"
-    else if (key.startsWith("study:")) "${data.optString("title")}\nStart: ${data.optLong("startedAt")}\nEnd: ${data.optLong("endedAt")}\nBreak seconds: ${data.optLong("breakSeconds")}"
+    else if (key.startsWith("study:")) "${data.optString("title")}\nStart: ${data.optLong("startedAt")}\nEnd: ${data.optLong("endedAt")}\nBreak seconds: ${data.optLong("breakSeconds")}\n$attachment"
     else data.optString("text")
 }
 
@@ -579,7 +638,7 @@ private fun describeConflictValue(key: String, value: String?): String {
                 Text("Server copy", style = MaterialTheme.typography.titleSmall)
                 Text(describeConflictValue(conflict.key, conflict.remote.canonical))
                 HorizontalDivider()
-                Text("Keeping one copy replaces the other; drawings are not previewed here. Deletions also propagate. Photos and videos remain local and are not yet synced; choosing a deleted copy removes that record on this device.")
+                Text("Keeping one copy replaces the other, including its attachment. Drawings, photos and videos are not previewed here. Deletions also propagate; choosing a deleted copy removes that record on this device.")
                 if (status.isNotBlank()) Text(status, style = MaterialTheme.typography.bodySmall)
             }
         },

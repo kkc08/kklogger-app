@@ -98,8 +98,15 @@ data class SyncBaseline(@PrimaryKey val key: String, val version: Long, val cano
     @Query("SELECT * FROM sync_baselines") suspend fun all(): List<SyncBaseline>
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun put(value: SyncBaseline)
 }
-@Database(entities = [Note::class, CalendarEntry::class, LibraryItem::class, StudySession::class, SyncBaseline::class], version = 7, exportSchema = true)
-abstract class NotesDb : RoomDatabase() { abstract fun notes(): NoteDao; abstract fun calendar(): CalendarDao; abstract fun library(): LibraryDao; abstract fun sessions(): SessionDao; abstract fun baselines(): SyncBaselineDao }
+@Entity(tableName = "media_bindings")
+data class MediaBinding(@PrimaryKey val key: String, val localUri: String, val mediaId: String, val size: Long, val sha256: String, val mediaType: String, val uploaded: Boolean)
+@Dao interface MediaBindingDao {
+    @Query("SELECT * FROM media_bindings WHERE `key`=:key") suspend fun get(key: String): MediaBinding?
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun put(value: MediaBinding)
+    @Query("DELETE FROM media_bindings WHERE `key`=:key") suspend fun delete(key: String)
+}
+@Database(entities = [Note::class, CalendarEntry::class, LibraryItem::class, StudySession::class, SyncBaseline::class, MediaBinding::class], version = 8, exportSchema = true)
+abstract class NotesDb : RoomDatabase() { abstract fun notes(): NoteDao; abstract fun calendar(): CalendarDao; abstract fun library(): LibraryDao; abstract fun sessions(): SessionDao; abstract fun baselines(): SyncBaselineDao; abstract fun mediaBindings(): MediaBindingDao }
 private val MIGRATION_1_2 = object : androidx.room.migration.Migration(1, 2) {
     override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
         db.execSQL("CREATE TABLE IF NOT EXISTS calendar_entries (date TEXT NOT NULL, hour INTEGER NOT NULL, text TEXT NOT NULL, PRIMARY KEY(date, hour))")
@@ -127,9 +134,15 @@ private val MIGRATION_6_7 = object : androidx.room.migration.Migration(6, 7) {
     }
 }
 
+private val MIGRATION_7_8 = object : androidx.room.migration.Migration(7, 8) {
+    override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS media_bindings (`key` TEXT NOT NULL PRIMARY KEY, localUri TEXT NOT NULL, mediaId TEXT NOT NULL, size INTEGER NOT NULL, sha256 TEXT NOT NULL, mediaType TEXT NOT NULL, uploaded INTEGER NOT NULL)")
+    }
+}
+
 internal fun openNotesDb(context: Context, name: String): NotesDb =
     Room.databaseBuilder(context.applicationContext, NotesDb::class.java, name)
-        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7).build()
+        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8).build()
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -192,8 +205,8 @@ private val accent = Color(0xFF286A54)
     var calendarEditing by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val sync = remember(db, online?.id) { online?.let { SyncCoordinator(db, it) } }
     val context = LocalContext.current
+    val sync = remember(db, online?.id) { online?.let { SyncCoordinator(context.applicationContext, db, it) } }
     val secretRestore = remember(online?.id) { online?.let { SecretRestoreCoordinator(context.applicationContext, it) } }
     val chat = remember(online?.id) { ChatState() }
     LaunchedEffect(secretRestore) {

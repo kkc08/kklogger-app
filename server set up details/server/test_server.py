@@ -3,6 +3,7 @@ import os
 import tempfile
 import unittest
 import hashlib
+import shutil
 from unittest.mock import patch
 from pathlib import Path
 from cryptography.fernet import Fernet
@@ -124,6 +125,15 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(c.put(path + '/chunks/' + str(len(chunk)), headers=a, content=data[len(chunk):]).status_code, 200)
         self.assertEqual(c.post(path + '/complete', headers=a).json(), {'complete': True})
         self.assertEqual(c.post(path + '/complete', headers=a).json(), {'complete': True})
+        record = {'kind': 'study', 'id': 'session-media', 'base_version': 0,
+                  'data': {'title': 'x', 'startedAt': 1, 'endedAt': 2, 'breakSeconds': 0, 'media': spec}}
+        self.assertEqual(c.put(main.PREFIX + '/records', json=record, headers=b).status_code, 400)
+        self.assertEqual(c.put(main.PREFIX + '/records', json=record, headers=a).status_code, 200)
+        self.assertEqual(c.get(main.PREFIX + '/records', headers=a).json()['records'][0]['data']['media'], spec)
+        bad = {**record, 'id': 'bad-video', 'data': {**record['data'], 'media': {**spec, 'sha256': 'f' * 64}}}
+        self.assertEqual(c.put(main.PREFIX + '/records', json=bad, headers=a).status_code, 400)
+        bad['data']['media']['media_type'] = 'image'
+        self.assertEqual(c.put(main.PREFIX + '/records', json=bad, headers=a).status_code, 422)
         self.assertEqual(c.get(path + '/chunks/0', headers=a).content, chunk)
         self.assertEqual(c.get(path + '/chunks/' + str(len(chunk)), headers=a).content, data[len(chunk):])
         self.assertEqual(c.get(path + '/chunks/0', headers=b).status_code, 404)
@@ -138,7 +148,11 @@ class ServerTests(unittest.TestCase):
         spec = {'id': media_id, 'size': 3, 'sha256': '0' * 64, 'media_type': 'image'}
         with patch.object(main, 'MEDIA_USER_QUOTA', 2):
             self.assertEqual(c.post(main.PREFIX + '/media', json=spec, headers=h).status_code, 413)
+        with patch.object(main.shutil, 'disk_usage', return_value=shutil._ntuple_diskusage(100, 99, 1)):
+            self.assertEqual(c.post(main.PREFIX + '/media', json=spec, headers=h).status_code, 507)
         self.assertEqual(c.post(main.PREFIX + '/media', json=spec, headers=h).status_code, 200)
+        with patch.object(main.shutil, 'disk_usage', return_value=shutil._ntuple_diskusage(100, 99, 1)):
+            self.assertEqual(c.put(path + '/chunks/0', content=b'abc', headers=h).status_code, 507)
         self.assertEqual(c.put(path + '/chunks/0', content=b'abc', headers=h).status_code, 200)
         self.assertEqual(c.post(path + '/complete', headers=h).status_code, 409)
         self.assertEqual(c.get(path + '/chunks/0', headers=h).status_code, 404)

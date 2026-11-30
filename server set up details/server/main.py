@@ -4,6 +4,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import sqlite3
 import threading
 import time
@@ -19,7 +20,7 @@ from cryptography.fernet import Fernet
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 from fastapi.exceptions import RequestValidationError
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, ValidationError, field_validator
 
 DB_PATH = os.environ.get('NOTEPAD_DB', './data/notepad.db')
 KEY_FILE = os.environ.get('NOTEPAD_KEY_FILE', './data/encryption.key')
@@ -29,6 +30,7 @@ MAX_BODY = 2_000_000
 MEDIA_CHUNK = 512 * 1024
 MEDIA_MAX_FILE = 512 * 1024 * 1024
 MEDIA_USER_QUOTA = 2 * 1024 * 1024 * 1024
+MEDIA_MIN_FREE = 10 * 1024 * 1024 * 1024
 PREFIX = '/api/notepad/v1'
 # A single-instance global limit: does not trust spoofable forwarding headers.
 _attempts = deque()
@@ -177,6 +179,18 @@ class BotInput(BaseModel):
         if any(not re.fullmatch(r'-?\d{1,25}', v) for v in values):
             raise ValueError('Chat IDs must be numeric')
         return list(dict.fromkeys(values))
+
+
+def record_media(record):
+    if record.deleted or record.kind not in ('note', 'study') or not isinstance(record.data, dict) or record.data.get('media') is None:
+        return None
+    try:
+        media = MediaInput.model_validate(record.data['media'])
+    except ValidationError:
+        raise HTTPException(422, 'Invalid media reference') from None
+    if media.media_type != ('image' if record.kind == 'note' else 'video'):
+        raise HTTPException(422, 'Invalid media reference')
+    return media
 
 
 def validate_record(record):
@@ -332,6 +346,7 @@ def records(current=Depends(user)):
 @app.put(PREFIX + '/records')
 def put_record(item: Record, current=Depends(user)):
     validate_record(item)
+    media = record_media(item)
     if not item.deleted and item.data is None:
         raise HTTPException(422, 'Record data is required')
     raw = json.dumps(item.data, ensure_ascii=False, separators=(',', ':')) if not item.deleted else None
@@ -339,6 +354,10 @@ def put_record(item: Record, current=Depends(user)):
         raise HTTPException(413, 'Record too large')
     with db() as c:
         c.execute('BEGIN IMMEDIATE')
+        if media:
+            obj = c.execute('SELECT size,digest,media_type,complete FROM media_objects WHERE user_id=? AND media_id=?', (current['id'], media.id)).fetchone()
+            if not obj or not obj['complete'] or (obj['size'], obj['digest'], obj['media_type']) != (media.size, media.sha256, media.media_type):
+                raise HTTPException(400, 'Media reference is unavailable')
         old = c.execute('SELECT version FROM records WHERE user_id=? AND kind=? AND record_id=?', (current['id'], item.kind, item.id)).fetchone()
         version = old['version'] if old else 0
         if version != item.base_version:
@@ -363,6 +382,10 @@ def start_media(item: MediaInput, current=Depends(user)):
         count, used = c.execute('SELECT COUNT(*), COALESCE(SUM(size),0) FROM media_objects WHERE user_id=?', (current['id'],)).fetchone()
         if count >= 10000 or used + item.size > MEDIA_USER_QUOTA:
             raise HTTPException(413, 'Media quota exceeded')
+        # Reserve headroom for all outstanding uploads plus SQLite/journal growth.
+        outstanding = c.execute('SELECT COALESCE(SUM(size-received),0) FROM media_objects WHERE complete=0').fetchone()[0]
+        if shutil.disk_usage(Path(DB_PATH).resolve().parent).free < MEDIA_MIN_FREE + 2 * (outstanding + item.size):
+            raise HTTPException(507, 'Insufficient server storage for media')
         c.execute('INSERT INTO media_objects(user_id,media_id,size,digest,media_type) VALUES (?,?,?,?,?)',
                   (current['id'], item.id, item.size, item.sha256, item.media_type))
     return {'id': item.id, 'received': 0, 'complete': False, 'chunk_size': MEDIA_CHUNK}
@@ -397,6 +420,8 @@ async def put_media_chunk(media_id: str, offset: int, request: Request, current=
             return {'received': obj['received']}
         if obj['complete'] or offset != obj['received'] or len(data) != min(MEDIA_CHUNK, obj['size'] - offset):
             raise HTTPException(409, 'Unexpected chunk offset or length')
+        if shutil.disk_usage(Path(DB_PATH).resolve().parent).free < MEDIA_MIN_FREE + 2 * len(data):
+            raise HTTPException(507, 'Insufficient server storage for media')
         c.execute('INSERT INTO media_chunks VALUES (?,?,?,?)', (current['id'], media_id, offset, data))
         c.execute('UPDATE media_objects SET received=received+? WHERE user_id=? AND media_id=?', (len(data), current['id'], media_id))
     return {'received': offset + len(data)}
