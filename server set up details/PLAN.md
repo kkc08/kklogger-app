@@ -1,6 +1,6 @@
 # Working plan: offline and online modes
 
-**Status: initial implementation, not production-verified.** The earlier shared-owner-token prototype has been replaced by an account-based server and matching initial Android integration. GitHub Actions successfully built the previously pushed Android revision `c674513`; the current conflict-review changes are not yet built. Physical devices, deployed Funnel and actual Telegram delivery have not been tested. See the Hermes guide for deployment instructions and security limitations.
+**Status: initial implementation, not production-verified.** The earlier shared-owner-token prototype has been replaced by an account-based server and matching initial Android integration. GitHub Actions successfully ran unit tests and built the debug APK for Android revision `69f2345`: https://github.com/kkc08/kklogger-app/actions/runs/46400267947. Physical devices, deployed Funnel and actual Telegram delivery have not been tested. See the Hermes guide for deployment instructions and security limitations.
 
 ## Product requirements
 
@@ -53,6 +53,6 @@
 - [x] Replace old shared-token prototype with initial per-user server, local admin utility, systemd unit and tests.
 - [x] Implement initial Android modes, signup/login, manual per-user notes/calendar sync, bot/key management and admin controls. Added conflict review with explicit device/server choice; drawings are not previewed. Automatic sync, media, book and study sync remain unimplemented.
 - [x] Update Hermes setup guide with actual commands, admin password change and local reset. Package server files so Hermes does not need Git access.
-- [x] Run server tests and Python syntax checks. APK build for commit `c674513` passed in GitHub Actions. The new pure Kotlin sync-policy tests can be run locally using a standalone compiler; the latest Android changes have not been built with the Android SDK.
-- [ ] Build and test current changes in CI, including the new unit tests; run physical-device, real Funnel, real Telegram and end-to-end multi-device checks before production use.
+- [x] Run server tests and Python syntax checks. GitHub Actions ran debug unit tests and assembled the debug APK for commit `69f2345`. Standalone sync-policy and study-timing checks also passed locally.
+- [ ] Run physical-device, real Funnel, real Telegram and end-to-end multi-device checks before production use.
 - [ ] Complete a security review; implement safe background sync, drawing previews for conflicts, safer account/session management, scheduler delivery status, and further recovery and abuse protections.

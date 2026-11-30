@@ -1,6 +1,6 @@
 # Notepad — feature mapping and roadmap
 
-## Android sync follow-up (not yet built)
+## Android sync and reliability follow-up
 
 - Added explicit conflict review and a choice between the device and server copy, with checks for changes since review. Drawings are not previewed in this dialog, and media remains local.
 - The online session, note drafts and active study-session state now survive activity recreation in memory, but not process death. Note deletion asks for confirmation. OCR now appends real line breaks and closes its recognizer; video capture only stores successful recordings; study breaks count elapsed time and session data is saved before reset. Calendar/library saves capture their values before launching coroutines.
