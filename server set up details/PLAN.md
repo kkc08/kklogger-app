@@ -7,7 +7,7 @@
 3. Test correct/incorrect input and run Android CI; review lifecycle, accessibility and data-safety impacts twice, document the limitations, and push to the current branch. This is a local UI gate, not encryption or protection against APK inspection, and does not stop previously scheduled phone reports. Returning to an already-running app will not re-lock in this revision; clarify this limitation to the owner. No server change is needed.
 
 - Review pass 1: put the gate above `ModeApp` so automatic session restoration cannot bypass it; the unlocked state lives in a ViewModel through rotation but is not persisted across a new process. The PIN input is masked, numeric and cleared on rejection.
-- Review pass 2: retained existing database/session and scheduled-report behavior, added live error feedback, a scrollable small-screen layout, keyboard submit and policy/state tests. This gate cannot defend against APK analysis, data extraction or an already-running app, and the UI build and real-device tests remain pending.
+- Review pass 2: retained existing database/session and scheduled-report behavior, added live error feedback, a scrollable small-screen layout, keyboard submit and policy/state tests. Android unit tests and debug APK build passed for `3adb95c` (Actions run 46515303201). This gate cannot defend against APK analysis, data extraction or an already-running app; real-device tests remain pending.
 
 ## Mode chooser and AI chat redesign (in progress)
 

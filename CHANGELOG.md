@@ -1,6 +1,6 @@
 # Notepad — feature mapping and roadmap
 
-- **App-opening PIN:** added a fixed, masked four-digit PIN screen before the mode chooser or automatic sign-in. It locks on a new process start, not when returning to an already-running app, and does not encrypt data or stop scheduled phone reports. The PIN is recoverable from the APK; use a device lock for stronger protection. Device testing remains outstanding.
+- **App-opening PIN:** added a fixed, masked four-digit PIN screen before the mode chooser or automatic sign-in. It locks on a new process start, not when returning to an already-running app, and does not encrypt data or stop scheduled phone reports. The PIN is recoverable from the APK; use a device lock for stronger protection. Android unit tests and debug APK build passed for `3adb95c` (Actions run 46515303201); device testing remains outstanding.
 
 - **Mode chooser and AI Chat refresh:** added a clearer online/offline choice and matching sign-in design, plus a conversational chat layout with model and API-key selection, editable model IDs, web-search controls and privacy information. Provider model examples are not a live catalog. Android unit tests and debug APK build passed for `6740481` (Actions run 46513811218). Android device, keyboard and provider tests are still needed.
 
