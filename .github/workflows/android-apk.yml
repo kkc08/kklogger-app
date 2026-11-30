@@ -114,16 +114,18 @@ jobs:
         run: |
           gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --name android-build-log --dir logs
           find logs -type f | while IFS= read -r file; do echo "::notice title=Diagnostic file::$file"; done
-          for file in $(find logs -name '*logcat.log'); do
-            pid=$(grep 'NEXTVM Application started' "$file" | head -1 | awk '{print $3}')
-            grep -E "Fatal signal|F/libc|F DEBUG|DEBUG +:|FATAL EXCEPTION|AndroidRuntime|Process crashed|Process com.zui.notes|SIGSEGV|SIGABRT|  ${pid} " "$file" | tail -100 | while IFS= read -r line; do
-              safe=$(printf '%s' "$line" | sed 's/%/%25/g; s/\r/%0D/g; s/\n/%0A/g')
-              echo "::warning title=VM crash log::$safe"
-            done
-          done
-          for file in $(find logs -name '*.html'); do
-            grep -i -A 15 -B 2 -E 'fail|Exception|crash' "$file" | head -35 | while IFS= read -r line; do
-              safe=$(printf '%s' "$line" | sed 's/%/%25/g; s/\r/%0D/g; s/\n/%0A/g')
-              echo "::warning title=Test report::$safe"
-            done
-          done
+          python3 - <<'PYCODE'
+          from pathlib import Path
+          import re, html
+          log = next(Path('logs').rglob('vm-logcat.log')).read_text(errors='replace')
+          m = re.search(r'\d\d:\d\d:\d\d\.\d+\s+(\d+)\s+\d+.*NEXTVM Application started', log)
+          pid = m.group(1) if m else '2282'
+          lines = [line for line in log.splitlines() if re.search(r'\b' + re.escape(pid) + r'\b|Fatal signal|FATAL EXCEPTION|Process crashed|Process com.zui.notes|SIGSEGV|SIGABRT', line)]
+          text = '\n'.join(lines[-150:])[-18000:]
+          text = text.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
+          print('::warning title=VM crash details::' + text)
+          for report in Path('logs').rglob('*VmLaunchSmokeTest.html'):
+              report_text = html.unescape(re.sub('<[^>]*>', '', report.read_text(errors='replace')))
+              report_text = report_text.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
+              print('::warning title=Test details::' + report_text[:12000])
+          PYCODE
