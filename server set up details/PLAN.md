@@ -1,10 +1,17 @@
 # Working plan: offline and online modes
 
+## Hermes deployment report and follow-up (2026-11-30, reported by user)
+
+- Hermes reports the older `28a261f` package now running on 8925, with Funnel pointing at it and old 8003 service stopped. This is a user-provided report, not independently verified; it predates book-view capability and therefore cannot sync the latest app.
+- Urgent review: Hermes reports the old 8003 unit is still enabled, so it could restart its writer and legacy Telegram scheduler at boot alongside the new unit. Request verification and disable only the retired Notepad unit for boot; retain its files. Do not reboot or touch unrelated services.
+- Request a separately staged `07e2fcc` package upgrade with a consistent fresh backup, one writer, matching key, verified authenticated book-view capability, tested live route and no blind rollback. An additive schema alone does not prove old code can safely handle newer records or media; the reported rollback command ordering causes a public outage and may resurrect the scheduler.
+- Hermes reports same-disk backups and a pending test account; do not delete the account or restore a backup without permission. Independent backups, device sync, actual reboot/power loss and Telegram testing remain unverified. Check backup access restrictions without revealing secrets.
+
 ## Correction: book-style view belongs inside Notes (in progress)
 
 - Remove the separate Books navigation tab. Add an All notes / Book view switch inside Notes; the book view must organize the same actual notes, not a separate list of topic names.
 - Preserve existing notes and book/chapter/subtopic containers. Allow notes to be created in or moved between any hierarchy level and unfiled; changing the view must never delete or hide unfiled notes. A Room migration adds nullable note placement without moving existing data.
-- Sync note placement with account data, guard against older clients silently discarding placement and require server capability detection before sync. The user authorized the Notepad test cutover; no actual Hermes change has been confirmed. Include this newer release in the staged cutover and do not touch unrelated services.
+- Sync note placement with account data, guard against older clients silently discarding placement and require server capability detection before sync. The user authorized the Notepad test cutover; Hermes now reports an older release deployed, but not the newer book-view release. Request a staged upgrade and do not touch unrelated services.
 - Update local JSON backup representation, documentation and standalone server ZIP; test hierarchy handling, server ownership/versioning/legacy-client protection, and build in Android CI. Real Room upgrade, device and end-to-end tests remain required; push to the current branch.
 - Review cycle 1: preserved missing sections and old notes as visible unfiled/orphan entries, checked note and destination during moves, paused automatic sync during the move dialog, and normalized older sync baselines so absent placement is equivalent to null.
 - Review cycle 2: rejected malformed imported placement instead of silently dropping it, displayed placement in conflict review, guarded older-client updates and deletion, required the server capability before sync, and added focused hierarchy and server isolation/legacy tests. Server suite passed 12 tests. Android unit tests and debug APK build passed for `07e2fcc` (Actions run 46500356947). Room upgrade, real-device and multi-device behavior remain untested.
