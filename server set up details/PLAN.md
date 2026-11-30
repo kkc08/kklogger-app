@@ -1,6 +1,6 @@
 # Working plan: offline and online modes
 
-**Status: initial implementation, not production-verified.** The earlier shared-owner-token prototype has been replaced by an account-based server and matching initial Android integration. GitHub Actions ran unit tests and built the debug APK for earlier Android revision `69f2345`: https://github.com/kkc08/kklogger-app/actions/runs/46400267947. The later foreground-sync changes need a full Android build. Physical devices, deployed Funnel and actual Telegram delivery have not been tested. See the Hermes guide for deployment instructions and security limitations.
+**Status: initial implementation, not production-verified.** The earlier shared-owner-token prototype has been replaced by an account-based server and matching initial Android integration. GitHub Actions ran unit tests and built the debug APK for earlier Android revision `69f2345`: https://github.com/kkc08/kklogger-app/actions/runs/46400267947. Commit `92308eb` passed the Android unit tests and debug APK build with the later foreground-sync and phone-report changes: https://github.com/kkc08/kklogger-app/actions/runs/46410545083. Physical devices, deployed Funnel and actual Telegram delivery have not been tested. See the Hermes guide for deployment instructions and security limitations.
 
 ## Product requirements
 
@@ -46,6 +46,7 @@
 
 ## Progress
 
+- Phone verification: 27 standalone Kotlin checks and 4 server tests passed; commit `92308eb` passed Android unit tests and built the debug APK in GitHub Actions run 46410545083. No physical-device or real Telegram test.
 - Phone bug review cycle 1: corrected report cancellation on offline/sign-out and kept the schedule across ordinary process death; removed a bot locally immediately after server deletion, even if refreshing fails.
 - Phone bug review cycle 2: reschedule after alarm-permission changes when Settings opens, disable reporting if refreshed bots are missing phone tokens, and keep only recent encrypted delivery receipts. Added timezone boundary tests and a server no-scheduler test; physical-device verification still required.
 - Phone implementation: added Keystore-encrypted per-account bot tokens/receipts, an opt-in Kerala-midnight alarm and network-constrained WorkManager sender, and removed the legacy server scheduler. Existing bots require token re-entry; existing servers require an actual upgrade/restart.
@@ -61,5 +62,5 @@
 - [x] Implement initial Android modes, signup/login, per-user notes/calendar sync, bot/key management and admin controls. Added foreground automatic sync and conflict review with explicit device/server choice; drawings are not previewed. Background sync, media, book and study sync remain unimplemented.
 - [x] Update Hermes setup guide with actual commands, admin password change and local reset. Package server files so Hermes does not need Git access.
 - [x] Run server tests and Python syntax checks. GitHub Actions ran debug unit tests and assembled the debug APK for commit `69f2345`. Standalone sync-policy and study-timing checks also passed locally.
-- [ ] Build and test the latest foreground-sync changes with the Android SDK, including phone-report changes with the Android SDK, then run physical-device alarm/reboot/force-stop/offline, real Funnel, real Telegram and end-to-end multi-device checks before production use.
+- [ ] Run physical-device alarm/reboot/force-stop/offline, real Funnel, real Telegram and end-to-end multi-device checks before production use.
 - [ ] Complete a security review; implement safe background sync, drawing previews for conflicts, safer account/session management, scheduler delivery status, and further recovery and abuse protections.
