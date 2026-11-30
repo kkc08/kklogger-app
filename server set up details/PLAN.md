@@ -44,7 +44,18 @@
 - Reviewed `batch (2).zip` from the linked branch. Its restaurant reference backend uses FastAPI/SQLite, broad `/api/*` routes, a Telegram bot and default credentials. It is not safe to expose unchanged. It was inspected as context only; the cash project remains independent.
 - Existing app stores notes and calendar locally in Room and has older optional account endpoints. It has no implemented multi-user sync protocol. No Android SDK/JDK was available during the initial repository review.
 
+## AI chat feature plan
+
+- Add an online-only AI Chat tab with an explicit choice among the account's existing OpenRouter/NVIDIA keys, a model choice, conversation context and clear loading/error states. Keep offline mode network-free.
+- Use an authenticated, user-scoped server endpoint to decrypt the selected key only on the server and call a fixed provider endpoint. Do not expose secrets, leak upstream errors, follow redirects with authorization, or log prompts/credentials. Validate and bound messages and upstream responses.
+- Add an explicit web-search option with source links and disclose the search provider, external data sharing, possible usage charges and failures; never claim a web search occurred when it did not. Confirm the search approach before implementation if it requires a new service/key.
+- Add tests for ownership, providers, validation, search behavior, upstream errors and secret redaction; perform two bug-review passes; run server tests and an Android build where possible. Update the Hermes guide, README, changelog and standalone ZIP. Existing deployments need an upgrade; no remote deployment is implied.
+
 ## Progress
+
+- AI chat bug review cycle 1: bounded and redacted upstream calls, disabled redirects/proxies, enforced key ownership and explicit search failures, and removed invalid leading assistant context when trimming long chats.
+- AI chat bug review cycle 2: prevented duplicate tap/key-refresh requests, prohibited implicit OpenRouter :online model suffixes, filtered unsafe result links, and clarified that some providers may have their own web access. Added mocked authentication, isolation, provider, failure and search tests; actual deployment/device/integration checks remain open.
+- AI chat: user requested a free search service. Use a separately installed private SearXNG instance on loopback, with JSON enabled, no additional search API key. It queries external engines and may be blocked/rate-limited; search errors must be explicit. Both AI providers use the same search path, and AI provider charges may still apply. Hermes must install/configure the service; do not expose it through Funnel.
 
 - Phone verification: 27 standalone Kotlin checks and 4 server tests passed; commit `92308eb` passed Android unit tests and built the debug APK in GitHub Actions run 46410545083. No physical-device or real Telegram test.
 - Phone bug review cycle 1: corrected report cancellation on offline/sign-out and kept the schedule across ordinary process death; removed a bot locally immediately after server deletion, even if refreshing fails.

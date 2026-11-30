@@ -189,6 +189,7 @@ private val accent = Color(0xFF286A54)
     var query by remember { mutableStateOf("") }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val sync = remember(db, online?.id) { online?.let { SyncCoordinator(db, it) } }
+    val chat = remember(online?.id) { ChatState() }
     LaunchedEffect(sync, lifecycle, draft.visible, calendarEditing, deleteNote != null) {
         if (sync == null || !mayStartAutomaticSync(true, draft.visible, calendarEditing, deleteNote != null, false)) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
@@ -212,7 +213,7 @@ private val accent = Color(0xFF286A54)
                 }
                 Spacer(Modifier.height(16.dp))
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("Notes", "Calendar", "Study", "Books", "Settings").forEach { name -> FilterChip(selected = tab == name, onClick = { tab = name }, label = { Text(name) }, leadingIcon = if (name == "Notes") ({ Icon(Icons.Default.EditNote, null, Modifier.size(18.dp)) }) else null) }
+                    listOf("Notes", "Calendar", "Study", "Books", "AI Chat", "Settings").forEach { name -> FilterChip(selected = tab == name, onClick = { tab = name }, label = { Text(name) }, leadingIcon = if (name == "Notes") ({ Icon(Icons.Default.EditNote, null, Modifier.size(18.dp)) }) else null) }
                 }
             }
         }, floatingActionButton = { if (tab == "Notes") FloatingActionButton(onClick = { draft.open(null) }, containerColor = accent, contentColor = Color.White) { Icon(Icons.Default.Add, "New note") } }) { pad ->
@@ -240,6 +241,7 @@ private val accent = Color(0xFF286A54)
                     "Calendar" -> CalendarScreen(db) { calendarEditing = it }
                     "Study" -> StudyScreen(sessionDao, viewModel(key = "study-${online?.id ?: "offline"}"))
                     "Books" -> BooksScreen(libraryDao)
+                    "AI Chat" -> if (online == null) EmptyCard("AI Chat is online only", "Choose online mode and sign in to use your AI keys and web search.") else AiChatScreen(online, chat, scope)
                     else -> if (online == null || sync == null) OfflineSettings() else OnlineSettings(online, sync, onExit)
                 }
             }

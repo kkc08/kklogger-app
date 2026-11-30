@@ -33,9 +33,9 @@ import java.util.UUID
 private const val BASE = "https://kk.tail86341f.ts.net/api/notepad/v1"
 data class OnlineSession(val token: String, val id: String, val username: String, val isAdmin: Boolean)
 
-private suspend fun request(path: String, method: String = "GET", token: String? = null, body: JSONObject? = null): JSONObject = withContext(Dispatchers.IO) {
+internal suspend fun request(path: String, method: String = "GET", token: String? = null, body: JSONObject? = null, readTimeoutMillis: Int = 30000): JSONObject = withContext(Dispatchers.IO) {
     val conn = (URL(BASE + path).openConnection() as HttpURLConnection).apply {
-        requestMethod = method; instanceFollowRedirects = false; connectTimeout = 12000; readTimeout = 30000
+        requestMethod = method; instanceFollowRedirects = false; connectTimeout = 12000; readTimeout = readTimeoutMillis
         setRequestProperty("Accept", "application/json")
         if (token != null) setRequestProperty("Authorization", "Bearer $token")
     }

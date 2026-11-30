@@ -2,7 +2,7 @@
 
 ## What you have and what is not finished
 
-The owner can send you the standalone **Notepad server package** along with this guide. You do not need Git or the Android project to inspect or install the server. The package contains `main.py`, `admin.py`, Python dependency lists, a test file and `notepad-server.service`. It contains no passwords or keys. The old shared-token prototype has been replaced by this account-based implementation; do not deploy an older copy of it.
+The owner can send you the standalone **Notepad server package** along with this guide. You do not need Git or the Android project to inspect or install the server. The package contains `main.py`, `ai_chat.py`, `admin.py`, Python dependency lists, a test file and `notepad-server.service`. It contains no passwords or keys. The old shared-token prototype has been replaced by this account-based implementation; do not deploy an older copy of it.
 
 **This is an initial implementation, not a production-ready release.** Its server API has local automated tests, and Android commit `92308eb` passed unit tests and built a debug APK in GitHub Actions (run 46410545083). Phone scheduling and foreground sync still need device tests; real Tailscale/Telegram end-to-end tests and a security review have not been performed. Do not claim it is fully working. Before exposing it publicly, review the code and complete the verification gates below with the owner. The app provides automatic **foreground** notes/calendar sync and a manual Sync now button, not background sync. The app includes a choice between device and server copies for conflicts, but drawings are not previewed. Photos, videos, books and study history do not sync.
 
@@ -54,7 +54,7 @@ cd PACKAGE_DIR
 sudo useradd --system --user-group --home-dir /var/lib/notepad --shell /usr/sbin/nologin notepad
 sudo install -d -o root -g root -m 0755 /opt/notepad-server
 sudo install -d -o notepad -g notepad -m 0700 /var/lib/notepad /etc/notepad
-sudo install -m 0644 main.py admin.py requirements.txt requirements-test.txt test_server.py /opt/notepad-server/
+sudo install -m 0644 main.py ai_chat.py admin.py requirements.txt requirements-test.txt test_server.py /opt/notepad-server/
 
 # Install dependencies as root-owned application code, not in the checkout.
 sudo python3 -m venv /opt/notepad-server/.venv
@@ -96,6 +96,39 @@ curl -i http://127.0.0.1:8000/api/notepad/v1/records
 
 The service disables Uvicorn access logs to avoid exposing credentials. Do not enable debug logs or log Authorization headers, request bodies, Telegram token-bearing URLs or passwords. Do not expose the loopback port directly through the firewall.
 
+## Private web search for AI Chat (optional, server terminal)
+
+AI Chat works without search once this updated server is installed. To enable its **Search web** switch for either AI provider, set up the free, open-source SearXNG metasearch service separately on the same host. It queries external search engines; search queries and the server IP are shared with those engines. The complete chat and search snippets are sent to the selected AI provider, which may charge for model usage. Do not enter secrets or sensitive information you do not want to share. SearXNG is free software but hosting costs, upstream blocks and rate limits can apply; availability is not guaranteed.
+
+The Notepad server uses **only** `http://127.0.0.1:8888/search` with JSON format. Do not publicly expose SearXNG or put it behind Funnel: its local JSON API is unauthenticated. Check with the owner before installing Docker or changing services, ports, firewall rules or pulling an image. The following is an example for a dedicated Debian/Ubuntu host with Docker already installed; Docker has significant host privileges. Inspect `sudo ss -ltnp`, `sudo docker ps -a`, and `/opt/notepad-search` first. Stop if port 8888, the container name or directory already belongs to another service. Read the [official container guide](https://docs.searxng.org/admin/installation-docker.html) and pin a reviewed image digest for production. This example uses the mutable official image tag for initial evaluation, not a reproducible production deployment.
+
+```sh
+# Only on a new, free path/port and with the owner's permission:
+sudo install -d -m 0700 /opt/notepad-search/config /opt/notepad-search/data
+sudo python3 - <<'PYSEARCH'
+import secrets
+from pathlib import Path
+p = Path('/opt/notepad-search/config/settings.yml')
+if p.exists():
+    raise SystemExit('Configuration exists; refusing to overwrite it')
+p.write_text('use_default_settings: true\nserver:\n  secret_key: "' + secrets.token_hex(32) + '"\n  limiter: false\n  public_instance: false\nsearch:\n  formats:\n    - html\n    - json\n')
+p.chmod(0o600)
+PYSEARCH
+sudo docker run -d --name notepad-searxng --restart unless-stopped \
+  -p 127.0.0.1:8888:8080 \
+  -v /opt/notepad-search/config:/etc/searxng:rw \
+  -v /opt/notepad-search/data:/var/cache/searxng:rw \
+  --log-driver none docker.io/searxng/searxng:latest
+# Verify locally: no API key, and no public listener.
+curl --fail --silent -X POST http://127.0.0.1:8888/search \
+  --data-urlencode 'q=example' --data 'format=json' --data 'categories=general'
+sudo ss -ltnp | grep ':8888'
+```
+
+Verify host firewall and Docker's actual port exposure from outside, as Docker/network versions differ. Never publish `8888` on a public interface. Do not use public SearXNG instances for this integration. JSON must be enabled; a 403 or no usable results stops the chat request with an explicit search error. Review engines, upstream limitations and updates; some engines block automated queries. See [SearXNG Search API](https://docs.searxng.org/dev/search_api.html). Search only the first 1,000 characters of the latest question, and returns up to five snippets/links. Links are search results provided to the model, not proof that it used or verified them. Search results are untrusted and can contain prompt injection; verify answers and sources. On sign-out/mode exit an in-flight request may still complete. No production or real integration testing has been performed.
+
+For an **existing** Notepad installation, after backing up the database/key and reviewing the new package, copy both `main.py` and `ai_chat.py` (plus other updated files) to `/opt/notepad-server`, restart the Notepad unit, and verify health. Do not recreate the database, admin account, or encryption key. Installing only the updated APK cannot add the `/chat` endpoint.
+
 ## 4. Tailscale Funnel — after security review
 
 First inspect both `tailscale serve status` and `tailscale funnel status`. If port 443 or the root path already serves anything, **do not overwrite or reset it**. Plan a reviewed gateway or path routing arrangement with the owner and verify path forwarding; publishing a listener can expose other paths on it. Keep the future cash app separate and unexposed until independently implemented and reviewed.
@@ -116,7 +149,7 @@ curl -i https://kk.tail86341f.ts.net/api/notepad/v1/records
 
 The first should identify the service and the second should return 401. A public health endpoint is intentional. See the official Funnel documentation for the exact command to disable the specific listener on your installed CLI; do not use a broad reset that disrupts unrelated services.
 
-## 5. Sign-up, approval, syncing and bots
+## 5. Sign-up, approval, syncing, AI chat and bots
 
 Once the updated APK is built and the server is deployed and tested:
 
@@ -125,6 +158,8 @@ Once the updated APK is built and the server is deployed and tested:
 3. In online Settings → **Manage API keys**, add multiple named OpenRouter or NVIDIA NIM keys. In **Manage bots**, add a Telegram bot name, token, associated key and one or more comma-separated numeric chat IDs. A bot can send to multiple chats. A private-chat user must start the bot; a group must have the bot added with permission to send. Use a trusted Telegram method to obtain chat IDs, and never share the token.
 4. Build the updated APK and configure **one Android phone** per account as sender. In Settings use **Set phone token** to re-enter existing bot tokens (the server never returns them), then enable phone reports and allow exact alarms. At 00:00 Asia/Kolkata the phone queues a direct Telegram message with the previous calendar day from its local online database. This is a plain list, not AI. Sync changes from other devices onto the sender before midnight; there is no background calendar sync. Phone-stored tokens and receipts are Keystore-encrypted and not backed up. Check the Settings status, but confirm actual delivery in Telegram. Android and network conditions can delay delivery; exact alarms may be unavailable, and a powered-off or force-stopped phone can miss it without catch-up. WorkManager retries failures when connected, but a timeout after acceptance or enabling multiple phones can duplicate messages. Refresh Settings on the sender after remote bot changes; remote account revocation does not stop its already configured reports. Choosing offline, signing out or exiting disables reports and cancels queued work, although an in-flight request can finish. Long reports are truncated.
 5. Confirm a second user cannot see or edit the first user's records, keys or bots; a non-admin must receive 403 for admin endpoints. Test sign-out and expired sessions. Check foreground automatic sync and retry; no new sync is initiated in offline mode, although an already in-flight request may finish after switching modes. Background synchronization is not implemented.
+
+5. Open **AI Chat** in online mode, select a saved key, check the editable model ID, and send a question. Search is on by default; set up the private SearXNG service above first or turn the switch off. The chat is in memory only, not synchronized or backed up; it is cleared when the screen session is destroyed. A changed provider/model may have different availability and cost. Retry after a timeout may incur another provider charge. Search results can be inaccurate or malicious.
 
 ## 6. Change or recover the administrator password
 

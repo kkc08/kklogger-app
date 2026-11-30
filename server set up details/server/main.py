@@ -20,6 +20,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse
 from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, Field, field_validator
+import ai_chat
 
 DB_PATH = os.environ.get('NOTEPAD_DB', './data/notepad.db')
 KEY_FILE = os.environ.get('NOTEPAD_KEY_FILE', './data/encryption.key')
@@ -282,6 +283,23 @@ def decide(user_id: str, decision: str, current=Depends(admin)):
     if not changed:
         raise HTTPException(404, 'Pending user not found')
     return {'message': 'Request processed'}
+
+
+@app.post(PREFIX + '/chat')
+def chat(item: ai_chat.ChatRequest, current=Depends(user)):
+    with db() as c:
+        key = c.execute('SELECT provider, secret FROM api_keys WHERE id=? AND user_id=?', (item.key_id, current['id'])).fetchone()
+    if not key:
+        raise HTTPException(404, 'AI key not found')
+    ai_chat.begin(current['id'])
+    try:
+        try:
+            secret = cipher().decrypt(key['secret']).decode('utf-8')
+        except Exception:
+            raise HTTPException(503, 'Unable to access the selected AI key') from None
+        return ai_chat.complete(item, key['provider'], secret)
+    finally:
+        ai_chat.end(current['id'])
 
 
 @app.get(PREFIX + '/records')
