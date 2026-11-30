@@ -114,6 +114,9 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(c.post(main.PREFIX + '/media', json=spec, headers=a).json()['received'], 0)
         self.assertEqual(c.get(path, headers=b).status_code, 404)
         self.assertEqual(c.get(path + '/chunks/0', headers=a).status_code, 404)
+        incomplete = {'kind': 'study', 'id': 'incomplete-session', 'base_version': 0,
+                      'data': {'title': 'x', 'startedAt': 1, 'endedAt': 2, 'breakSeconds': 0, 'media': spec}}
+        self.assertEqual(c.put(main.PREFIX + '/records', headers=a, json=incomplete).status_code, 400)
         self.assertEqual(c.post(path + '/complete', headers=a).status_code, 409)
         self.assertEqual(c.put(path + '/chunks/1', headers=a, content=b'x').status_code, 409)
         self.assertEqual(c.put(path + '/chunks/0', headers=b, content=b'x').status_code, 404)
@@ -130,6 +133,11 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(c.put(main.PREFIX + '/records', json=record, headers=b).status_code, 400)
         self.assertEqual(c.put(main.PREFIX + '/records', json=record, headers=a).status_code, 200)
         self.assertEqual(c.get(main.PREFIX + '/records', headers=a).json()['records'][0]['data']['media'], spec)
+        old_update = {**record, 'base_version': 1, 'data': {k: v for k, v in record['data'].items() if k != 'media'}}
+        self.assertEqual(c.put(main.PREFIX + '/records', json=old_update, headers=a).status_code, 409)
+        old_delete = {'kind': 'study', 'id': 'session-media', 'base_version': 1, 'deleted': True}
+        self.assertEqual(c.put(main.PREFIX + '/records', json=old_delete, headers=a).status_code, 409)
+        self.assertEqual(c.put(main.PREFIX + '/records', json={**old_update, 'media_supported': True, 'data': {**old_update['data'], 'media': None}}, headers=a).status_code, 200)
         bad = {**record, 'id': 'bad-video', 'data': {**record['data'], 'media': {**spec, 'sha256': 'f' * 64}}}
         self.assertEqual(c.put(main.PREFIX + '/records', json=bad, headers=a).status_code, 400)
         bad['data']['media']['media_type'] = 'image'

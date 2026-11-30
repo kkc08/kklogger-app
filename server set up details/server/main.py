@@ -20,6 +20,7 @@ from cryptography.fernet import Fernet
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 from fastapi.exceptions import RequestValidationError
+from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
 DB_PATH = os.environ.get('NOTEPAD_DB', './data/notepad.db')
@@ -130,6 +131,7 @@ class Record(BaseModel):
     id: str = Field(min_length=1, max_length=100, pattern=r'^[A-Za-z0-9_.:-]+$')
     base_version: int = Field(ge=0)
     deleted: bool = False
+    media_supported: bool = False
     data: dict | None = None
 
     @field_validator('kind')
@@ -358,7 +360,10 @@ def put_record(item: Record, current=Depends(user)):
             obj = c.execute('SELECT size,digest,media_type,complete FROM media_objects WHERE user_id=? AND media_id=?', (current['id'], media.id)).fetchone()
             if not obj or not obj['complete'] or (obj['size'], obj['digest'], obj['media_type']) != (media.size, media.sha256, media.media_type):
                 raise HTTPException(400, 'Media reference is unavailable')
-        old = c.execute('SELECT version FROM records WHERE user_id=? AND kind=? AND record_id=?', (current['id'], item.kind, item.id)).fetchone()
+        old = c.execute('SELECT version,data FROM records WHERE user_id=? AND kind=? AND record_id=?', (current['id'], item.kind, item.id)).fetchone()
+        # Older clients omit attachment fields entirely and could silently erase them.
+        if old and old['data'] and json.loads(old['data']).get('media') is not None and not item.media_supported:
+            raise HTTPException(409, 'Update the app before changing a record with an attachment')
         version = old['version'] if old else 0
         if version != item.base_version:
             raise HTTPException(409, 'Record changed on another device; sync again to resolve')
@@ -408,12 +413,16 @@ async def put_media_chunk(media_id: str, offset: int, request: Request, current=
     data = await request.body()
     if not data or len(data) > MEDIA_CHUNK:
         raise HTTPException(413, 'Invalid chunk size')
+    return await run_in_threadpool(store_media_chunk, current['id'], media_id, offset, data)
+
+
+def store_media_chunk(user_id, media_id, offset, data):
     with db() as c:
         c.execute('BEGIN IMMEDIATE')
-        obj = c.execute('SELECT * FROM media_objects WHERE user_id=? AND media_id=?', (current['id'], media_id)).fetchone()
+        obj = c.execute('SELECT * FROM media_objects WHERE user_id=? AND media_id=?', (user_id, media_id)).fetchone()
         if not obj:
             raise HTTPException(404, 'Media not found')
-        existing = c.execute('SELECT data FROM media_chunks WHERE user_id=? AND media_id=? AND offset=?', (current['id'], media_id, offset)).fetchone()
+        existing = c.execute('SELECT data FROM media_chunks WHERE user_id=? AND media_id=? AND offset=?', (user_id, media_id, offset)).fetchone()
         if existing:
             if bytes(existing['data']) != data:
                 raise HTTPException(409, 'Chunk differs from previously uploaded data')
@@ -422,8 +431,8 @@ async def put_media_chunk(media_id: str, offset: int, request: Request, current=
             raise HTTPException(409, 'Unexpected chunk offset or length')
         if shutil.disk_usage(Path(DB_PATH).resolve().parent).free < MEDIA_MIN_FREE + 2 * len(data):
             raise HTTPException(507, 'Insufficient server storage for media')
-        c.execute('INSERT INTO media_chunks VALUES (?,?,?,?)', (current['id'], media_id, offset, data))
-        c.execute('UPDATE media_objects SET received=received+? WHERE user_id=? AND media_id=?', (len(data), current['id'], media_id))
+        c.execute('INSERT INTO media_chunks VALUES (?,?,?,?)', (user_id, media_id, offset, data))
+        c.execute('UPDATE media_objects SET received=received+? WHERE user_id=? AND media_id=?', (len(data), user_id, media_id))
     return {'received': offset + len(data)}
 
 

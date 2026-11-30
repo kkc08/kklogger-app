@@ -276,7 +276,7 @@ private suspend fun applyRemote(db: NotesDb, transfer: MediaTransfer, key: Strin
 
 private suspend fun pushRecord(token: String, key: String, value: String?, baseVersion: Long): Long {
     val parts = key.split(':', limit = 2)
-    val body = JSONObject().put("kind", parts[0]).put("id", parts[1]).put("base_version", baseVersion).put("deleted", value == null)
+    val body = JSONObject().put("kind", parts[0]).put("id", parts[1]).put("base_version", baseVersion).put("deleted", value == null).put("media_supported", true)
     if (value != null) body.put("data", JSONObject(value))
     return request("/records", "PUT", token, body).getLong("version")
 }
