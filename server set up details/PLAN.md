@@ -1,5 +1,15 @@
 # Working plan: offline and online modes
 
+## Mode chooser and AI chat redesign (in progress)
+
+1. Refresh the online/offline chooser with clear, attractive options and preserve the warnings and safe session/report handling.
+2. Rebuild AI Chat as a familiar conversation screen with readable message bubbles, a compact composer, and discoverable API-key and editable model selection. Preserve provider routing, encrypted-key handling, explicit web-search privacy/cost disclosure, conversation behavior, and failure/retry safety.
+3. Run two focused review/fix passes covering screen size, accessibility, key/model/search selection, loading and error states; run existing tests and Android CI build, document device verification limits, and push the current branch. No server deployment needed.
+
+- Implemented a scrollable online/offline choice screen and matching sign-in card. Chat now has model/key controls, selectable provider-specific example model IDs plus a custom ID field, message bubbles, sources, a compact composer, visible web toggle and disclosures, and a clear-conversation confirmation.
+- Review pass 1: retained the failed prompt and showed it while waiting; prevented adding a phone key to a different selected account key during refresh, preserved editable custom models, and distinguished suggested IDs from a live catalog. Added example-model validation tests.
+- Review pass 2: kept web privacy and potential costs visible, made key settings and mode/login pages scrollable, made the composer resize for the keyboard, reduced the app header in chat, added accessible send/input labels, and scrolled to newly rendered messages. Android CI and actual small-screen, keyboard, accessibility and provider testing remain pending.
+
 ## Settings redesign (in progress)
 
 1. Inventory every online and offline Settings action and state; preserve account, sync, key, bot, report, admin, backup and sign-out behavior.
