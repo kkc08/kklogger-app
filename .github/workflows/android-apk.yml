@@ -133,12 +133,17 @@ jobs:
         run: |
           gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --name android-build-log --dir logs
           find logs -type f | while IFS= read -r file; do echo "::notice title=Diagnostic file::$file"; done
+          gh run view "$RUN_ID" --repo "$GITHUB_REPOSITORY" --log-failed > failed-run.log || true
           python3 - <<'PYCODE'
           from pathlib import Path
           import re, html
-          smoke = next(Path('logs').rglob('vm-smoke.log')).read_text(errors='replace')[-3500:]
+          failed = Path('failed-run.log').read_text(errors='replace')[-3500:]
+          print('::warning title=Failed run details::' + failed.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A'))
+          smoke = next(Path('logs').rglob('vm-smoke.log'), None)
+          smoke = smoke.read_text(errors='replace')[-3500:] if smoke else '(no emulator test output)' 
           print('::warning title=Smoke test details::' + smoke.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A'))
-          log = next(Path('logs').rglob('vm-logcat.log')).read_text(errors='replace')
+          path = next(Path('logs').rglob('vm-logcat.log'), None)
+          log = path.read_text(errors='replace') if path else ''
           m = re.search(r'\d\d:\d\d:\d\d\.\d+\s+(\d+)\s+\d+.*NEXTVM Application started', log)
           pid = m.group(1) if m else '2282'
           lines = [line for line in log.splitlines() if re.search(r'\b' + re.escape(pid) + r'\b|Fatal signal|FATAL EXCEPTION|Process crashed|Process com.zui.notes|SIGSEGV|SIGABRT', line)]
