@@ -58,13 +58,43 @@ class ServerTests(unittest.TestCase):
         with main.db() as db:
             self.assertNotIn(b'very-secret', bytes(db.execute('SELECT secret FROM api_keys WHERE id=?', (key,)).fetchone()[0]))
 
-    def test_new_keys_do_not_require_server_secrets_and_no_server_chat(self):
-        r = self.client.post(main.PREFIX + '/keys', headers=self.admin, json={'name': 'phone key', 'provider': 'nvidia'})
-        self.assertEqual(r.status_code, 200, r.text)
+    def test_secret_restore_is_user_scoped_and_revoked_on_logout(self):
+        c = self.client
         with main.db() as db:
-            encrypted = db.execute('SELECT secret FROM api_keys WHERE id=?', (r.json()['id'],)).fetchone()['secret']
-        self.assertEqual(main.cipher().decrypt(encrypted), b'')
-        self.assertEqual(self.client.post(main.PREFIX + '/chat', headers=self.admin, json={}).status_code, 404)
+            for uid, name in (('restore-1', 'restoreone'), ('restore-2', 'restoretwo')):
+                db.execute('INSERT INTO users VALUES (?,?,?,?,?)', (uid, name, main.PASSWORDS.hash('long-password-123'), 'user', 'approved'))
+        a = self.login('restoreone', 'long-password-123')
+        b = self.login('restoretwo', 'long-password-123')
+        self.assertEqual(c.get(main.PREFIX + '/restore/secrets').status_code, 401)
+        self.assertEqual(c.post(main.PREFIX + '/keys', headers=a, json={'name': 'missing', 'provider': 'nvidia'}).status_code, 422)
+        key = c.post(main.PREFIX + '/keys', headers=a, json={'name': 'private', 'provider': 'nvidia', 'secret': 'private-api-key'}).json()['id']
+        bot = c.post(main.PREFIX + '/bots', headers=a, json={'name': 'bot', 'token': '123456:abcdefghijklmnopqrstuvwxyz', 'key_id': key, 'chats': ['12345']}).json()['id']
+        response = c.get(main.PREFIX + '/restore/secrets', headers=a)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers['cache-control'], 'no-store')
+        self.assertEqual(response.json()['keys'], [{'id': key, 'secret': 'private-api-key'}])
+        self.assertEqual(response.json()['bots'][0]['id'], bot)
+        self.assertEqual(response.json()['bots'][0]['token'], '123456:abcdefghijklmnopqrstuvwxyz')
+        self.assertEqual(c.get(main.PREFIX + '/restore/secrets', headers=b).json(), {'keys': [], 'bots': []})
+        self.assertNotIn('private-api-key', c.get(main.PREFIX + '/keys', headers=a).text)
+        self.assertNotIn('123456:abcdefghijklmnopqrstuvwxyz', c.get(main.PREFIX + '/bots', headers=a).text)
+        c.post(main.PREFIX + '/auth/logout', headers=a)
+        self.assertEqual(c.get(main.PREFIX + '/restore/secrets', headers=a).status_code, 401)
+        self.assertEqual(c.post(main.PREFIX + '/chat', headers=self.admin, json={}).status_code, 404)
+
+    def test_library_and_study_records_are_scoped_and_validate(self):
+        c = self.client
+        a = self.admin
+        for kind, record_id, data in (
+            ('library', 'book-1', {'name': 'A book', 'type': 'BOOK', 'parentId': None}),
+            ('study', 'session-1', {'title': 'Focus', 'startedAt': 100, 'endedAt': 200, 'breakSeconds': 10}),
+        ):
+            item = {'kind': kind, 'id': record_id, 'base_version': 0, 'data': data}
+            self.assertEqual(c.put(main.PREFIX + '/records', headers=a, json=item).status_code, 200)
+            self.assertEqual(c.put(main.PREFIX + '/records', headers=a, json=item).status_code, 409)
+        invalid = {'kind': 'study', 'id': 'bad', 'base_version': 0, 'data': {'title': 'x', 'startedAt': True, 'endedAt': 1, 'breakSeconds': 0}}
+        self.assertEqual(c.put(main.PREFIX + '/records', headers=a, json=invalid).status_code, 422)
+        self.assertEqual(c.put(main.PREFIX + '/records', headers=a, json={'kind': 'library', 'id': 'bad', 'base_version': 0, 'data': {'name': 'x', 'type': 'BAD'}}).status_code, 422)
 
     def test_server_does_not_start_legacy_telegram_scheduler(self):
         # The phone is now the only sender; service startup must not create a sender.

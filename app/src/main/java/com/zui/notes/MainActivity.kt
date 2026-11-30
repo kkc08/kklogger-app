@@ -78,15 +78,19 @@ data class LibraryItem(@PrimaryKey val id: String = UUID.randomUUID().toString()
 @Dao interface LibraryDao {
     @Query("SELECT * FROM library_items ORDER BY name COLLATE NOCASE") fun observe(): kotlinx.coroutines.flow.Flow<List<LibraryItem>>
     @Query("SELECT * FROM library_items") suspend fun all(): List<LibraryItem>
+    @Query("SELECT * FROM library_items WHERE id=:id") suspend fun get(id: String): LibraryItem?
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun put(item: LibraryItem)
-    @Query("DELETE FROM library_items WHERE id=:id OR parentId=:id") suspend fun deleteTree(id: String)
+    @Query("DELETE FROM library_items WHERE id=:id") suspend fun delete(id: String)
+    @Query("DELETE FROM library_items WHERE id=:id OR parentId=:id OR parentId IN (SELECT id FROM library_items WHERE parentId=:id)") suspend fun deleteTree(id: String)
 }
 @Entity(tableName = "study_sessions")
 data class StudySession(@PrimaryKey val id: String = UUID.randomUUID().toString(), val title: String, val startedAt: Long, val endedAt: Long, val breakSeconds: Long = 0, val videoUri: String? = null)
 @Dao interface SessionDao {
     @Query("SELECT * FROM study_sessions ORDER BY startedAt DESC") fun observe(): kotlinx.coroutines.flow.Flow<List<StudySession>>
     @Query("SELECT * FROM study_sessions") suspend fun all(): List<StudySession>
-    @Insert suspend fun put(session: StudySession)
+    @Query("SELECT * FROM study_sessions WHERE id=:id") suspend fun get(id: String): StudySession?
+    @Query("DELETE FROM study_sessions WHERE id=:id") suspend fun delete(id: String)
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun put(session: StudySession)
 }
 @Entity(tableName = "sync_baselines")
 data class SyncBaseline(@PrimaryKey val key: String, val version: Long, val canonical: String?)
@@ -189,7 +193,12 @@ private val accent = Color(0xFF286A54)
     var query by remember { mutableStateOf("") }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val sync = remember(db, online?.id) { online?.let { SyncCoordinator(db, it) } }
+    val context = LocalContext.current
+    val secretRestore = remember(online?.id) { online?.let { SecretRestoreCoordinator(context.applicationContext, it) } }
     val chat = remember(online?.id) { ChatState() }
+    LaunchedEffect(secretRestore) {
+        if (secretRestore != null) try { secretRestore.restore() } catch (e: CancellationException) { throw e } catch (_: Exception) { }
+    }
     LaunchedEffect(sync, lifecycle, draft.visible, calendarEditing, deleteNote != null) {
         if (sync == null || !mayStartAutomaticSync(true, draft.visible, calendarEditing, deleteNote != null, false)) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
@@ -241,8 +250,8 @@ private val accent = Color(0xFF286A54)
                     "Calendar" -> CalendarScreen(db) { calendarEditing = it }
                     "Study" -> StudyScreen(sessionDao, viewModel(key = "study-${online?.id ?: "offline"}"))
                     "Books" -> BooksScreen(libraryDao)
-                    "AI Chat" -> if (online == null) EmptyCard("AI Chat is online only", "Choose online mode and sign in to use your AI keys and web search.") else AiChatScreen(online, chat, scope)
-                    else -> if (online == null || sync == null) OfflineSettings() else OnlineSettings(online, sync, onExit)
+                    "AI Chat" -> if (online == null) EmptyCard("AI Chat is online only", "Choose online mode and sign in to use your AI keys and web search.") else AiChatScreen(online, chat, scope, secretRestore?.revision ?: 0)
+                    else -> if (online == null || sync == null || secretRestore == null) OfflineSettings() else OnlineSettings(online, sync, secretRestore, onExit)
                 }
             }
         }

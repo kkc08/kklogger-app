@@ -10,7 +10,7 @@ internal fun mayStartAutomaticSync(online: Boolean, noteEditing: Boolean, calend
 
 internal fun validRemoteRecord(kind: String, id: String, version: Long): Boolean {
     if (version <= 0 || id.length !in 1..100 || !id.matches(Regex("[A-Za-z0-9_.:-]+"))) return false
-    if (kind == "note") return true
+    if (kind in setOf("note", "library", "study")) return true
     if (kind != "calendar" || !id.matches(Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}:[0-9]{2}"))) return false
     return try {
         java.time.LocalDate.parse(id.substring(0, 10))
@@ -18,8 +18,8 @@ internal fun validRemoteRecord(kind: String, id: String, version: Long): Boolean
     } catch (_: Exception) { false }
 }
 
-internal fun needsAttachmentDeletionReview(kind: String, remoteValue: String?, hasLocalImage: Boolean): Boolean =
-    kind == "note" && remoteValue == null && hasLocalImage
+internal fun needsAttachmentDeletionReview(kind: String, remoteValue: String?, hasLocalAttachment: Boolean): Boolean =
+    kind in setOf("note", "study") && remoteValue == null && hasLocalAttachment
 
 internal fun validateConflict(
     localNow: String?, expectedLocal: String?,

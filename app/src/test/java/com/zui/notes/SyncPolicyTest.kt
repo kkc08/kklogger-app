@@ -86,4 +86,11 @@ class SyncPolicyTest {
         assertEquals(false, mayStartAutomaticSync(true, false, false, true, false))
         assertEquals(false, mayStartAutomaticSync(true, false, false, false, true))
     }
+    @Test fun acceptsLibraryAndStudyRecordIds() {
+        assertEquals(true, validRemoteRecord("library", "book-1", 1))
+        assertEquals(true, validRemoteRecord("study", "session-1", 1))
+        assertEquals(false, validRemoteRecord("study", "bad/id", 1))
+        assertEquals(true, needsAttachmentDeletionReview("study", null, true))
+    }
+
 }

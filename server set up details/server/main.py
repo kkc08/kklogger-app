@@ -123,7 +123,7 @@ class Record(BaseModel):
     @field_validator('kind')
     @classmethod
     def validate_kind(cls, value):
-        if value not in ('note', 'calendar'):
+        if value not in ('note', 'calendar', 'library', 'study'):
             raise ValueError('Unsupported record kind')
         return value
 
@@ -131,8 +131,7 @@ class Record(BaseModel):
 class KeyInput(BaseModel):
     name: str = Field(min_length=1, max_length=100)
     provider: str
-    # Optional only for compatibility with older clients. New clients keep AI keys on the phone.
-    secret: str | None = Field(default=None, min_length=1, max_length=4096)
+    secret: str = Field(min_length=1, max_length=4096)
 
     @field_validator('provider')
     @classmethod
@@ -157,6 +156,20 @@ class BotInput(BaseModel):
 
 
 def validate_record(record):
+    if record.kind in ('library', 'study'):
+        if record.deleted:
+            return
+        data = record.data
+        if not isinstance(data, dict):
+            raise HTTPException(422, 'Invalid record data')
+        if record.kind == 'library':
+            if (not isinstance(data.get('name'), str) or data.get('type') not in ('BOOK', 'CHAPTER', 'SUBTOPIC')
+                    or (data.get('parentId') is not None and (not isinstance(data['parentId'], str) or not re.fullmatch(r'[A-Za-z0-9_.:-]{1,100}', data['parentId'])))):
+                raise HTTPException(422, 'Invalid library data')
+        elif (not isinstance(data.get('title'), str)
+              or any(not isinstance(data.get(k), int) or isinstance(data.get(k), bool) or data[k] < 0 for k in ('startedAt', 'endedAt', 'breakSeconds'))):
+            raise HTTPException(422, 'Invalid study data')
+        return
     if record.deleted:
         if record.kind == 'note':
             return
@@ -311,6 +324,22 @@ def put_record(item: Record, current=Depends(user)):
     return {'version': version}
 
 
+@app.get(PREFIX + '/restore/secrets')
+def restore_secrets(current=Depends(user)):
+    # Deliberate account-scoped export: the owner opted in to restore on login.
+    # Never log or expose upstream decryption exceptions or other users' values.
+    with db() as c:
+        key_rows = c.execute('SELECT id,secret FROM api_keys WHERE user_id=?', (current['id'],)).fetchall()
+        bot_rows = c.execute('SELECT id,name,token,chats FROM bots WHERE user_id=?', (current['id'],)).fetchall()
+    try:
+        f = cipher()
+        key_values = [{'id': r['id'], 'secret': f.decrypt(r['secret']).decode('utf-8')} for r in key_rows]
+        bot_values = [{'id': r['id'], 'name': r['name'], 'token': f.decrypt(r['token']).decode('utf-8'), 'chats': json.loads(r['chats'])} for r in bot_rows]
+    except Exception:
+        raise HTTPException(503, 'Unable to restore account secrets; contact the administrator') from None
+    return {'keys': key_values, 'bots': bot_values}
+
+
 @app.get(PREFIX + '/keys')
 def keys(current=Depends(user)):
     with db() as c:
@@ -321,7 +350,7 @@ def keys(current=Depends(user)):
 def add_key(item: KeyInput, current=Depends(user)):
     key_id = str(uuid.uuid4())
     with db() as c:
-        c.execute('INSERT INTO api_keys VALUES (?,?,?,?,?)', (key_id, current['id'], item.provider, item.name, cipher().encrypt((item.secret or '').encode())))
+        c.execute('INSERT INTO api_keys VALUES (?,?,?,?,?)', (key_id, current['id'], item.provider, item.name, cipher().encrypt(item.secret.encode())))
     return {'id': key_id}
 
 

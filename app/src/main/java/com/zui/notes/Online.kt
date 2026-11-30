@@ -145,10 +145,17 @@ class ModeViewModel : ViewModel() {
 
 private fun noteJson(n: Note) = JSONObject().put("title", n.title).put("body", n.body).put("tags", n.tags).put("updated", n.updated).put("drawingData", n.drawingData ?: JSONObject.NULL)
 private fun calendarJson(e: CalendarEntry) = JSONObject().put("text", e.text)
+private fun libraryJson(item: LibraryItem) = JSONObject().put("name", item.name).put("type", item.type).put("parentId", item.parentId ?: JSONObject.NULL)
+private fun studyJson(item: StudySession) = JSONObject().put("title", item.title).put("startedAt", item.startedAt).put("endedAt", item.endedAt).put("breakSeconds", item.breakSeconds)
 private fun canonical(kind: String, data: JSONObject?): String? {
     if (data == null) return null
-    return if (kind == "note") JSONObject().put("title", data.getString("title")).put("body", data.getString("body")).put("tags", data.getString("tags")).put("updated", data.getLong("updated")).put("drawingData", if (data.isNull("drawingData")) JSONObject.NULL else data.getString("drawingData")).toString()
-    else JSONObject().put("text", data.getString("text")).toString()
+    return when (kind) {
+        "note" -> JSONObject().put("title", data.getString("title")).put("body", data.getString("body")).put("tags", data.getString("tags")).put("updated", data.getLong("updated")).put("drawingData", if (data.isNull("drawingData")) JSONObject.NULL else data.getString("drawingData")).toString()
+        "calendar" -> JSONObject().put("text", data.getString("text")).toString()
+        "library" -> JSONObject().put("name", data.getString("name")).put("type", data.getString("type")).put("parentId", if (data.isNull("parentId")) JSONObject.NULL else data.getString("parentId")).toString()
+        "study" -> JSONObject().put("title", data.getString("title")).put("startedAt", data.getLong("startedAt")).put("endedAt", data.getLong("endedAt")).put("breakSeconds", data.getLong("breakSeconds")).toString()
+        else -> error("Unsupported record kind")
+    }
 }
 internal data class RemoteRecord(val kind: String, val id: String, val version: Long, val canonical: String?)
 internal data class SyncConflict(val key: String, val local: String?, val remote: RemoteRecord)
@@ -169,13 +176,17 @@ private suspend fun remoteRecords(token: String): Map<String, RemoteRecord> {
 
 private suspend fun localValue(db: NotesDb, key: String): String? {
     val parts = key.split(':', limit = 2)
-    return if (parts[0] == "note") {
-        db.notes().get(parts[1])?.let { canonical("note", noteJson(it)) }
-    } else {
-        val id = parts[1]; val index = id.lastIndexOf(':')
-        require(index > 0) { "Invalid calendar entry" }
-        val date = id.substring(0, index); val hour = id.substring(index + 1).toInt()
-        db.calendar().get(date, hour)?.let { canonical("calendar", calendarJson(it)) }
+    return when (parts[0]) {
+        "note" -> db.notes().get(parts[1])?.let { canonical("note", noteJson(it)) }
+        "library" -> db.library().get(parts[1])?.let { canonical("library", libraryJson(it)) }
+        "study" -> db.sessions().get(parts[1])?.let { canonical("study", studyJson(it)) }
+        "calendar" -> {
+            val id = parts[1]; val index = id.lastIndexOf(':')
+            require(index > 0) { "Invalid calendar entry" }
+            val date = id.substring(0, index); val hour = id.substring(index + 1).toInt()
+            db.calendar().get(date, hour)?.let { canonical("calendar", calendarJson(it)) }
+        }
+        else -> error("Unsupported record kind")
     }
 }
 
@@ -189,13 +200,25 @@ private suspend fun applyRemote(db: NotesDb, key: String, record: RemoteRecord, 
                 val existing = db.notes().get(record.id)
                 db.notes().put(Note(id = record.id, title = obj.getString("title"), body = obj.getString("body"), tags = obj.getString("tags"), updated = obj.getLong("updated"), imageUri = existing?.imageUri, drawingData = if (obj.isNull("drawingData")) null else obj.getString("drawingData")))
             }
-        } else {
+        } else if (record.kind == "calendar") {
             val index = record.id.lastIndexOf(':'); require(index > 0) { "Invalid calendar entry" }
             val date = record.id.substring(0, index); val hour = record.id.substring(index + 1).toInt()
             require(hour in 0..23) { "Invalid calendar hour" }
             java.time.LocalDate.parse(date)
             if (record.canonical == null) db.calendar().delete(date, hour) else db.calendar().put(CalendarEntry(date, hour, JSONObject(record.canonical).getString("text")))
-        }
+        } else if (record.kind == "library") {
+            if (record.canonical == null) db.library().delete(record.id) else {
+                val obj = JSONObject(record.canonical)
+                require(obj.getString("type") in setOf("BOOK", "CHAPTER", "SUBTOPIC"))
+                db.library().put(LibraryItem(id = record.id, name = obj.getString("name"), type = obj.getString("type"), parentId = if (obj.isNull("parentId")) null else obj.getString("parentId")))
+            }
+        } else if (record.kind == "study") {
+            if (record.canonical == null) db.sessions().delete(record.id) else {
+                val obj = JSONObject(record.canonical)
+                val prior = db.sessions().get(record.id)
+                db.sessions().put(StudySession(id = record.id, title = obj.getString("title"), startedAt = obj.getLong("startedAt"), endedAt = obj.getLong("endedAt"), breakSeconds = obj.getLong("breakSeconds"), videoUri = prior?.videoUri))
+            }
+        } else error("Unsupported record kind")
         db.baselines().put(SyncBaseline(key, record.version, record.canonical))
     }
 }
@@ -212,6 +235,8 @@ private suspend fun synchronize(db: NotesDb, token: String): SyncResult {
     val local = mutableMapOf<String, String?>()
     db.notes().all().forEach { local["note:${it.id}"] = canonical("note", noteJson(it)) }
     db.calendar().all().forEach { local["calendar:${it.date}:${"%02d".format(java.util.Locale.ROOT, it.hour)}"] = canonical("calendar", calendarJson(it)) }
+    db.library().all().forEach { local["library:${it.id}"] = canonical("library", libraryJson(it)) }
+    db.sessions().all().forEach { local["study:${it.id}"] = canonical("study", studyJson(it)) }
     val baselines = db.baselines().all().associateBy { it.key }
     val remote = remoteRecords(token)
     val conflicts = mutableListOf<SyncConflict>()
@@ -230,14 +255,18 @@ private suspend fun synchronize(db: NotesDb, token: String): SyncResult {
             }
             SyncDecision.PULL -> {
                 val record = requireNotNull(r)
-                val hasImage = record.kind == "note" && !db.notes().get(record.id)?.imageUri.isNullOrBlank()
-                if (needsAttachmentDeletionReview(record.kind, record.canonical, hasImage)) conflicts.add(SyncConflict(key, l, record))
+                val hasAttachment = when (record.kind) {
+                    "note" -> !db.notes().get(record.id)?.imageUri.isNullOrBlank()
+                    "study" -> !db.sessions().get(record.id)?.videoUri.isNullOrBlank()
+                    else -> false
+                }
+                if (needsAttachmentDeletionReview(record.kind, record.canonical, hasAttachment)) conflicts.add(SyncConflict(key, l, record))
                 else applyRemote(db, key, record, l)
             }
             SyncDecision.ADVANCE -> db.baselines().put(SyncBaseline(key, requireNotNull(r).version, l))
         }
     }
-    val message = if (conflicts.isEmpty()) "Sync complete. Photos, videos, books and study history are not synced." else "${conflicts.size} conflict(s) need your review. Other records were synced."
+    val message = if (conflicts.isEmpty()) "Text and history synced. Photos and videos are not yet synced." else "${conflicts.size} conflict(s) need your review. Other records were synced."
     return SyncResult(message, conflicts)
 }
 
@@ -254,6 +283,50 @@ private suspend fun resolveConflict(db: NotesDb, token: String, conflict: SyncCo
         db.baselines().put(SyncBaseline(conflict.key, version, conflict.local))
     } else {
         applyRemote(db, conflict.key, verifiedRemote, conflict.local)
+    }
+}
+
+internal class SecretRestoreCoordinator(private val context: android.content.Context, private val session: OnlineSession) {
+    private val mutex = Mutex()
+    var status by mutableStateOf("Waiting to restore account keys")
+        private set
+    var busy by mutableStateOf(false)
+        private set
+    var revision by mutableIntStateOf(0)
+        private set
+
+    suspend fun restore() = mutex.withLock {
+        busy = true; status = "Restoring account keys…"
+        try {
+            val aiStore = PhoneAiKeys(context)
+            val botStore = PhoneReportStore(context)
+            val aiSnapshot = aiStore.snapshot(session.id)
+            val botSnapshot = botStore.bots(session.id).map { it.id }.toSet()
+            val result = request("/restore/secrets", token = session.token)
+            val keys = result.getJSONArray("keys")
+            val bots = result.getJSONArray("bots")
+            val ids = mutableSetOf<String>(); val botIds = mutableSetOf<String>()
+            var unavailable = 0
+            for (i in 0 until keys.length()) {
+                val key = keys.getJSONObject(i); val id = UUID.fromString(key.getString("id")).toString()
+                check(ids.add(id)) { "Duplicate key in restore response." }
+                val secret = key.getString("secret")
+                if (secret.isBlank()) unavailable++ else aiStore.save(session.id, id, secret)
+            }
+            for (i in 0 until bots.length()) {
+                val bot = bots.getJSONObject(i); val id = UUID.fromString(bot.getString("id")).toString()
+                check(botIds.add(id)) { "Duplicate bot in restore response." }
+                val chats = bot.getJSONArray("chats")
+                botStore.saveBot(session.id, id, bot.getString("name"), bot.getString("token"), (0 until chats.length()).map { chats.getString(it) })
+            }
+            aiStore.reconcile(session.id, ids, aiSnapshot)
+            botSnapshot.filter { it !in botIds }.forEach { botStore.removeBot(session.id, it) }
+            if (botStore.isActive(session.id) && botIds.isEmpty()) PhoneReportScheduler.disable(context)
+            revision++
+            status = if (unavailable == 0) "AI keys and bot tokens restored on this phone." else "$unavailable key(s) have no server secret and need re-entry."
+        } catch (e: CancellationException) { status = "Account key restore interrupted."; throw e }
+        catch (_: Exception) { status = "Could not restore account keys. Retry in Settings after updating the server."; throw IllegalStateException(status) }
+        finally { busy = false }
     }
 }
 
@@ -296,7 +369,7 @@ internal class SyncCoordinator(private val db: NotesDb, private val session: Onl
     }
 }
 
-@Composable internal fun OnlineSettings(session: OnlineSession, sync: SyncCoordinator, onExit: () -> Unit) {
+@Composable internal fun OnlineSettings(session: OnlineSession, sync: SyncCoordinator, secretRestore: SecretRestoreCoordinator, onExit: () -> Unit) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val phoneStore = remember(context) { try { PhoneReportStore(context) } catch (_: Exception) { null } }
@@ -332,12 +405,12 @@ internal class SyncCoordinator(private val db: NotesDb, private val session: Onl
         if (phoneStore?.isActive(session.id) == true) PhoneReportScheduler.schedule(context)
         refresh()
     } }
-    val localBots = remember(phoneRevision, session.id) { phoneStore?.bots(session.id).orEmpty() }
-    val phoneEnabled = remember(phoneRevision, session.id) { phoneStore?.isActive(session.id) == true }
+    val localBots = remember(phoneRevision, secretRestore.revision, session.id) { phoneStore?.bots(session.id).orEmpty() }
+    val phoneEnabled = remember(phoneRevision, secretRestore.revision, session.id) { phoneStore?.isActive(session.id) == true }
     val exactAllowed = remember(phoneRevision) { PhoneReportScheduler.exactAllowed(context) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Online · ${session.username}", style = MaterialTheme.typography.headlineSmall)
-        Text("Notes and calendar sync automatically while online and the app is in use. Photos, videos, books and study history stay on this device. Existing offline data stays separate.")
+        Text("Notes, calendar, library and study history sync while online and the app is in use. Photos and videos stay on this device for now. Existing offline data stays separate.")
         Button(onClick = { runAction { sync.sync() } }, enabled = !busy && !sync.busy, modifier = Modifier.fillMaxWidth()) { Text("Sync now") }
         Text(sync.status)
         if (status.isNotBlank()) Text(status)
@@ -349,12 +422,14 @@ internal class SyncCoordinator(private val db: NotesDb, private val session: Onl
             }
         }
         Text("Manage API keys", style = MaterialTheme.typography.titleMedium)
-        Text("New AI secrets are encrypted on this phone; only the key name and provider are sent to the server. Older server-stored secrets remain until the key is removed. AI chat sends requests from this phone. Telegram reports do not use the AI key.")
+        Text("AI keys and Telegram bot tokens are encrypted on the server and restored to your signed-in devices. AI chat and Telegram reports are sent from this phone.")
+        Text(secretRestore.status, style = MaterialTheme.typography.bodySmall)
+        TextButton(onClick = { runAction { secretRestore.restore(); refresh() } }, enabled = !busy && !secretRestore.busy) { Text("Restore account keys") }
         keys.forEach { k -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text("${k.optString("name")} · ${k.optString("provider")}", Modifier.weight(1f))
-            TextButton(onClick = { removeKey = k }, enabled = !busy) { Text("Remove") }
+            TextButton(onClick = { removeKey = k }, enabled = !busy && !secretRestore.busy) { Text("Remove") }
         } }
-        OutlinedButton(onClick = { showKey = true }, enabled = !busy) { Text("Add API key") }
+        OutlinedButton(onClick = { showKey = true }, enabled = !busy && !secretRestore.busy) { Text("Add API key") }
         Text("Manage bots", style = MaterialTheme.typography.titleMedium)
         bots.forEach { b ->
             val associatedKey = keys.find { it.optString("id") == b.optString("key_id") }
@@ -365,12 +440,12 @@ internal class SyncCoordinator(private val db: NotesDb, private val session: Onl
                     Text(b.optString("name"))
                     Text("API key: ${associatedKey?.optString("name") ?: "Unknown"} · Chats: $chatList", style = MaterialTheme.typography.bodySmall)
                     Text(if (localBots.any { it.id == b.optString("id") }) "Phone token configured" else "Phone token not configured", style = MaterialTheme.typography.bodySmall)
-                    TextButton(onClick = { configurePhoneBot = b }, enabled = !busy && phoneStore != null) { Text("Set phone token") }
+                    TextButton(onClick = { configurePhoneBot = b }, enabled = !busy && !secretRestore.busy && phoneStore != null) { Text("Set phone token") }
                 }
-                TextButton(onClick = { removeBot = b }, enabled = !busy) { Text("Remove") }
+                TextButton(onClick = { removeBot = b }, enabled = !busy && !secretRestore.busy) { Text("Remove") }
             }
         }
-        OutlinedButton(onClick = { showBot = true }, enabled = !busy && keys.isNotEmpty()) { Text("Add bot") }
+        OutlinedButton(onClick = { showBot = true }, enabled = !busy && !secretRestore.busy && keys.isNotEmpty()) { Text("Add bot") }
         if (keys.isEmpty()) Text("Add a key before adding a bot.")
         Text("Daily Telegram reports", style = MaterialTheme.typography.titleMedium)
         Text("This phone sends the previous day's calendar at midnight Kerala time. Enable on only one phone per account to avoid duplicates. The phone must be on and connected; Android may delay delivery. Install the updated server to disable its old scheduler.")
@@ -460,7 +535,7 @@ internal class SyncCoordinator(private val db: NotesDb, private val session: Onl
     }
     if (showKey) KeyDialog(onDismiss = { showKey = false }, onSave = { name, provider, secret ->
         showKey = false; runAction {
-            val result = request("/keys", "POST", session.token, JSONObject().put("name", name).put("provider", provider))
+            val result = request("/keys", "POST", session.token, JSONObject().put("name", name).put("provider", provider).put("secret", secret))
             val saved = try { phoneAiKeys?.save(session.id, result.getString("id"), secret); phoneAiKeys != null } catch (_: Exception) { false }
             refresh()
             status = if (saved) "Key added and stored securely on this phone." else "Key name added, but phone storage failed. Re-enter the key in AI Chat."
@@ -486,7 +561,9 @@ private fun describeConflictValue(key: String, value: String?): String {
     return if (key.startsWith("note:")) {
         val drawing = if (data.isNull("drawingData") || data.optString("drawingData").isBlank()) "No drawing" else "Drawing included"
         "Title: ${data.optString("title")}\n\n${data.optString("body")}\n\nTags: ${data.optString("tags")}\n$drawing"
-    } else data.optString("text")
+    } else if (key.startsWith("library:")) "${data.optString("type")}: ${data.optString("name")}\nParent: ${data.optString("parentId", "none")}"
+    else if (key.startsWith("study:")) "${data.optString("title")}\nStart: ${data.optLong("startedAt")}\nEnd: ${data.optLong("endedAt")}\nBreak seconds: ${data.optLong("breakSeconds")}"
+    else data.optString("text")
 }
 
 @Composable private fun ConflictDialog(conflict: SyncConflict, status: String, onDismiss: () -> Unit, onChoose: (Boolean) -> Unit) {
@@ -502,7 +579,7 @@ private fun describeConflictValue(key: String, value: String?): String {
                 Text("Server copy", style = MaterialTheme.typography.titleSmall)
                 Text(describeConflictValue(conflict.key, conflict.remote.canonical))
                 HorizontalDivider()
-                Text("Keeping one copy replaces the other, including any drawing; drawings are not previewed here. Deletions also propagate. Note images stay local and are not synced; choosing a deleted copy removes the note on this device.")
+                Text("Keeping one copy replaces the other; drawings are not previewed here. Deletions also propagate. Photos and videos remain local and are not yet synced; choosing a deleted copy removes that record on this device.")
                 if (status.isNotBlank()) Text(status, style = MaterialTheme.typography.bodySmall)
             }
         },

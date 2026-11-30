@@ -54,13 +54,13 @@ private fun messagesForRequest(lines: List<ChatLine>, question: String): JSONArr
     }
 }
 
-@Composable internal fun AiChatScreen(session: OnlineSession, state: ChatState, scope: CoroutineScope) {
+@Composable internal fun AiChatScreen(session: OnlineSession, state: ChatState, scope: CoroutineScope, restoreRevision: Int) {
     val uriHandler = LocalUriHandler.current
     val context = LocalContext.current
     val phoneKeys = remember(context) { try { PhoneAiKeys(context) } catch (_: Exception) { null } }
     var keyVersion by remember { mutableIntStateOf(0) }
     var showPhoneKey by remember { mutableStateOf(false) }
-    val configured = remember(state.selectedId, keyVersion) { try { state.selectedId.isNotBlank() && phoneKeys?.get(session.id, state.selectedId) != null } catch (_: Exception) { false } }
+    val configured = remember(state.selectedId, keyVersion, restoreRevision) { try { state.selectedId.isNotBlank() && phoneKeys?.get(session.id, state.selectedId) != null } catch (_: Exception) { false } }
     val listState = rememberLazyListState()
     fun loadKeys() {
         if (state.loadingKeys || state.busy) return
@@ -164,7 +164,7 @@ private fun messagesForRequest(lines: List<ChatLine>, question: String): JSONArr
         var secret by remember { mutableStateOf("") }
         AlertDialog(onDismissRequest = { showPhoneKey = false }, title = { Text("Set phone AI key") },
             text = { Column {
-                Text("Re-enter the selected provider key. It is encrypted on this phone and sent directly to the selected provider, not to the Notepad server. Previously stored server copies remain until removed separately.")
+                Text("Set a local phone copy only. To save a key for automatic restoration across devices, add it in Settings. Stored server keys are restored automatically at sign-in.")
                 OutlinedTextField(secret, { secret = it }, label = { Text("AI API key") }, visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password), singleLine = true)
             } },
             confirmButton = { TextButton(enabled = secret.isNotBlank(), onClick = {
