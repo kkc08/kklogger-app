@@ -41,8 +41,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.room.*
-import androidx.security.crypto.EncryptedSharedPreferences
-import androidx.security.crypto.MasterKey
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.util.UUID
 import coil.compose.AsyncImage
@@ -117,12 +118,47 @@ private val MIGRATION_6_7 = object : androidx.room.migration.Migration(6, 7) {
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val master = MasterKey.Builder(this).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build()
-        val secure = EncryptedSharedPreferences.create(this, "private_settings", master, EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV, EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM)
         fun openDb(name: String) = Room.databaseBuilder(applicationContext, NotesDb::class.java, name)
             .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7).build()
-        setContent { ModeApp(secure, ::openDb) }
+        setContent { ModeApp(::openDb) }
     }
+}
+
+class NoteDraftViewModel : ViewModel() {
+    var visible by mutableStateOf(false)
+    var original by mutableStateOf<Note?>(null)
+    var title by mutableStateOf("")
+    var body by mutableStateOf("")
+    var tags by mutableStateOf("")
+    var imageUri by mutableStateOf<String?>(null)
+    var drawingData by mutableStateOf<String?>(null)
+    var showDrawing by mutableStateOf(false)
+    var status by mutableStateOf("")
+    var saving by mutableStateOf(false)
+    var reading by mutableStateOf(false)
+    var generation by mutableStateOf("")
+
+    fun open(note: Note?) {
+        original = note
+        title = note?.title.orEmpty(); body = note?.body.orEmpty(); tags = note?.tags.orEmpty()
+        imageUri = note?.imageUri; drawingData = note?.drawingData
+        status = ""; saving = false; reading = false; showDrawing = false
+        generation = UUID.randomUUID().toString()
+        visible = true
+    }
+}
+
+class StudyViewModel : ViewModel() {
+    var title by mutableStateOf("")
+    var start by mutableLongStateOf(0L)
+    var breakStartedAt by mutableLongStateOf(0L)
+    var breakUntil by mutableLongStateOf(0L)
+    var completedBreakSeconds by mutableLongStateOf(0L)
+    var recordedVideo by mutableStateOf<String?>(null)
+    var pendingVideo by mutableStateOf<String?>(null)
+    var pendingVideoPath by mutableStateOf<String?>(null)
+    var status by mutableStateOf("")
+    var saving by mutableStateOf(false)
 }
 
 private val ink = Color(0xFF162522)
@@ -130,13 +166,13 @@ private val muted = Color(0xFF68716D)
 private val accent = Color(0xFF286A54)
 
 @OptIn(ExperimentalMaterial3Api::class)
-@Composable fun Notepad(db: NotesDb, secure: android.content.SharedPreferences, online: OnlineSession?, onExit: () -> Unit) {
+@Composable fun Notepad(db: NotesDb, online: OnlineSession?, onExit: () -> Unit) {
     val dao = db.notes(); val calendarDao = db.calendar(); val libraryDao = db.library(); val sessionDao = db.sessions()
     var tab by remember { mutableStateOf("Notes") }
     val notes by dao.observe().collectAsState(initial = emptyList())
     val scope = rememberCoroutineScope()
-    var edit by remember { mutableStateOf<Note?>(null) }
-    var showEditor by remember { mutableStateOf(false) }
+    val draft: NoteDraftViewModel = viewModel(key = "note-draft-${online?.id ?: "offline"}")
+    var deleteNote by remember { mutableStateOf<Note?>(null) }
     var query by remember { mutableStateOf("") }
     MaterialTheme(colorScheme = lightColorScheme(primary = accent, background = Color(0xFFF7F8F5), surface = Color.White, onSurface = ink)) {
         Scaffold(containerColor = Color(0xFFF7F8F5), topBar = {
@@ -150,7 +186,7 @@ private val accent = Color(0xFF286A54)
                     listOf("Notes", "Calendar", "Study", "Books", "Settings").forEach { name -> FilterChip(selected = tab == name, onClick = { tab = name }, label = { Text(name) }, leadingIcon = if (name == "Notes") ({ Icon(Icons.Default.EditNote, null, Modifier.size(18.dp)) }) else null) }
                 }
             }
-        }, floatingActionButton = { if (tab == "Notes") FloatingActionButton(onClick = { edit = null; showEditor = true }, containerColor = accent, contentColor = Color.White) { Icon(Icons.Default.Add, "New note") } }) { pad ->
+        }, floatingActionButton = { if (tab == "Notes") FloatingActionButton(onClick = { draft.open(null) }, containerColor = accent, contentColor = Color.White) { Icon(Icons.Default.Add, "New note") } }) { pad ->
             Column(Modifier.padding(pad).fillMaxSize().padding(horizontal = 20.dp)) {
                 when (tab) {
                     "Notes" -> {
@@ -159,9 +195,9 @@ private val accent = Color(0xFF286A54)
                         Text("YOUR SPACE     ·     ${notes.size} NOTES", style = MaterialTheme.typography.labelSmall, color = muted, fontWeight = FontWeight.Bold)
                         LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(vertical = 12.dp)) {
                             items(notes.filter { (it.title + it.body + it.tags).contains(query, true) }, key = { it.id }) { note ->
-                                Card(shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = Color.White), modifier = Modifier.fillMaxWidth().clickable { edit = note; showEditor = true }) {
+                                Card(shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = Color.White), modifier = Modifier.fillMaxWidth().clickable { draft.open(note) }) {
                                     Column(Modifier.padding(18.dp)) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) { Text(note.title.ifBlank { "Untitled" }, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold); IconButton(onClick = { scope.launch { dao.delete(note.id) } }) { Icon(Icons.Default.DeleteOutline, "Delete", tint = muted) } }
+                                        Row(verticalAlignment = Alignment.CenterVertically) { Text(note.title.ifBlank { "Untitled" }, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold); IconButton(onClick = { deleteNote = note }) { Icon(Icons.Default.DeleteOutline, "Delete", tint = muted) } }
                                         if (!note.imageUri.isNullOrBlank()) AsyncImage(model = Uri.parse(note.imageUri), contentDescription = "Note attachment", modifier = Modifier.fillMaxWidth().height(150.dp))
                                         Text(note.body.ifBlank { "No content yet" }, color = muted, maxLines = 3, style = MaterialTheme.typography.bodyMedium)
                                         if (note.tags.isNotBlank()) { Spacer(Modifier.height(12.dp)); Text(note.tags.split(",").joinToString("   ·   ") { "#${it.trim()}" }, color = accent, style = MaterialTheme.typography.labelMedium) }
@@ -173,49 +209,90 @@ private val accent = Color(0xFF286A54)
                         }
                     }
                     "Calendar" -> CalendarScreen(calendarDao)
-                    "Study" -> StudyScreen(sessionDao)
+                    "Study" -> StudyScreen(sessionDao, viewModel(key = "study-${online?.id ?: "offline"}"))
                     "Books" -> BooksScreen(libraryDao)
                     else -> if (online == null) OfflineSettings() else OnlineSettings(db, online, onExit)
                 }
             }
         }
     }
-    if (showEditor) NoteEditor(edit, { showEditor = false }, { n -> scope.launch { dao.put(n) }; showEditor = false })
+    if (draft.visible) NoteEditor(draft, close = { if (!draft.saving) draft.visible = false }, save = { note ->
+        if (!draft.saving) {
+            draft.saving = true
+            scope.launch {
+                try { dao.put(note); draft.visible = false }
+                catch (e: CancellationException) { throw e }
+                catch (_: Exception) { draft.status = "Could not save this note. Please try again." }
+                finally { draft.saving = false }
+            }
+        }
+    })
+    deleteNote?.let { note ->
+        AlertDialog(onDismissRequest = { deleteNote = null }, title = { Text("Delete note?") }, text = { Text("Delete ${note.title.ifBlank { "Untitled" }}? This cannot be undone.") },
+            confirmButton = { TextButton(onClick = { scope.launch { dao.delete(note.id) }; deleteNote = null }) { Text("Delete") } },
+            dismissButton = { TextButton(onClick = { deleteNote = null }) { Text("Cancel") } })
+    }
 }
 
 @Composable private fun EmptyCard(title: String, subtitle: String) { Card(shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = Color.White)) { Column(Modifier.fillMaxWidth().padding(24.dp)) { Text(title, fontWeight = FontWeight.SemiBold); Text(subtitle, color = muted) } } }
 
-@Composable private fun NoteEditor(old: Note?, close: () -> Unit, save: (Note) -> Unit) {
+@Composable private fun NoteEditor(draft: NoteDraftViewModel, close: () -> Unit, save: (Note) -> Unit) {
     val context = LocalContext.current
-    var title by remember { mutableStateOf(old?.title ?: "") }; var body by remember { mutableStateOf(old?.body ?: "") }; var tags by remember { mutableStateOf(old?.tags ?: "") }; var imageUri by remember { mutableStateOf(old?.imageUri) }; var drawingData by remember { mutableStateOf(old?.drawingData) }; var showDrawing by remember { mutableStateOf(false) }; var ocrStatus by remember { mutableStateOf("") }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) { imageUri = uri.toString(); try { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) { } }
+        if (uri != null) {
+            draft.imageUri = uri.toString()
+            try { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            catch (_: Exception) { draft.status = "Image access may not persist; check the attachment after restarting." }
+        }
     }
     val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicturePreview()) { bitmap ->
-        if (bitmap != null) try { val file = File(context.filesDir, "note-${UUID.randomUUID()}.jpg"); FileOutputStream(file).use { bitmap.compress(Bitmap.CompressFormat.JPEG, 90, it) }; imageUri = Uri.fromFile(file).toString() } catch (_: Exception) { ocrStatus = "Could not save captured photo" }
+        if (bitmap != null) try {
+            val file = File(context.filesDir, "note-${UUID.randomUUID()}.jpg")
+            FileOutputStream(file).use { check(bitmap.compress(Bitmap.CompressFormat.JPEG, 90, it)) }
+            draft.imageUri = Uri.fromFile(file).toString()
+        } catch (_: Exception) { draft.status = "Could not save captured photo" }
     }
-    AlertDialog(onDismissRequest = close, title = { Text(if (old == null) "New note" else "Edit note") }, text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        OutlinedTextField(title, { title = it }, label = { Text("Title") }, singleLine = true)
-        OutlinedTextField(body, { body = it }, label = { Text("Write something…") }, minLines = 4)
-        OutlinedTextField(tags, { tags = it }, label = { Text("Tags · comma separated") }, singleLine = true)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }) { Icon(Icons.Default.Image, null); Text(" Add image") }
-            OutlinedButton(onClick = { camera.launch(null) }) { Icon(Icons.Default.CameraAlt, null); Text(" Camera") }
-            OutlinedButton(onClick = { showDrawing = true }) { Icon(Icons.Default.Draw, null); Text(" Draw") }
-            if (imageUri != null) OutlinedButton(onClick = {
-                ocrStatus = "Reading image…"
-                try {
-                    val image = InputImage.fromFilePath(context, Uri.parse(imageUri))
-                    TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS).process(image)
-                        .addOnSuccessListener { result -> body = if (body.isBlank()) result.text else "$body\\n\\n${result.text}"; ocrStatus = if (result.text.isBlank()) "No text found" else "Text added to note" }
-                        .addOnFailureListener { ocrStatus = "Could not read text from this image" }
-                } catch (_: Exception) { ocrStatus = "Could not open image" }
-            }) { Icon(Icons.Default.DocumentScanner, null); Text(" OCR") }
+    AlertDialog(onDismissRequest = close, title = { Text(if (draft.original == null) "New note" else "Edit note") }, text = {
+        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            OutlinedTextField(draft.title, { draft.title = it }, label = { Text("Title") }, singleLine = true, enabled = !draft.saving)
+            OutlinedTextField(draft.body, { draft.body = it }, label = { Text("Write something…") }, minLines = 4, enabled = !draft.saving)
+            OutlinedTextField(draft.tags, { draft.tags = it }, label = { Text("Tags · comma separated") }, singleLine = true, enabled = !draft.saving)
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(enabled = !draft.saving, onClick = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }) { Icon(Icons.Default.Image, null); Text(" Add image") }
+                OutlinedButton(enabled = !draft.saving, onClick = { camera.launch(null) }) { Icon(Icons.Default.CameraAlt, null); Text(" Camera") }
+                OutlinedButton(enabled = !draft.saving, onClick = { draft.showDrawing = true }) { Icon(Icons.Default.Draw, null); Text(" Draw") }
+                if (draft.imageUri != null) OutlinedButton(enabled = !draft.saving && !draft.reading, onClick = {
+                    val uri = draft.imageUri
+                    if (uri != null) {
+                        draft.status = "Reading image…"
+                        draft.reading = true
+                        val generation = draft.generation
+                        try {
+                            val image = InputImage.fromFilePath(context, Uri.parse(uri))
+                            val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+                            recognizer.process(image)
+                                .addOnSuccessListener { result ->
+                                    if (draft.visible && draft.generation == generation && draft.imageUri == uri) {
+                                        if (result.text.isNotBlank()) draft.body = if (draft.body.isBlank()) result.text else "${draft.body}\n\n${result.text}"
+                                        draft.status = if (result.text.isBlank()) "No text found" else "Text added to note"
+                                    }
+                                }
+                                .addOnFailureListener { if (draft.visible && draft.generation == generation) draft.status = "Could not read text from this image" }
+                                .addOnCompleteListener { recognizer.close(); if (draft.generation == generation) draft.reading = false }
+                        } catch (_: Exception) { draft.reading = false; draft.status = "Could not open image" }
+                    }
+                }) { Icon(Icons.Default.DocumentScanner, null); Text(" OCR") }
+            }
+            if (draft.imageUri != null) {
+                AsyncImage(model = Uri.parse(draft.imageUri), contentDescription = "Selected note image", modifier = Modifier.fillMaxWidth().height(120.dp))
+                TextButton(enabled = !draft.saving, onClick = { draft.imageUri = null }) { Text("Remove image") }
+            }
+            if (draft.status.isNotBlank()) Text(draft.status, color = accent, style = MaterialTheme.typography.bodySmall)
         }
-        if (imageUri != null) { AsyncImage(model = Uri.parse(imageUri), contentDescription = "Selected note image", modifier = Modifier.fillMaxWidth().height(120.dp)); TextButton(onClick = { imageUri = null }) { Text("Remove image") } }
-        if (ocrStatus.isNotBlank()) Text(ocrStatus, color = accent, style = MaterialTheme.typography.bodySmall)
-    } }, confirmButton = { TextButton(onClick = { save(Note(old?.id ?: UUID.randomUUID().toString(), title, body, tags, imageUri = imageUri, drawingData = drawingData)) }) { Text("Save") } }, dismissButton = { TextButton(onClick = close) { Text("Cancel") } })
-    if (showDrawing) DrawingDialog(drawingData, onClose = { showDrawing = false }, onSave = { drawingData = it; showDrawing = false })
+    }, confirmButton = { TextButton(enabled = !draft.saving && !draft.reading, onClick = {
+        save(Note(draft.original?.id ?: UUID.randomUUID().toString(), draft.title, draft.body, draft.tags, imageUri = draft.imageUri, drawingData = draft.drawingData))
+    }) { Text(if (draft.saving) "Saving…" else "Save") } }, dismissButton = { TextButton(enabled = !draft.saving, onClick = close) { Text("Cancel") } })
+    if (draft.showDrawing) DrawingDialog(draft.drawingData, onClose = { draft.showDrawing = false }, onSave = { draft.drawingData = it; draft.showDrawing = false })
 }
 
 private fun decodeStrokes(data: String?): List<MutableList<Offset>> = data.orEmpty().split('|').mapNotNull { stroke ->
@@ -255,39 +332,79 @@ private fun encodeStrokes(strokes: List<List<Offset>>): String = strokes.joinToS
         Text("24-HOUR PLAN     ·     SAVED ON DEVICE", color = muted, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, modifier = Modifier.padding(vertical = 10.dp))
         LazyColumn { items((0..23).toList()) { h -> Row(Modifier.fillMaxWidth().clickable { selected = h; text = slots[h] ?: "" }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) { Text("%02d:00".format(h), Modifier.width(62.dp), color = muted, style = MaterialTheme.typography.labelMedium); Surface(color = if (slots.containsKey(h)) Color(0xFFEAF2EC) else Color.White, shape = RoundedCornerShape(13.dp), modifier = Modifier.weight(1f)) { Text(slots[h] ?: "Add an entry", Modifier.padding(13.dp), color = if (slots.containsKey(h)) ink else muted) } } } }
     }
-    if (selected >= 0) AlertDialog(onDismissRequest = { selected = -1 }, title = { Text("${"%02d".format(selected)}:00") }, text = { OutlinedTextField(text, { text = it }, label = { Text("Plan this hour") }) }, confirmButton = { TextButton(onClick = { val hour = selected; scope.launch { if (text.isBlank()) dao.delete(date, hour) else dao.put(CalendarEntry(date, hour, text)) }; selected = -1 }) { Text("Save") } }, dismissButton = { TextButton(onClick = { selected = -1 }) { Text("Cancel") } })
+    if (selected >= 0) AlertDialog(onDismissRequest = { selected = -1 }, title = { Text("${"%02d".format(selected)}:00") }, text = { OutlinedTextField(text, { text = it }, label = { Text("Plan this hour") }) }, confirmButton = { TextButton(onClick = { val hour = selected; val value = text; val selectedDate = date; scope.launch { if (value.isBlank()) dao.delete(selectedDate, hour) else dao.put(CalendarEntry(selectedDate, hour, value)) }; selected = -1 }) { Text("Save") } }, dismissButton = { TextButton(onClick = { selected = -1 }) { Text("Cancel") } })
 }
 
-@Composable private fun StudyScreen(dao: SessionDao) {
+@Composable private fun StudyScreen(dao: SessionDao, study: StudyViewModel) {
     val context = LocalContext.current
     val sessions by dao.observe().collectAsState(initial = emptyList())
     val scope = rememberCoroutineScope()
-    var title by remember { mutableStateOf("") }; var preset by remember { mutableStateOf("Standard") }; var start by remember { mutableLongStateOf(0L) }; var breakUntil by remember { mutableLongStateOf(0L) }; var breaks by remember { mutableLongStateOf(0L) }; var tick by remember { mutableLongStateOf(System.currentTimeMillis()) }; var showBreak by remember { mutableStateOf(false) }; var recordedVideo by remember { mutableStateOf<String?>(null) }; var status by remember { mutableStateOf("") }
-    val videoCapture = rememberLauncherForActivityResult(ActivityResultContracts.CaptureVideo()) { success -> status = if (success && recordedVideo != null) "Video saved with this study session." else "Video capture cancelled." }
+    var title by study::title; var start by study::start; var breakUntil by study::breakUntil
+    var recordedVideo by study::recordedVideo; var status by study::status
+    var tick by remember { mutableLongStateOf(System.currentTimeMillis()) }; var showBreak by remember { mutableStateOf(false) }
+    val videoCapture = rememberLauncherForActivityResult(ActivityResultContracts.CaptureVideo()) { success ->
+        val path = study.pendingVideoPath
+        if (success && study.pendingVideo != null && path != null && File(path).length() > 0L) {
+            recordedVideo = study.pendingVideo
+            status = "Video saved with this study session."
+        } else {
+            path?.let { File(it).delete() }
+            status = "Video capture cancelled or no video was saved."
+        }
+        study.pendingVideo = null; study.pendingVideoPath = null
+    }
     LaunchedEffect(start, breakUntil) { while (start != 0L) { tick = System.currentTimeMillis(); kotlinx.coroutines.delay(1000) } }
     val active = start != 0L
-    val elapsed = if (active) ((tick - start) / 1000).coerceAtLeast(0) else 0
+    val elapsed = if (active) (((tick - start) / 1000) - study.completedBreakSeconds - elapsedBreakSeconds(study.breakStartedAt, breakUntil, tick)).coerceAtLeast(0) else 0
     val onBreak = active && breakUntil > tick
     Column(verticalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
         Text("STUDY RECORDER", color = muted, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
         Text("Make focus time count.", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
         Text("Offline focus sessions, break timer and session history are saved on this device. This session timer does not record video/audio.", color = muted)
         OutlinedTextField(title, { title = it }, Modifier.fillMaxWidth(), label = { Text("Session title") }, singleLine = true, enabled = !active)
-        Text("QUALITY PRESET", color = muted, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { listOf("Economy", "Standard", "Sharp").forEach { FilterChip(selected = preset == it, onClick = { preset = it }, label = { Text(it) }, enabled = !active) } }
+        Text("Video quality is controlled by your camera app.", color = muted, style = MaterialTheme.typography.bodySmall)
         if (active) {
             Text(if (onBreak) "BREAK · ${((breakUntil - tick).coerceAtLeast(0) / 60000)} min left" else "FOCUS · ${elapsed / 60} min ${elapsed % 60} sec", color = accent, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = { showBreak = true }, enabled = !onBreak) { Icon(Icons.Default.Coffee, null); Text(" Break") }
-                OutlinedButton(onClick = { try { val dir = File(context.filesDir, "recordings").apply { mkdirs() }; val file = File(dir, "study-${System.currentTimeMillis()}.mp4"); val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file); recordedVideo = uri.toString(); videoCapture.launch(uri) } catch (e: Exception) { status = e.message ?: "Could not launch camera" } }) { Icon(Icons.Default.Videocam, null); Text(" Video") }
-                Button(onClick = { val ended = System.currentTimeMillis(); scope.launch { dao.put(StudySession(title = title.ifBlank { "Study session" }, startedAt = start, endedAt = ended, breakSeconds = breaks, videoUri = recordedVideo)) }; start = 0; breakUntil = 0; title = ""; recordedVideo = null }, modifier = Modifier.weight(1f)) { Icon(Icons.Default.Stop, null); Text(" End session") }
+                OutlinedButton(enabled = !study.saving, onClick = {
+                    try {
+                        val dir = File(context.filesDir, "recordings").apply { mkdirs() }
+                        val file = File(dir, "study-${UUID.randomUUID()}.mp4")
+                        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                        study.pendingVideo = uri.toString(); study.pendingVideoPath = file.absolutePath
+                        videoCapture.launch(uri)
+                    } catch (_: Exception) {
+                        study.pendingVideoPath?.let { File(it).delete() }
+                        study.pendingVideo = null; study.pendingVideoPath = null; status = "Could not launch camera"
+                    }
+                }) { Icon(Icons.Default.Videocam, null); Text(" Video") }
+                Button(enabled = !study.saving, onClick = {
+                    val ended = System.currentTimeMillis()
+                    val session = StudySession(title = title.ifBlank { "Study session" }, startedAt = start, endedAt = ended,
+                        breakSeconds = study.completedBreakSeconds + elapsedBreakSeconds(study.breakStartedAt, breakUntil, ended), videoUri = recordedVideo)
+                    study.saving = true
+                    scope.launch {
+                        try {
+                            dao.put(session)
+                            start = 0; breakUntil = 0; study.breakStartedAt = 0; study.completedBreakSeconds = 0
+                            title = ""; recordedVideo = null; status = "Session saved."
+                        } catch (e: CancellationException) { throw e }
+                        catch (_: Exception) { status = "Could not save session. Please try again." }
+                        finally { study.saving = false }
+                    }
+                }, modifier = Modifier.weight(1f)) { Icon(Icons.Default.Stop, null); Text(if (study.saving) " Saving…" else " End session") }
             }
-        } else Button(onClick = { start = System.currentTimeMillis(); breaks = 0; breakUntil = 0 }, modifier = Modifier.fillMaxWidth()) { Icon(Icons.Default.PlayArrow, null); Text(" Start study session") }
+        } else Button(onClick = { start = System.currentTimeMillis(); study.completedBreakSeconds = 0; study.breakStartedAt = 0; breakUntil = 0 }, modifier = Modifier.fillMaxWidth()) { Icon(Icons.Default.PlayArrow, null); Text(" Start study session") }
         if (status.isNotBlank()) Text(status, color = accent, style = MaterialTheme.typography.bodySmall)
         Text("SESSION HISTORY · ${sessions.size}", color = muted, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 8.dp))
         sessions.take(12).forEach { s -> Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(16.dp)) { Column(Modifier.fillMaxWidth().padding(14.dp)) { Text(s.title, fontWeight = FontWeight.Bold); Text("${((s.endedAt - s.startedAt).coerceAtLeast(0) / 60000)} min · ${java.text.SimpleDateFormat("MMM d, h:mm a", java.util.Locale.getDefault()).format(java.util.Date(s.startedAt))} · ${s.breakSeconds / 60} min breaks", color = muted, style = MaterialTheme.typography.bodySmall); if (s.videoUri != null) TextButton(onClick = { try { context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse(s.videoUri), "video/mp4").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)) } catch (_: Exception) { status = "No video player available" } }) { Text("Play saved video") } } } }
     }
-    if (showBreak) AlertDialog(onDismissRequest = { showBreak = false }, title = { Text("Take a break") }, text = { Column { Text("Choose a break duration.", color = muted); Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) { listOf(5, 10, 15, 30).forEach { mins -> TextButton(onClick = { breakUntil = System.currentTimeMillis() + mins * 60_000L; breaks += mins * 60L; showBreak = false }) { Text("${mins}m") } } } } }, confirmButton = { TextButton(onClick = { showBreak = false }) { Text("Cancel") } })
+    if (showBreak) AlertDialog(onDismissRequest = { showBreak = false }, title = { Text("Take a break") }, text = { Column { Text("Choose a break duration.", color = muted); Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) { listOf(5, 10, 15, 30).forEach { mins -> TextButton(onClick = {
+        val now = System.currentTimeMillis()
+        study.completedBreakSeconds += elapsedBreakSeconds(study.breakStartedAt, breakUntil, now)
+        study.breakStartedAt = now; breakUntil = now + mins * 60_000L; showBreak = false
+    }) { Text("${mins}m") } } } } }, confirmButton = { TextButton(onClick = { showBreak = false }) { Text("Cancel") } })
 }
 
 @Composable private fun BooksScreen(dao: LibraryDao) {
@@ -314,7 +431,12 @@ private fun encodeStrokes(strokes: List<List<Offset>>): String = strokes.joinToS
             if (books.isEmpty()) item { EmptyCard("Your library starts here.", "Add a book, then organize it into chapters and subtopics.") }
         }
     }
-    if (createType != null) LibraryItemDialog(createType!!, parent, onDismiss = { createType = null }, onSave = { name -> scope.launch { dao.put(LibraryItem(name = name, type = createType!!, parentId = parent)) }; createType = null })
+    if (createType != null) LibraryItemDialog(createType!!, parent, onDismiss = { createType = null }, onSave = { name ->
+        val type = createType ?: return@LibraryItemDialog
+        val parentId = parent
+        scope.launch { dao.put(LibraryItem(name = name, type = type, parentId = parentId)) }
+        createType = null
+    })
 }
 
 @Composable private fun LibraryItemDialog(type: String, parent: String?, onDismiss: () -> Unit, onSave: (String) -> Unit) {

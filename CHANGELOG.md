@@ -1,6 +1,12 @@
 # Notepad — feature mapping and roadmap
 
-## Initial offline/online integration (unverified Android build)
+## Android sync follow-up (not yet built)
+
+- Added explicit conflict review and a choice between the device and server copy, with checks for changes since review. Drawings are not previewed in this dialog, and media remains local.
+- The online session, note drafts and active study-session state now survive activity recreation in memory, but not process death. Note deletion asks for confirmation. OCR now appends real line breaks and closes its recognizer; video capture only stores successful recordings; study breaks count elapsed time and session data is saved before reset. Calendar/library saves capture their values before launching coroutines.
+- Added sync-decision and study-break unit tests and CI execution of debug unit tests.
+
+## Initial offline/online integration
 
 - Added mode selection, account signup/login, administrator approval, per-account local databases and manual version-aware notes/calendar sync. Conflicts remain untouched and require a future resolution UI; media, books and study history are not synced. Existing offline data remains separate.
 - Added server-side encrypted provider keys and Telegram bot tokens, plain daily calendar messages and administrator password reset tooling. The AI key is not used for summaries. Tests cover basic server authentication, isolation and conflicts; Android build, device, Funnel and Telegram integration still require verification.

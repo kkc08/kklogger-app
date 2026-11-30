@@ -28,10 +28,10 @@ jobs:
           sdkmanager --version
           yes | sdkmanager --licenses
           sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
-      - name: Assemble debug APK
+      - name: Run unit tests and assemble debug APK
         run: |
           set -o pipefail
-          ./gradlew assembleDebug --stacktrace --console=plain 2>&1 | tee build.log
+          ./gradlew testDebugUnitTest assembleDebug --stacktrace --console=plain 2>&1 | tee build.log
       - name: Surface compiler diagnostics
         if: failure()
         run: |

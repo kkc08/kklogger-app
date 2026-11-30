@@ -1,6 +1,6 @@
 # Working plan: offline and online modes
 
-**Status: initial implementation, not production-verified.** The earlier shared-owner-token prototype has been replaced by an account-based server and matching initial Android integration. Server tests cover a subset of functionality; the Android build, physical devices, deployed Funnel and actual Telegram delivery have not been tested. See the Hermes guide for deployment instructions and security limitations.
+**Status: initial implementation, not production-verified.** The earlier shared-owner-token prototype has been replaced by an account-based server and matching initial Android integration. GitHub Actions successfully built the previously pushed Android revision `c674513`; the current conflict-review changes are not yet built. Physical devices, deployed Funnel and actual Telegram delivery have not been tested. See the Hermes guide for deployment instructions and security limitations.
 
 ## Product requirements
 
@@ -15,7 +15,7 @@
 
 ## Proposed architecture
 
-1. **Android app:** mode selection and account UI; local Room storage; a sync repository for online accounts; encrypted storage for session credentials; account-specific key and bot management; admin approval UI. Offline mode must not start network work, including previously queued work.
+1. **Android app:** mode selection and account UI; local Room storage; version-aware online synchronization; in-memory session credentials; account-specific key and bot management; admin approval UI. Offline mode must not start network work, including previously queued work.
 2. **HTTPS entry point:** Tailscale Funnel terminates HTTPS at the fixed host. Route namespaced requests such as `/api/notepad/v1/` to the notes service. Reserve a separate namespace for a future cash service; do not assume that service exists.
 3. **Notes service:** maintain users, pending registrations, securely hashed passwords, sessions, roles, notes, calendar entries, key/bot configurations, and delivery records. Every request must authorize against the authenticated user; admin-only operations require a server-verified admin role. Never trust a client-supplied user ID or admin flag.
 4. **Storage and secrets:** back up server data securely, encrypt bot tokens and provider secrets at rest with a key stored separately from the database, and restrict server file permissions. Notes and calendar encryption and backup protections must be documented accurately. Do not log credentials, authorization headers, token-bearing URLs or sensitive data.
@@ -46,12 +46,13 @@
 
 ## Progress
 
+- Current Android work: conflict review, focused sync-policy tests, and local data-loss fixes. Note drafts and active study state now survive activity recreation in memory; deletion asks for confirmation; OCR newline/resource handling, captured video cancellation, study break accounting, and coroutine state capture were corrected. Process death can still lose unsaved drafts or active study sessions. No server API changes.
 - Implementation started: prepare a self-contained, account-based server and matching Android integration. The earlier shared-token prototype will be replaced. Server deployment remains dependent on the owner/Hermes and on successful security verification.
 - [x] Initial plan created and restaurant reference archive inspected.
 - [x] Plan revised for fixed Funnel URL, offline/online modes, per-user accounts and administrator approval.
 - [x] Replace old shared-token prototype with initial per-user server, local admin utility, systemd unit and tests.
-- [x] Implement initial Android modes, signup/login, manual per-user notes/calendar sync, bot/key management and admin controls. Sync detects conflicts but has no resolution UI; automatic sync, media, book and study sync remain unimplemented.
+- [x] Implement initial Android modes, signup/login, manual per-user notes/calendar sync, bot/key management and admin controls. Added conflict review with explicit device/server choice; drawings are not previewed. Automatic sync, media, book and study sync remain unimplemented.
 - [x] Update Hermes setup guide with actual commands, admin password change and local reset. Package server files so Hermes does not need Git access.
-- [x] Run server tests and Python syntax checks. Android build not run: Java and Android SDK are unavailable. No physical device, real Funnel, real Telegram or end-to-end multi-device tests have been run.
-- [ ] Complete security review, Android build and device tests, then test a real deployment with the owner before production use.
-- [ ] Implement background sync, conflict resolution, safer account/session management, scheduler delivery status, and further recovery and abuse protections.
+- [x] Run server tests and Python syntax checks. APK build for commit `c674513` passed in GitHub Actions. The new pure Kotlin sync-policy tests can be run locally using a standalone compiler; the latest Android changes have not been built with the Android SDK.
+- [ ] Build and test current changes in CI, including the new unit tests; run physical-device, real Funnel, real Telegram and end-to-end multi-device checks before production use.
+- [ ] Complete a security review; implement safe background sync, drawing previews for conflicts, safer account/session management, scheduler delivery status, and further recovery and abuse protections.

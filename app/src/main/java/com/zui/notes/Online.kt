@@ -1,6 +1,5 @@
 package com.zui.notes
 
-import android.content.SharedPreferences
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -10,6 +9,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.room.withTransaction
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -42,9 +44,14 @@ private suspend fun request(path: String, method: String = "GET", token: String?
     } finally { conn.disconnect() }
 }
 
-@Composable fun ModeApp(secure: SharedPreferences, openDb: (String) -> NotesDb) {
-    var mode by remember { mutableStateOf("") }
-    var session by remember { mutableStateOf<OnlineSession?>(null) }
+class ModeViewModel : ViewModel() {
+    var mode by mutableStateOf("")
+    var session by mutableStateOf<OnlineSession?>(null)
+}
+
+@Composable fun ModeApp(openDb: (String) -> NotesDb, model: ModeViewModel = viewModel()) {
+    val mode = model.mode
+    val session = model.session
     val db = remember(mode, session?.id) {
         when {
             mode == "offline" -> openDb("notepad.db")
@@ -54,16 +61,16 @@ private suspend fun request(path: String, method: String = "GET", token: String?
     }
     DisposableEffect(db) { onDispose { db?.close() } }
     if (db != null) {
-        Notepad(db, secure, session) { session = null; mode = "" }
+        Notepad(db, session) { model.session = null; model.mode = "" }
     } else if (mode == "login") {
-        LoginScreen(onBack = { mode = "" }, onLogin = { session = it; mode = "online" })
+        LoginScreen(onBack = { model.mode = "" }, onLogin = { model.session = it; model.mode = "online" })
     } else {
         MaterialTheme { Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Text("Notepad", style = MaterialTheme.typography.headlineMedium)
             Text("Choose how to use this device. Offline and online data are kept separately.")
-            Button(onClick = { session = null; mode = "offline" }, modifier = Modifier.fillMaxWidth()) { Text("Offline mode") }
+            Button(onClick = { model.session = null; model.mode = "offline" }, modifier = Modifier.fillMaxWidth()) { Text("Offline mode") }
             Text("Offline data stays only on this device, without backup or sync. Uninstalling or losing the device can lose it.")
-            Button(onClick = { mode = "login" }, modifier = Modifier.fillMaxWidth()) { Text("Online mode") }
+            Button(onClick = { model.mode = "login" }, modifier = Modifier.fillMaxWidth()) { Text("Online mode") }
             Text("Online requires an approved account. Notes and calendar can be synchronized manually.")
         } }
     }
@@ -85,12 +92,12 @@ private suspend fun request(path: String, method: String = "GET", token: String?
                 val id = UUID.fromString(r.getString("id")).toString()
                 onLogin(OnlineSession(r.getString("token"), id, r.getString("username"), r.getBoolean("is_admin")))
                 password = ""
-            } catch (e: Exception) { status = e.message ?: "Sign in failed" } finally { busy = false }
+            } catch (e: CancellationException) { throw e } catch (e: Exception) { status = e.message ?: "Sign in failed" } finally { busy = false }
         } }, modifier = Modifier.fillMaxWidth()) { Text("Sign in") }
         OutlinedButton(enabled = !busy && name.isNotBlank() && password.length >= 12, onClick = { scope.launch {
             busy = true
             try { status = request("/auth/register", "POST", body = JSONObject().put("username", name).put("password", password)).getString("message"); password = "" }
-            catch (e: Exception) { status = e.message ?: "Registration failed" } finally { busy = false }
+            catch (e: CancellationException) { throw e } catch (e: Exception) { status = e.message ?: "Registration failed" } finally { busy = false }
         } }, modifier = Modifier.fillMaxWidth()) { Text("Sign up") }
         TextButton(onClick = onBack, enabled = !busy) { Text("Back") }
         if (status.isNotBlank()) Text(status)
@@ -112,13 +119,10 @@ private fun canonical(kind: String, data: JSONObject?): String? {
     else JSONObject().put("text", data.getString("text")).toString()
 }
 private data class RemoteRecord(val kind: String, val id: String, val version: Long, val canonical: String?)
+private data class SyncConflict(val key: String, val local: String?, val remote: RemoteRecord)
+private data class SyncResult(val message: String, val conflicts: List<SyncConflict>)
 
-/** Manual three-way sync. Conflicts are left untouched on both sides. */
-private suspend fun synchronize(db: NotesDb, token: String): String {
-    val local = mutableMapOf<String, String?>()
-    db.notes().all().forEach { local["note:${it.id}"] = canonical("note", noteJson(it)) }
-    db.calendar().all().forEach { local["calendar:${it.date}:${"%02d".format(it.hour)}"] = canonical("calendar", calendarJson(it)) }
-    val baselines = db.baselines().all().associateBy { it.key }
+private suspend fun remoteRecords(token: String): Map<String, RemoteRecord> {
     val remote = mutableMapOf<String, RemoteRecord>()
     val list = request("/records", token = token).getJSONArray("records")
     for (i in 0 until list.length()) {
@@ -127,48 +131,91 @@ private suspend fun synchronize(db: NotesDb, token: String): String {
         val value = if (item.getBoolean("deleted")) null else canonical(kind, item.getJSONObject("data"))
         remote["$kind:$id"] = RemoteRecord(kind, id, item.getLong("version"), value)
     }
-    val conflicts = mutableListOf<String>()
+    return remote
+}
+
+private suspend fun localValue(db: NotesDb, key: String): String? {
+    val parts = key.split(':', limit = 2)
+    return if (parts[0] == "note") {
+        db.notes().all().find { it.id == parts[1] }?.let { canonical("note", noteJson(it)) }
+    } else {
+        val id = parts[1]; val index = id.lastIndexOf(':')
+        require(index > 0) { "Invalid calendar entry" }
+        val date = id.substring(0, index); val hour = id.substring(index + 1).toInt()
+        db.calendar().all().find { it.date == date && it.hour == hour }?.let { canonical("calendar", calendarJson(it)) }
+    }
+}
+
+/** The local-value check and remote application happen in the same database transaction. */
+private suspend fun applyRemote(db: NotesDb, key: String, record: RemoteRecord, expectedLocal: String?) {
+    db.withTransaction {
+        check(localValue(db, key) == expectedLocal) { "Local record changed; sync again before resolving." }
+        if (record.kind == "note") {
+            if (record.canonical == null) db.notes().delete(record.id) else {
+                val obj = JSONObject(record.canonical)
+                val existing = db.notes().all().find { it.id == record.id }
+                db.notes().put(Note(id = record.id, title = obj.getString("title"), body = obj.getString("body"), tags = obj.getString("tags"), updated = obj.getLong("updated"), imageUri = existing?.imageUri, drawingData = if (obj.isNull("drawingData")) null else obj.getString("drawingData")))
+            }
+        } else {
+            val index = record.id.lastIndexOf(':'); require(index > 0) { "Invalid calendar entry" }
+            val date = record.id.substring(0, index); val hour = record.id.substring(index + 1).toInt()
+            require(hour in 0..23) { "Invalid calendar hour" }
+            java.time.LocalDate.parse(date)
+            if (record.canonical == null) db.calendar().delete(date, hour) else db.calendar().put(CalendarEntry(date, hour, JSONObject(record.canonical).getString("text")))
+        }
+        db.baselines().put(SyncBaseline(key, record.version, record.canonical))
+    }
+}
+
+private suspend fun pushRecord(token: String, key: String, value: String?, baseVersion: Long): Long {
+    val parts = key.split(':', limit = 2)
+    val body = JSONObject().put("kind", parts[0]).put("id", parts[1]).put("base_version", baseVersion).put("deleted", value == null)
+    if (value != null) body.put("data", JSONObject(value))
+    return request("/records", "PUT", token, body).getLong("version")
+}
+
+/** Manual three-way sync. A conflicting record is never overwritten without a user decision. */
+private suspend fun synchronize(db: NotesDb, token: String): SyncResult {
+    val local = mutableMapOf<String, String?>()
+    db.notes().all().forEach { local["note:${it.id}"] = canonical("note", noteJson(it)) }
+    db.calendar().all().forEach { local["calendar:${it.date}:${"%02d".format(java.util.Locale.ROOT, it.hour)}"] = canonical("calendar", calendarJson(it)) }
+    val baselines = db.baselines().all().associateBy { it.key }
+    val remote = remoteRecords(token)
+    val conflicts = mutableListOf<SyncConflict>()
     val keys = (local.keys + baselines.keys + remote.keys).sorted()
     for (key in keys) {
-        val parts = key.split(':', limit = 2); val kind = parts[0]; val id = parts[1]
         val l = local[key]; val base = baselines[key]; val r = remote[key]
-        if (base != null && r == null) throw IllegalStateException("Server history is missing; no data was overwritten. Contact the administrator.")
-        if (r == null) {
-            if (l != null) {
-                val body = JSONObject().put("kind", kind).put("id", id).put("base_version", 0).put("deleted", false).put("data", JSONObject(l))
-                val version = request("/records", "PUT", token, body).getLong("version")
+        when (decideSync(l, base != null, base?.canonical, base?.version ?: 0, r != null, r?.canonical, r?.version ?: 0)) {
+            SyncDecision.MISSING_HISTORY -> throw IllegalStateException("Server history is missing for $key. Sync stopped; other records may already have synced. Contact the administrator.")
+            SyncDecision.NOOP -> Unit
+            SyncDecision.CONFLICT -> conflicts.add(SyncConflict(key, l, requireNotNull(r)))
+            SyncDecision.PUSH -> {
+                check(localValue(db, key) == l) { "Local record changed while syncing; try again." }
+                val version = pushRecord(token, key, l, r?.version ?: 0)
                 db.baselines().put(SyncBaseline(key, version, l))
             }
-            continue
-        }
-        val localChanged = if (base == null) l != null else l != base.canonical
-        val remoteChanged = base == null || r.version != base.version
-        when {
-            localChanged && remoteChanged && l != r.canonical -> { conflicts.add(key); continue }
-            localChanged && !remoteChanged -> {
-                val body = JSONObject().put("kind", kind).put("id", id).put("base_version", r.version).put("deleted", l == null)
-                if (l != null) body.put("data", JSONObject(l))
-                val version = request("/records", "PUT", token, body).getLong("version")
-                db.baselines().put(SyncBaseline(key, version, l))
-            }
-            remoteChanged && !localChanged -> db.withTransaction {
-                if (kind == "note") {
-                    if (r.canonical == null) db.notes().delete(id) else {
-                        val obj = JSONObject(r.canonical)
-                        val existing = db.notes().all().find { it.id == id }
-                        db.notes().put(Note(id = id, title = obj.getString("title"), body = obj.getString("body"), tags = obj.getString("tags"), updated = obj.getLong("updated"), imageUri = existing?.imageUri, drawingData = if (obj.isNull("drawingData")) null else obj.getString("drawingData")))
-                    }
-                } else {
-                    val index = id.lastIndexOf(':'); require(index > 0) { "Invalid calendar entry" }
-                    val date = id.substring(0, index); val hour = id.substring(index + 1).toInt()
-                    if (r.canonical == null) db.calendar().delete(date, hour) else db.calendar().put(CalendarEntry(date, hour, JSONObject(r.canonical).getString("text")))
-                }
-                db.baselines().put(SyncBaseline(key, r.version, r.canonical))
-            }
-            remoteChanged && l == r.canonical -> db.baselines().put(SyncBaseline(key, r.version, l))
+            SyncDecision.PULL -> applyRemote(db, key, requireNotNull(r), l)
+            SyncDecision.ADVANCE -> db.baselines().put(SyncBaseline(key, requireNotNull(r).version, l))
         }
     }
-    return if (conflicts.isEmpty()) "Sync complete. Photos, videos, books and study history are not synced." else "Conflicts left unchanged: ${conflicts.joinToString()}. Conflict resolution is not yet available."
+    val message = if (conflicts.isEmpty()) "Sync complete. Photos, videos, books and study history are not synced." else "${conflicts.size} conflict(s) need your review. Other records were synced."
+    return SyncResult(message, conflicts)
+}
+
+private suspend fun resolveConflict(db: NotesDb, token: String, conflict: SyncConflict, keepLocal: Boolean) {
+    val latest = remoteRecords(token)[conflict.key]
+    when (validateConflict(localValue(db, conflict.key), conflict.local, latest != null, latest?.version ?: 0, conflict.remote.version, latest?.canonical, conflict.remote.canonical)) {
+        ConflictValidation.LOCAL_CHANGED -> error("Local record changed; sync again to review it.")
+        ConflictValidation.SERVER_CHANGED -> error("Server record changed; sync again to review the latest copy.")
+        ConflictValidation.READY -> Unit
+    }
+    val verifiedRemote = requireNotNull(latest)
+    if (keepLocal) {
+        val version = pushRecord(token, conflict.key, conflict.local, verifiedRemote.version)
+        db.baselines().put(SyncBaseline(conflict.key, version, conflict.local))
+    } else {
+        applyRemote(db, conflict.key, verifiedRemote, conflict.local)
+    }
 }
 
 @Composable fun OnlineSettings(db: NotesDb, session: OnlineSession, onExit: () -> Unit) {
@@ -177,6 +224,8 @@ private suspend fun synchronize(db: NotesDb, token: String): String {
     var keys by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
     var bots by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
     var pending by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
+    var conflicts by remember { mutableStateOf<List<SyncConflict>>(emptyList()) }
+    var reviewing by remember { mutableStateOf<SyncConflict?>(null) }
     var showKey by remember { mutableStateOf(false) }; var showBot by remember { mutableStateOf(false) }
     var showPassword by remember { mutableStateOf(false) }
     fun array(value: JSONArray): List<JSONObject> = (0 until value.length()).map { value.getJSONObject(it) }
@@ -186,14 +235,21 @@ private suspend fun synchronize(db: NotesDb, token: String): String {
         if (session.isAdmin) pending = array(request("/admin/pending", token = session.token).getJSONArray("users"))
     }
     fun runAction(action: suspend () -> Unit) {
-        scope.launch { busy = true; try { action() } catch (e: Exception) { status = e.message ?: "Request failed" } finally { busy = false } }
+        scope.launch { busy = true; try { action() } catch (e: CancellationException) { throw e } catch (e: Exception) { status = e.message ?: "Request failed" } finally { busy = false } }
     }
     LaunchedEffect(session.id) { runAction { refresh() } }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Online · ${session.username}", style = MaterialTheme.typography.headlineSmall)
         Text("Notes and calendar sync only when you press Sync now. Photos, videos, books and study history stay on this device. Existing offline data stays separate.")
-        Button(onClick = { runAction { status = synchronize(db, session.token) } }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("Sync now") }
+        Button(onClick = { runAction { val result = synchronize(db, session.token); conflicts = result.conflicts; status = result.message } }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("Sync now") }
         if (status.isNotBlank()) Text(status)
+        if (conflicts.isNotEmpty()) {
+            Text("Conflicts to review", style = MaterialTheme.typography.titleMedium)
+            Text("Each choice replaces the other copy. Review both before choosing.")
+            conflicts.forEach { conflict ->
+                OutlinedButton(onClick = { reviewing = conflict }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("Review ${conflict.key}") }
+            }
+        }
         Text("Manage API keys", style = MaterialTheme.typography.titleMedium)
         Text("Keys are encrypted on the server. The daily update is a plain calendar summary and does not use the selected AI key.")
         keys.forEach { k -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -224,6 +280,16 @@ private suspend fun synchronize(db: NotesDb, token: String): String {
         TextButton(onClick = { runAction { request("/auth/logout", "POST", session.token); onExit() } }, enabled = !busy) { Text("Sign out") }
     }
     if (busy) AlertDialog(onDismissRequest = {}, title = { Text("Working…") }, text = { Text("Please wait for the server request to finish.") }, confirmButton = {})
+    reviewing?.takeIf { !busy }?.let { conflict ->
+        ConflictDialog(conflict, status, onDismiss = { reviewing = null }, onChoose = { keepLocal ->
+            runAction {
+                resolveConflict(db, session.token, conflict, keepLocal)
+                conflicts = conflicts.filterNot { it.key == conflict.key }
+                reviewing = null
+                status = "Conflict resolved. ${conflicts.size} remaining."
+            }
+        })
+    }
     if (showKey) KeyDialog(onDismiss = { showKey = false }, onSave = { name, provider, secret ->
         showKey = false; runAction { request("/keys", "POST", session.token, JSONObject().put("name", name).put("provider", provider).put("secret", secret)); refresh(); status = "Key added." }
     })
@@ -233,6 +299,42 @@ private suspend fun synchronize(db: NotesDb, token: String): String {
     if (showPassword) PasswordDialog(onDismiss = { showPassword = false }, onSave = { old, new ->
         showPassword = false; runAction { request("/auth/change-password", "POST", session.token, JSONObject().put("current_password", old).put("new_password", new)); onExit() }
     })
+}
+
+private fun describeConflictValue(key: String, value: String?): String {
+    if (value == null) return "Deleted"
+    val data = JSONObject(value)
+    return if (key.startsWith("note:")) {
+        val drawing = if (data.isNull("drawingData") || data.optString("drawingData").isBlank()) "No drawing" else "Drawing included"
+        "Title: ${data.optString("title")}\n\n${data.optString("body")}\n\nTags: ${data.optString("tags")}\n$drawing"
+    } else data.optString("text")
+}
+
+@Composable private fun ConflictDialog(conflict: SyncConflict, status: String, onDismiss: () -> Unit, onChoose: (Boolean) -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Review conflict") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(conflict.key, style = MaterialTheme.typography.labelMedium)
+                Text("Device copy", style = MaterialTheme.typography.titleSmall)
+                Text(describeConflictValue(conflict.key, conflict.local))
+                HorizontalDivider()
+                Text("Server copy", style = MaterialTheme.typography.titleSmall)
+                Text(describeConflictValue(conflict.key, conflict.remote.canonical))
+                HorizontalDivider()
+                Text("Keeping one copy replaces the other, including any drawing; drawings are not previewed here. Deletions also propagate. Note images stay local and are not synced; choosing a deleted copy removes the note on this device.")
+                if (status.isNotBlank()) Text(status, style = MaterialTheme.typography.bodySmall)
+            }
+        },
+        confirmButton = { TextButton(onClick = { onChoose(true) }) { Text("Keep device copy") } },
+        dismissButton = {
+            Row {
+                TextButton(onClick = onDismiss) { Text("Later") }
+                TextButton(onClick = { onChoose(false) }) { Text("Keep server copy") }
+            }
+        },
+    )
 }
 
 @Composable private fun KeyDialog(onDismiss: () -> Unit, onSave: (String, String, String) -> Unit) {
