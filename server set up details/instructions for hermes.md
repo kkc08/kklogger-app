@@ -1,162 +1,155 @@
-# Instructions for Hermes: Notepad server and Tailscale Funnel
+# Instructions for Hermes — Notepad server
 
-## Read this first
+## What you have and what is not finished
 
-This is a **build-and-deployment handoff**, not a claim that the new server is ready. The requested account system, administrator approval, per-user sync, mode selection, and new Settings screens have **not yet been implemented**. An earlier shared-token `server/main.py` prototype may exist in the local workspace but is not included in this documentation commit: **do not deploy it for this design**, expose it through Funnel, or assume its database is compatible with the new service.
+The owner can send you the standalone **Notepad server package** along with this guide. You do not need Git or the Android project to inspect or install the server. The package contains `main.py`, `admin.py`, Python dependency lists, a test file and `notepad-server.service`. It contains no passwords or keys. The old shared-token prototype has been replaced by this account-based implementation; do not deploy an older copy of it.
 
-First implement and test the service and Android changes described below. Replace the explicitly proposed command names and examples with the actual commands and configuration supplied by that implementation before asking the owner to deploy it. Do not invent a successful deployment or say synchronization works until it has been tested end to end.
+**This is an initial implementation, not a production-ready release.** Its server API has local automated tests, but the Android app has not yet been built or device-tested in this environment, and real Tailscale/Telegram end-to-end tests and a security review have not been performed. Do not claim it is fully working. Before exposing it publicly, review the code and complete the verification gates below with the owner. The app currently provides **manual** notes/calendar sync, not automatic background sync; conflicting changes are left untouched and there is no conflict-resolution UI yet. Photos, videos, books and study history do not sync.
 
-The owner builds the APK by downloading the repository ZIP and opening the **repository root** in Android Studio. `server set up details/` is documentation/server material only; it is not included in `settings.gradle.kts`, so do not add it as an Android module or make the Android build depend on a running server.
+The Android app uses a fixed HTTPS origin, `https://kk.tail86341f.ts.net`, and an API prefix `/api/notepad/v1`. Offline mode has no login, backup or sync, and is separated from online account databases. Online signup requires admin approval. The cash app is independent, not yet built, and must not be merged into this server or exposed from its reference archive.
 
-## 1. Goal and boundaries
-
-The fixed public HTTPS origin is:
+## 1. Architecture and security
 
 ```text
-https://kk.tail86341f.ts.net/
+Android online user -- HTTPS --> kk.tail86341f.ts.net (Tailscale Funnel)
+                                    |
+                                    +--> localhost:8000 Notepad API (/api/notepad/v1)
+                                            +--> SQLite database
+                                            +--> encrypted provider and bot credentials
+                                            +--> one scheduler --> Telegram
 ```
 
-It is a public Tailscale Funnel endpoint, **not** proof of identity. HTTPS protects traffic in transit, but the app service must authenticate and authorize every protected operation. No user-configurable server URL belongs in the app Settings. Never embed an administrator password, server bearer token, bot token or model-provider API key in the APK or source tree.
+Funnel is **public**; anyone on the internet can reach exposed routes. TLS is not authentication. The server authenticates users with expiring bearer sessions, scopes records, keys and bots to the signed-in user, and enforces admin privileges server-side. Admin approval is required before sign-in. Passwords use Argon2; password change or local reset revokes the account's existing sessions. The server stores hashes of session tokens. It has a basic **global, in-memory** limit of 30 login/signup/password-change attempts per minute, not a full abuse-prevention system; this can be exhausted by an attacker. Rate limiting resets on restart and is not shared between processes. Arrange a security review and stronger perimeter protections before public deployment.
 
-- **Offline mode:** no sign-in, no server requests, sync, or backup. Data remains on the installed device. Warn users that uninstalling or losing that device can lose it. Queued work from an earlier online session must not run in offline mode.
-- **Online mode:** a user signs up, waits for an administrator to approve the request, then signs in. Their notes and calendar synchronize between their authorized devices. Account data and locally stored offline data are separate; switching modes or accounts must never silently upload, delete, overwrite or display data belonging to another account. Offer import only as an explicit, confirmed future action.
-- **Admin:** only an administrator sees the Settings admin panel, but the server must independently check admin permissions on every admin API call. Admins approve or reject pending registrations.
-- **Keys and bots:** online Settings supports multiple named OpenRouter and NVIDIA NIM keys, and Telegram bots with a token, an associated key, and multiple chat IDs. Bots send daily updates of the owner's 24-hour calendar. State clearly if the associated provider key is saved but not actually used to generate an AI summary.
-- **Cash app:** independent and not yet built. Do not merge, deploy or expose the restaurant reference backend. In particular, the inspected reference archive contains default credentials and overlapping `/api` routes. Reserve a separate future namespace and independently review that app's authentication first.
+The server encrypts provider API keys and bot tokens with a Fernet key kept in a separate file. **Notes, calendar, usernames, bot names and chat IDs are not encrypted in the database.** Protect the machine, database, logs and backups accordingly. The server does not return stored API keys or bot tokens in lists. The assigned model-provider key is stored but is **not used** to generate the daily message; the message is a plain calendar list. There is no AI integration in this server.
 
-## 2. Proposed layout
+The app's online session is held in memory and must be signed in again after app recreation. Sign out from Settings to revoke the current session; merely exiting to mode selection discards the app's copy but does not revoke the server session, which expires after seven days. An administrator password reset revokes all their sessions.
 
-```text
-Android devices: offline Room / online Room + account-specific sync queue
-                     | HTTPS, authenticated online mode only
-                     v
-https://kk.tail86341f.ts.net/  (Tailscale Funnel on the correct server)
-                     |
-                     v
-loopback HTTP gateway / notes service
-  /api/notepad/v1/...  -> Notepad account + sync API, port 127.0.0.1:8000
-  /api/cash/...        -> reserved for a future independent service; not enabled
-                     |
-                     +-- database (users, records, versions, pending registrations)
-                     +-- encrypted per-user provider/bot credentials
-                     +-- scheduler and per-chat delivery records -> Telegram HTTPS
-```
+## 2. Before installing
 
-The gateway may initially route only the notes namespace, or the notes service may be the sole root target if it rejects all unrelated paths. When another service is actually ready, introduce routing deliberately without changing or breaking the notes API. Test exact URL-path forwarding rather than assuming a proxy removes or preserves a prefix.
-
-Keep the backend listening on loopback. Keep secrets outside the checkout and Android ZIP. Use a dedicated OS service account and separate production database, configuration, and encryption key. Notes/calendar contents may be readable on the server unless application-level encryption is actually implemented; say so explicitly to users.
-
-## 3. Implement before deployment
-
-### 3.1 Identity and authorization
-
-1. Implement a user table with unique account identifiers, a normalized unique username, password hash, role, approval state and account creation time. Use a maintained password-hashing library with Argon2id or another suitable adaptive password hash and unique salts. Never store or log passwords.
-2. Implement signup, login, session refresh/logout as applicable, and session expiry/revocation. Registration always creates a pending, non-admin user. Login and all protected APIs must reject pending, rejected, disabled and unauthenticated accounts. Use generic errors where practical to reduce account enumeration, rate-limit authentication and signup, and limit request sizes. Avoid logging credentials.
-3. Bootstrap the first admin through a local-only, interactive command that reads a password without echo or shell arguments. Do not provide default credentials or an unauthenticated public admin-creation route. Refuse to create a second bootstrap admin accidentally. Document how subsequent admins are created if that feature is implemented.
-4. Add authenticated admin endpoints to list pending requests and approve or reject them. The server checks the admin role for every operation, regardless of which buttons the Android UI displays. Decide and document how rejected requests can be retried.
-5. Separate authorization from authentication. Derive the owner from the authenticated session, never from a user ID provided by the client. Test account A against all of account B's note, calendar, key and bot IDs, and test ordinary users against every admin endpoint.
-6. Restrict redirect handling in the Android HTTP client so credentials and authorization headers are never forwarded to a different origin. Keep tokens in Android Keystore-backed storage, clear/revoke them on logout and secure account changes, and handle expiry without silently switching users.
-
-### 3.2 Sync and mode separation
-
-1. Design a versioned `/api/notepad/v1/` contract before implementing client or server. Include stable record IDs, authenticated ownership, versions or change cursors, local pending mutations, retries, tombstones and conflict responses. A server-side transaction must preserve the relation between acknowledged writes and the returned cursor.
-2. Do **not** treat a full-device snapshot as a replacement for a user's entire dataset. It could delete newer records from another device. Detect concurrent edits and preserve both versions or explicitly ask the user to resolve them; document the exact rule. A deletion must propagate as a tombstone, not as a missing item in an old snapshot.
-3. Store local offline records separately from online account data. Partition online storage and pending jobs by account. Never upload offline records automatically upon sign-in. Avoid showing the previous account's cached data after a different user signs in. Ask for confirmation before any import, reset or destructive operation.
-4. Retry transient failures without losing pending writes; show pending, last-successful and error states. Ensure switching to offline mode cancels/blocks network work, including scheduled retries, and restarting the app does not restart it until online mode is explicitly selected.
-5. Specify exactly what sync includes. At minimum: note text/tags/drawing data and calendar entries. Current note media are device-local URI references; do not claim photos or videos sync until their bytes, permissions, limits and restore flows are implemented and tested. Existing library and study data also require explicit implementation before claiming they sync.
-6. Define secure credential/session storage and cache behavior for online use without connectivity. Plan a Room migration that preserves existing data, with tests for upgrading installed APKs.
-
-### 3.3 Provider keys, Telegram bots, and reports
-
-1. Online Settings must offer **Manage API keys**: list provider and name; add provider (`OpenRouter` or `NVIDIA NIM`), name, and secret; remove or replace a key. Support several keys per provider. Never return stored secrets in list or detail responses.
-2. **Manage bots** lists the user's bots and supports add/remove/update. Adding requires a Telegram token, an existing key belonging to that same user, and one or more numeric Telegram chat IDs. Do not permit one user to reference another user's key or bot. Mask or omit tokens when listing bots.
-3. Encrypt bot tokens and provider keys at rest using a key stored separately from the database, with OS permissions restricting access. Keep encrypted data, decryption key and backups under the owner's control. Do not claim database encryption for notes unless it is implemented. Never expose token-bearing Telegram URLs in logs or errors.
-4. Implement a persistent server-side schedule with a documented configurable time and IANA time zone; default to `Asia/Kolkata` only if the owner accepts it. Use the bot owner's calendar entries for the applicable local day. Track delivery per bot, chat and date, handle restart and retry, bound message sizes, and make failed deliveries visible to the owner. Network ambiguity can still cause duplicates; document that exact-once Telegram delivery is not guaranteed.
-5. Telegram users must start the bot in their private chat, or add it to the intended group with appropriate permissions. Explain how to obtain the chat ID through an approved method without publishing the bot token. An API key association alone does not mean AI-generated text is being used; implement provider calls only if required and document provider/model, costs and data sent to it.
-
-### 3.4 Verification gates
-
-Before any public exposure, automate tests for signup approval, disabled/pending accounts, password hashing, session revocation, admin role checks, cross-user isolation, key encryption and secret redaction, unauthorized bot/key access, sync races and deletions, per-account cache isolation, offline network blocking, Android upgrade/migration, and scheduler retry/restart behavior. Test with two online users and at least two devices for one user. Also test a fresh offline install without any server. Record actual Android build, emulator/device and server test results in the plan.
-
-## 4. Server preparation (Linux example)
-
-These steps assume a Debian/Ubuntu-style machine that the owner controls and that will stay powered on. Adapt package installation for another operating system. Commands in this section are for the **server machine**, not the Android phone or Android Studio.
-
-1. Confirm backups are available and obtain the owner's permission before modifying an existing server or Tailscale configuration. Determine what already uses this node and port 443. Don't stop or replace existing services without approval.
-2. Install a supported Python 3, virtual environment tooling, SQLite tooling and Tailscale as required by the final server's documented prerequisites. Obtain Tailscale from its official installation instructions: <https://tailscale.com/download/linux>. Install updates and configure a firewall. Verify Tailscale is connected:
+1. Get the server package from the owner and extract it on the intended server. The package should contain the files listed above; never use a random older prototype. Do not extract untrusted archives as root.
+2. This guide assumes Debian/Ubuntu, systemd and a server that remains on. Adapt for other systems. You need administrator access to the host, Python **3.10 or newer**, `python3-venv`, `pip`, network access to PyPI and Telegram, and Tailscale installed and connected. Install prerequisites according to your OS's official documentation. The owner must control this machine and its tailnet.
+3. Check existing services and ask permission before changing anything. In particular, do not replace an existing port 8000 service or alter an existing Funnel listener blindly:
 
    ```sh
    tailscale version
    tailscale status
+   tailscale serve status
    tailscale funnel status
+   sudo ss -ltnp | grep ':8000' || true
    ```
 
-   On the intended server, confirm the node's actual Tailscale DNS name is exactly `kk.tail86341f.ts.net`; ownership of that name and the tailnet cannot be inferred from this repository. If it differs, stop and resolve it with the tailnet owner; do not change the fixed app origin silently.
-3. Enable MagicDNS and HTTPS certificates in the tailnet if required, and make sure the node is permitted to use Funnel in the tailnet policy. An authorized Tailscale administrator may need to approve the change. Funnel requirements and current commands: <https://tailscale.com/docs/features/tailscale-funnel> and <https://tailscale.com/docs/reference/tailscale-cli/funnel>.
-4. After implementation, install the **completed** server files from this repository in a dedicated directory, create an isolated virtual environment, and install only the finalized pinned dependencies. Do not run the existing prototype. Use a dedicated unprivileged account; allow only it to write its data directory. Store secrets in restricted files outside the source directory and backups; no credentials in Git, service arguments, logs, or the Android project. Follow the actual installation instructions delivered with the finished server.
-5. Create the encryption key using the implemented setup utility; save a protected, recoverable copy separately from the database. Loss of the key makes encrypted secrets unrecoverable. Never create a new key over an existing installation without a tested rotation/re-encryption process. Document the actual key-generation command once the server is implemented.
-6. Create the first admin using the completed local interactive bootstrap command. Check that it reads the password without echo, that only a local authorized operator can run it, and that it refuses unsafe reinitialization. **The command does not exist yet; Hermes must implement and document it.**
-7. Install the completed application as a systemd service (or equivalent) under the dedicated user. It should listen only on `127.0.0.1:8000` or a documented loopback gateway port, load its restricted configuration safely, start at boot and restart on failure. Run exactly the scheduler topology supported by the implementation; do not run multiple workers that each send the same reports. Provide the real unit file, paths and commands with the final server; do not copy the prototype into production.
-8. Before enabling Funnel, check the local service and authentication using the **actual documented endpoint**. Confirm that unauthenticated requests for private data are denied and that no secrets are printed. Avoid sending test passwords or tokens in command-line arguments, shell history, or logs.
+   Verify the Tailscale DNS name of **this machine** is exactly `kk.tail86341f.ts.net`. If it is not, stop and ask the owner; the Android app is fixed to that name. Enable MagicDNS and HTTPS certificates and the node's Funnel permission if needed. Tailscale's official references: <https://tailscale.com/docs/features/tailscale-funnel> and <https://tailscale.com/docs/reference/tailscale-cli/funnel>.
+4. The following example assumes port 8000, `/opt/notepad-server`, `/var/lib/notepad`, `/etc/notepad`, and a new service account `notepad` are free. If any already exist, stop and adapt the service unit and every command consistently. Do not overwrite another service or its files.
 
-## 5. Publish using Tailscale Funnel — only after the security gates pass
+## 3. Install and initialize on the server
 
-Funnel exposes the selected listener publicly. Inspect `tailscale funnel status` and `tailscale serve status` first. A listener/port may already serve other paths: changing it can affect those services. Do not run `reset` or overwrite existing configuration without understanding the impact and obtaining approval. For multiple services, use an explicitly reviewed gateway or path configuration and verify all paths exposed on that listener; do not assume that mounting a single path makes unrelated paths private.
-
-If port 443 is unused and the completed, reviewed gateway/service is listening locally on port 8000, the basic **example** is:
+The commands below are **server terminal commands**. They are not Android Studio commands. Replace `PACKAGE_DIR` with the actual extracted package directory, which contains `main.py`; do not type the literal placeholder. Run from a trusted shell as an administrator with `sudo` access. Read and review the code and commands first.
 
 ```sh
-# Run on the correct Tailscale server only, after reviewing existing configuration.
+# Example only: set this to the directory where you extracted the package.
+cd PACKAGE_DIR
+
+# Create a dedicated account and directories, only if they do not already exist.
+sudo useradd --system --user-group --home-dir /var/lib/notepad --shell /usr/sbin/nologin notepad
+sudo install -d -o root -g root -m 0755 /opt/notepad-server
+sudo install -d -o notepad -g notepad -m 0700 /var/lib/notepad /etc/notepad
+sudo install -m 0644 main.py admin.py requirements.txt requirements-test.txt test_server.py /opt/notepad-server/
+
+# Install dependencies as root-owned application code, not in the checkout.
+sudo python3 -m venv /opt/notepad-server/.venv
+sudo /opt/notepad-server/.venv/bin/pip install -r /opt/notepad-server/requirements-test.txt
+cd /opt/notepad-server
+# Tests use a temporary database and key, not the production data below.
+/opt/notepad-server/.venv/bin/python -m unittest -v test_server
+```
+
+Do not proceed if tests fail. For a production environment, install and update reviewed, pinned dependencies under your organization's policy. `requirements-test.txt` includes the runtime dependencies plus test-only HTTPX.
+
+Create the encryption key and first administrator **interactively**. These commands use the same paths as the included systemd unit. They do not accept a password argument; enter it at the no-echo prompt. Choose your own username and a unique password of at least 12 characters. Replace `YOUR_ADMIN_USERNAME` with a username containing 3–64 ASCII letters, digits, dots, dashes or underscores. Never put a password in the command line, environment, shell history, chat, source control, or logs.
+
+```sh
+cd /opt/notepad-server
+sudo -u notepad env NOTEPAD_DB=/var/lib/notepad/notepad.db NOTEPAD_KEY_FILE=/etc/notepad/encryption.key /opt/notepad-server/.venv/bin/python admin.py init-key
+sudo -u notepad env NOTEPAD_DB=/var/lib/notepad/notepad.db NOTEPAD_KEY_FILE=/etc/notepad/encryption.key /opt/notepad-server/.venv/bin/python admin.py bootstrap-admin --username YOUR_ADMIN_USERNAME
+```
+
+`init-key` refuses to overwrite an existing key. The bootstrap command refuses if an administrator already exists. Keep a protected backup of the key **separately** from the database: without it encrypted bot/API secrets cannot be recovered. Do not generate a replacement key over an existing installation. If the bootstrap fails because a username exists, inspect the situation rather than deleting the database.
+
+Install and start the included unit after reviewing it. It runs one process, listens on `127.0.0.1:8000`, and stores data in the paths above. Its default report schedule is **21:00 Asia/Kolkata**; it attempts delivery from that hour until midnight. Change `NOTEPAD_TIMEZONE` and `NOTEPAD_REPORT_HOUR` in the unit if the owner wants another schedule, then reload and restart it. Use an installed IANA timezone name. If a report is missed until after midnight, it is not sent retrospectively.
+
+```sh
+# First return to the actual extracted package directory.
+cd PACKAGE_DIR
+sudo install -m 0644 notepad-server.service /etc/systemd/system/notepad-server.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now notepad-server.service
+sudo systemctl status notepad-server.service --no-pager
+curl --fail http://127.0.0.1:8000/api/notepad/v1/health
+```
+
+Expected local health response identifies `notepad` and version `1`. A private endpoint should return 401 without credentials:
+
+```sh
+curl -i http://127.0.0.1:8000/api/notepad/v1/records
+```
+
+The service disables Uvicorn access logs to avoid exposing credentials. Do not enable debug logs or log Authorization headers, request bodies, Telegram token-bearing URLs or passwords. Do not expose the loopback port directly through the firewall.
+
+## 4. Tailscale Funnel — after security review
+
+First inspect both `tailscale serve status` and `tailscale funnel status`. If port 443 or the root path already serves anything, **do not overwrite or reset it**. Plan a reviewed gateway or path routing arrangement with the owner and verify path forwarding; publishing a listener can expose other paths on it. Keep the future cash app separate and unexposed until independently implemented and reviewed.
+
+If the HTTPS listener is unused, the API is running on localhost:8000, the security review is complete, and the owner approves public access, the current Tailscale CLI supports this example:
+
+```sh
 sudo tailscale funnel --bg 8000
 sudo tailscale funnel status
 ```
 
-Follow the prompts and current Tailscale CLI documentation. Background Funnel configuration persists across reboots until disabled. Verify the status reports `https://kk.tail86341f.ts.net/` and the expected loopback target. Tailscale manages HTTPS at the node; never distribute private certificates or disable TLS validation in the app. If there are existing routes, use a reviewed gateway or appropriately scoped mapping instead of blindly running this example.
+Verify the resulting URL is `https://kk.tail86341f.ts.net/` and the target is the intended loopback service. Tailscale provisions HTTPS; never disable certificate validation. Test from outside the tailnet:
 
-From an external network, verify the certificate and expected public endpoint using the actual documented health route, then confirm protected endpoints reject unauthenticated access. Do not put secrets in a URL or paste tokens into shared output. Test sign-in and sync in the app only after the new API and app are built. If exposure is incorrect, stop and follow the current CLI's instructions for disabling the **specific** listener; avoid a broad reset that affects unrelated services.
+```sh
+curl --fail https://kk.tail86341f.ts.net/api/notepad/v1/health
+curl -i https://kk.tail86341f.ts.net/api/notepad/v1/records
+```
 
-## 6. Administrator password change and recovery
+The first should identify the service and the second should return 401. A public health endpoint is intentional. See the official Funnel documentation for the exact command to disable the specific listener on your installed CLI; do not use a broad reset that disrupts unrelated services.
 
-These procedures are **requirements for the service implementation**, not existing commands.
+## 5. Sign-up, approval, syncing and bots
 
-### Normal password change
+Once the updated APK is built and the server is deployed and tested:
 
-1. The signed-in admin opens the implemented account security screen and chooses **Change password**. Require the current password and a new password; apply the server's documented password policy.
-2. The server verifies the current password, writes an adaptive salted hash in a transaction, and invalidates existing sessions/refresh tokens according to the documented policy. Require a fresh login on all devices if sessions are invalidated.
-3. Confirm the old password is rejected and the new password works. Never print, log, share, or store either password in plaintext.
+1. Choose **Online mode**, sign up with a username and password, and wait for approval. A pending user cannot sign in. Sign in as the bootstrap admin, open **Settings → Admin panel**, and approve or reject requests. The login response intentionally gives the same generic failure for wrong credentials and unapproved accounts. Rejected registrations currently require administrator intervention in the database for re-registration; there is no re-request UI.
+2. Sign in on two devices as the same user, add notes and calendar entries, and press **Settings → Sync now** on each. Sync compares local and server record versions and uses tombstones for deletions. If both sides changed a record, it leaves both versions untouched and reports a conflict; resolving that conflict in the app is **not yet implemented**. Network failure can leave some records synced and others pending; retry. Initial online data is separate from prior offline data; there is no import action.
+3. In online Settings → **Manage API keys**, add multiple named OpenRouter or NVIDIA NIM keys. In **Manage bots**, add a Telegram bot name, token, associated key and one or more comma-separated numeric chat IDs. A bot can send to multiple chats. A private-chat user must start the bot; a group must have the bot added with permission to send. Use a trusted Telegram method to obtain chat IDs, and never share the token.
+4. The scheduler sends a plain calendar list for each bot owner's current local day to each chat, at or after the configured hour. It remembers successful sends per chat per day and retries failures once per minute, but a network error after Telegram accepted a message may cause duplicates. Reports longer than Telegram's size limit are truncated. Failure logging is generic; there is no in-app delivery-status screen yet. Removing and recreating a bot can cause an extra send on the same day.
+5. Confirm a second user cannot see or edit the first user's records, keys or bots; a non-admin must receive 403 for admin endpoints. Test sign-out and expired sessions. Changing to offline mode must not initiate network work. No automatic or background synchronization is implemented.
 
-### Lost password: local recovery
+## 6. Change or recover the administrator password
 
-1. Only a trusted server operator should access the machine's console or authenticated administrative shell. Verify the target installation and admin username; back up the database first.
-2. Hermes must implement a **local-only interactive admin reset utility** that reads the new password twice using no-echo input, verifies that the named account is an administrator, updates its hash atomically and revokes all of that account's existing sessions. Do not accept the new password as a CLI argument, environment variable, URL or shell command. There must be no public unauthenticated reset endpoint.
-3. Run the actual utility once it exists, sign in with the new password, and verify old sessions and the old password are rejected. Record only that a reset occurred, not the password.
-4. If the server encryption key is lost, resetting the admin password does **not** recover encrypted bot or API keys; restore the correct key from secure backup or replace those secrets.
+**Normal change:** sign in as admin, open online Settings → **Change password**, enter the current password and a new password twice (minimum 12 characters). The server changes the hash and revokes **all** sessions for that account; sign in again on each device. Verify that the old password and old sessions no longer work. Do not log the passwords.
 
-## 7. User onboarding and operational verification
+**Lost password, local recovery:** only a trusted operator with server terminal access can reset it. First make a consistent database backup. Use the existing admin username, not a password, in the command; the new password is entered twice without echo. This changes the hash and revokes all sessions for that admin:
 
-After implementation and deployment:
+```sh
+cd /opt/notepad-server
+sudo -u notepad env NOTEPAD_DB=/var/lib/notepad/notepad.db NOTEPAD_KEY_FILE=/etc/notepad/encryption.key /opt/notepad-server/.venv/bin/python admin.py reset-admin --username YOUR_ADMIN_USERNAME
+```
 
-1. Build and install the updated Android APK from the repository root. Confirm offline mode works without sign-in or network requests.
-2. Choose online mode and sign up. In the admin account, open Settings → Admin panel and approve the pending user. Verify login is rejected before approval and works afterward. Test rejection and non-admin access too.
-3. Sign in on two devices as the same user. Add, edit and delete notes and calendar entries on both; include simultaneous edits and a temporary disconnection. Check the resulting records, conflict behavior and status indicators. Sign in as a second user and verify neither account can see or alter the other's data.
-4. Add named provider keys and a bot in the first user's Settings. Provide valid Telegram chat IDs; start the bot or add it to the group. Verify the configured time zone and daily report time, test multiple destinations using a documented test function if implemented, and review delivery errors without revealing secrets. Do not imply a model provider was called unless it really was.
-5. Switch accounts and modes and verify data separation and offline network isolation. Explicitly test logout/session revocation and loss of network.
+Verify the new password works, the old one fails, and previous sessions are rejected. This does not restore a lost Fernet key. If the key is lost, restore the original secure backup or replace the encrypted bot and provider secrets after using a tested recovery procedure.
 
-## 8. Backups, updates, rollback, and troubleshooting
+## 7. Backups, update and recovery
 
-- **Backups:** back up the actual database consistently using the database engine's supported online backup method or by stopping writes first. Include required configuration and delivery state. Store the encryption key separately in a protected backup and test a restore in an isolated environment. Never upload unencrypted backups to a public repository. Server backups do not back up offline-only device data.
-- **Updates:** back up first; read migration notes; install reviewed dependencies; test schema migrations and compatibility with installed APK versions before restarting. Preserve the old release and database backup. Follow the completed service's actual upgrade instructions.
-- **Rollback:** stop the service, restore the matching application version and compatible database/key backups together, then verify sessions, sync and scheduler state. Restoring an old database may discard changes made since the backup: warn the owner and obtain consent. Schema migrations are not automatically reversible.
-- **Diagnostics:** inspect `tailscale status` and `tailscale funnel status`, the actual systemd service status and redacted service logs, loopback binding, HTTPS certificate, DNS name and the deployed API's documented health endpoint. A 401 may be expected on a protected endpoint; DNS/TLS errors differ from application authentication errors. A pending user must be approved by an admin. For failed Telegram messages, verify bot membership, numeric chat IDs, time zone, schedule, outbound connectivity and redacted delivery status.
-- **Incident response:** disable the affected listener or service as appropriate, revoke compromised user sessions and provider/bot credentials, rotate keys using the implemented process, review backups and logs without exposing secrets, and notify affected users. Disabling Funnel affects public access but does not itself revoke app credentials.
+- Make a **consistent** SQLite backup with the SQLite online backup API or stop the service before copying the database. Example while stopped, assuming no other database writer: `sudo systemctl stop notepad-server`; securely copy `/var/lib/notepad/notepad.db`; then `sudo systemctl start notepad-server`. Securely back up `/etc/notepad/encryption.key` **separately**. Restrict access and encrypt backups. Offline-only Android data is not in these server backups.
+- Periodically test restoring a matching database and key in an isolated, non-public environment with a copy of the correct server version. A lost key cannot decrypt saved bot/provider secrets. Don't expose restored Telegram credentials to a live scheduler unintentionally.
+- Before upgrading: record the version and configuration, take a tested backup, review database migration and APK compatibility, stop the service, install the reviewed files/dependencies, restart and check logs and behavior. This initial release has no automated schema migration framework; don't assume future upgrades are compatible.
+- For rollback, stop the service, restore a matching prior code version, database and original key, then restart and verify. Restoring an old backup loses subsequent changes; get owner approval first. If credentials leak, revoke sessions and rotate the relevant provider/bot tokens; changing the encryption key alone does not revoke external credentials.
 
-## 9. Completion checklist for Hermes
+## 8. Remaining verification and limitations
 
-- [ ] Replace the old shared-token prototype; remove or clearly mark obsolete files and document any migration.
-- [ ] Implement/test user accounts, registration approval, role enforcement and session lifecycle.
-- [ ] Implement/test safe multi-device per-user notes/calendar sync and strict mode/account separation.
-- [ ] Implement/test Settings management for multiple provider keys, Telegram bots, chat IDs and admin approvals.
-- [ ] Implement/test scheduler, encryption, interactive bootstrap and admin password-change/recovery.
-- [ ] Supply actual service files, finalized commands, configuration template, backup instructions and versioned API contract; update this guide to replace proposed steps with verified ones.
-- [ ] Test Tailscale routing on the owner's actual machine without disrupting other services.
-- [ ] Verify Android Studio APK build; test with real devices and two accounts; record remaining limitations in `PLAN.md`.
+- Complete a security review, real public endpoint tests, abuse protection and access-control tests before putting private data on Funnel. Global in-memory authentication throttling is basic and denial-of-service prone; there is no email recovery, per-device token management, or audit UI.
+- Run the server tests (`python -m unittest -v test_server`) and add tests for scheduling/restarts, races, and malformed requests. The existing tests are not comprehensive.
+- Build the Android APK and test on real devices: offline isolation, Room v6→v7 migration, sign-up and approval, two-user isolation, multi-device edits and deletions, logout, and failure handling. The Android build has not been verified in the original development environment.
+- Manual sync only; no automatic/background sync, conflict-resolution UI, attachment transfer, offline-data import, or sync for books and study sessions. The app currently discards its session on recreation. Bot edit requires remove/re-add; provider keys are not used to generate AI summaries. There is no delivery-status screen.
+- Operate one API process/one scheduler. Multiple workers can send duplicate Telegram updates. Sending may be delayed or missed while the server is down. Backups, public exposure and the machine's OS security remain the owner's responsibility.

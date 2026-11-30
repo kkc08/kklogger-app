@@ -1,0 +1,413 @@
+"""Notepad service: single instance only. Do not expose until deployment review."""
+import hashlib
+import json
+import os
+import re
+import secrets
+import sqlite3
+import threading
+import time
+import urllib.error
+import urllib.request
+import uuid
+from collections import deque
+from contextlib import asynccontextmanager
+from datetime import date, datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from argon2 import PasswordHasher
+from argon2.exceptions import VerifyMismatchError, InvalidHashError
+from cryptography.fernet import Fernet
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi.responses import JSONResponse
+from fastapi.exceptions import RequestValidationError
+from pydantic import BaseModel, Field, field_validator
+
+DB_PATH = os.environ.get('NOTEPAD_DB', './data/notepad.db')
+KEY_FILE = os.environ.get('NOTEPAD_KEY_FILE', './data/encryption.key')
+TZ = ZoneInfo(os.environ.get('NOTEPAD_TIMEZONE', 'Asia/Kolkata'))
+HOUR = int(os.environ.get('NOTEPAD_REPORT_HOUR', '21'))
+if not 0 <= HOUR <= 23:
+    raise RuntimeError('NOTEPAD_REPORT_HOUR must be between 0 and 23')
+PASSWORDS = PasswordHasher()
+MAX_BODY = 2_000_000
+PREFIX = '/api/notepad/v1'
+# A single-instance global limit: does not trust spoofable forwarding headers.
+_attempts = deque()
+_limit_lock = threading.Lock()
+
+
+def db():
+    con = sqlite3.connect(DB_PATH, timeout=15)
+    con.row_factory = sqlite3.Row
+    con.execute('PRAGMA foreign_keys=ON')
+    return con
+
+
+def init_db():
+    Path(DB_PATH).resolve().parent.mkdir(parents=True, exist_ok=True)
+    with db() as c:
+        c.executescript('''
+        CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY, username TEXT UNIQUE NOT NULL,
+          password_hash TEXT NOT NULL, role TEXT NOT NULL, status TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS sessions(token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), expires INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS records(user_id TEXT NOT NULL REFERENCES users(id), kind TEXT NOT NULL,
+          record_id TEXT NOT NULL, version INTEGER NOT NULL, deleted INTEGER NOT NULL, data TEXT,
+          PRIMARY KEY(user_id,kind,record_id));
+        CREATE TABLE IF NOT EXISTS api_keys(id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id),
+          provider TEXT NOT NULL, name TEXT NOT NULL, secret BLOB NOT NULL);
+        CREATE TABLE IF NOT EXISTS bots(id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id),
+          name TEXT NOT NULL, token BLOB NOT NULL, key_id TEXT NOT NULL REFERENCES api_keys(id), chats TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS deliveries(bot_id TEXT NOT NULL, chat_id TEXT NOT NULL, day TEXT NOT NULL,
+          PRIMARY KEY(bot_id,chat_id,day));
+        ''')
+
+
+def cipher():
+    try:
+        return Fernet(Path(KEY_FILE).read_bytes().strip())
+    except (OSError, ValueError) as exc:
+        raise RuntimeError('Missing or invalid encryption key file') from exc
+
+
+def password_ok(password):
+    if not 12 <= len(password) <= 256:
+        raise HTTPException(422, 'Password must contain 12 to 256 characters')
+
+
+def authenticate_password(stored, password):
+    try:
+        return PASSWORDS.verify(stored, password)
+    except (VerifyMismatchError, InvalidHashError):
+        return False
+
+
+def limit_auth():
+    now = time.monotonic()
+    with _limit_lock:
+        while _attempts and _attempts[0] < now - 60:
+            _attempts.popleft()
+        if len(_attempts) >= 30:
+            raise HTTPException(429, 'Too many authentication attempts; retry later')
+        _attempts.append(now)
+
+
+def user(authorization: str = Header(default='')):
+    if not authorization.startswith('Bearer '):
+        raise HTTPException(401, 'Sign in required')
+    digest = hashlib.sha256(authorization[7:].encode()).hexdigest()
+    with db() as c:
+        row = c.execute('SELECT u.* FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires>? AND u.status=?', (digest, int(time.time()), 'approved')).fetchone()
+    if not row:
+        raise HTTPException(401, 'Session expired or invalid')
+    return dict(row)
+
+
+def admin(current=Depends(user)):
+    if current['role'] != 'admin':
+        raise HTTPException(403, 'Administrator required')
+    return current
+
+
+class Credentials(BaseModel):
+    username: str = Field(min_length=3, max_length=64, pattern=r'^[A-Za-z0-9_.-]+$')
+    password: str = Field(min_length=1, max_length=256)
+
+
+class PasswordChange(BaseModel):
+    current_password: str = Field(max_length=256)
+    new_password: str = Field(max_length=256)
+
+
+class Record(BaseModel):
+    kind: str
+    id: str = Field(min_length=1, max_length=100, pattern=r'^[A-Za-z0-9_.:-]+$')
+    base_version: int = Field(ge=0)
+    deleted: bool = False
+    data: dict | None = None
+
+    @field_validator('kind')
+    @classmethod
+    def validate_kind(cls, value):
+        if value not in ('note', 'calendar'):
+            raise ValueError('Unsupported record kind')
+        return value
+
+
+class KeyInput(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    provider: str
+    secret: str = Field(min_length=1, max_length=4096)
+
+    @field_validator('provider')
+    @classmethod
+    def validate_provider(cls, value):
+        if value not in ('openrouter', 'nvidia'):
+            raise ValueError('Unsupported provider')
+        return value
+
+
+class BotInput(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    token: str = Field(min_length=10, max_length=256, pattern=r'^\d{5,20}:[A-Za-z0-9_-]{20,200}$')
+    key_id: str = Field(min_length=1, max_length=100)
+    chats: list[str] = Field(min_length=1, max_length=30)
+
+    @field_validator('chats')
+    @classmethod
+    def validate_chats(cls, values):
+        if any(not re.fullmatch(r'-?\d{1,25}', v) for v in values):
+            raise ValueError('Chat IDs must be numeric')
+        return list(dict.fromkeys(values))
+
+
+def validate_record(record):
+    if record.deleted:
+        if record.kind == 'note':
+            return
+    elif record.kind == 'note':
+        data = record.data
+        if (not isinstance(data, dict)
+                or any(not isinstance(data.get(field), str) for field in ('title', 'body', 'tags'))
+                or not isinstance(data.get('updated'), int) or isinstance(data.get('updated'), bool)
+                or (data.get('drawingData') is not None and not isinstance(data.get('drawingData'), str))):
+            raise HTTPException(422, 'Invalid note data')
+        return
+    match = re.fullmatch(r'(\d{4}-\d{2}-\d{2}):(\d{2})', record.id)
+    if not match:
+        raise HTTPException(422, 'Calendar ID must be YYYY-MM-DD:HH')
+    try:
+        date.fromisoformat(match.group(1))
+    except ValueError:
+        raise HTTPException(422, 'Invalid calendar date')
+    if int(match.group(2)) > 23:
+        raise HTTPException(422, 'Invalid calendar hour')
+    if not record.deleted and (not isinstance(record.data, dict) or not isinstance(record.data.get('text'), str)):
+        raise HTTPException(422, 'Calendar text is required')
+
+
+def send_daily():
+    now = datetime.now(TZ)
+    if now.hour < HOUR:
+        return
+    today = now.date().isoformat()
+    with db() as c:
+        bots = c.execute("SELECT b.* FROM bots b JOIN users u ON u.id=b.user_id WHERE u.status='approved'").fetchall()
+    for bot in bots:
+        with db() as c:
+            rows = c.execute("SELECT record_id,data FROM records WHERE user_id=? AND kind='calendar' AND deleted=0 AND record_id LIKE ? ORDER BY record_id", (bot['user_id'], today + ':%')).fetchall()
+        lines = [r['record_id'][-2:] + ':00 ' + json.loads(r['data']).get('text', '') for r in rows]
+        text = 'Calendar update for ' + today + '\n' + ('\n'.join(lines) if lines else 'No entries.')
+        if len(text) > 4000:
+            text = text[:3970] + '\n… (truncated)'
+        for chat in json.loads(bot['chats']):
+            with db() as c:
+                if c.execute('SELECT 1 FROM deliveries WHERE bot_id=? AND chat_id=? AND day=?', (bot['id'], chat, today)).fetchone():
+                    continue
+            try:
+                token = cipher().decrypt(bot['token']).decode()
+                req = urllib.request.Request('https://api.telegram.org/bot' + token + '/sendMessage', data=json.dumps({'chat_id': chat, 'text': text}).encode(), headers={'Content-Type': 'application/json'}, method='POST')
+                with urllib.request.urlopen(req, timeout=15) as response:
+                    result = json.load(response)
+                    if not result.get('ok'):
+                        continue
+                with db() as c:
+                    c.execute('INSERT OR IGNORE INTO deliveries VALUES (?,?,?)', (bot['id'], chat, today))
+            except Exception:
+                # URL contains token: never print exception or request URL.
+                print('Telegram delivery failed; retry scheduled.', flush=True)
+
+
+def scheduler(stop):
+    while not stop.wait(60):
+        try:
+            send_daily()
+        except Exception:
+            print('Scheduler error; retry scheduled.', flush=True)
+
+
+@asynccontextmanager
+async def lifespan(app):
+    init_db()
+    cipher()  # fail closed on missing encryption key
+    stop = threading.Event()
+    thread = threading.Thread(target=scheduler, args=(stop,), daemon=True)
+    thread.start()
+    yield
+    stop.set()
+    thread.join(timeout=20)
+
+
+app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error(request: Request, exc: RequestValidationError):
+    # Pydantic's default error response can echo submitted tokens and passwords.
+    return JSONResponse(status_code=422, content={'detail': 'Invalid request'})
+
+
+@app.middleware('http')
+async def limit_body(request: Request, call_next):
+    # Stream with a hard limit, including when Content-Length is absent or false.
+    chunks = []
+    size = 0
+    async for chunk in request.stream():
+        size += len(chunk)
+        if size > MAX_BODY:
+            return JSONResponse(status_code=413, content={'detail': 'Request too large'})
+        chunks.append(chunk)
+    request._body = b''.join(chunks)
+    response = await call_next(request)
+    response.headers['Cache-Control'] = 'no-store'
+    response.headers['X-Content-Type-Options'] = 'nosniff'
+    return response
+
+
+@app.get(PREFIX + '/health')
+def health():
+    return {'service': 'notepad', 'version': 1}
+
+
+@app.post(PREFIX + '/auth/register', status_code=202)
+def register(item: Credentials):
+    limit_auth()
+    password_ok(item.password)
+    hashed = PASSWORDS.hash(item.password)
+    try:
+        with db() as c:
+            c.execute('INSERT INTO users VALUES (?,?,?,?,?)', (str(uuid.uuid4()), item.username.lower(), hashed, 'user', 'pending'))
+    except sqlite3.IntegrityError:
+        pass  # Do not reveal whether an account already exists.
+    return {'message': 'If this account can be registered, it will await administrator approval.'}
+
+
+@app.post(PREFIX + '/auth/login')
+def login(item: Credentials):
+    limit_auth()
+    with db() as c:
+        row = c.execute('SELECT * FROM users WHERE username=?', (item.username.lower(),)).fetchone()
+    # Always do expensive work even if user is missing.
+    dummy = '$argon2id$v=19$m=65536,t=3,p=4$ZmFrZXNhbHR2YWx1ZTEyMw$prPIYxBKhj5+1Sn7j8QdEs6lHDx20WNo4/6KGMcNiNg'
+    valid = authenticate_password(row['password_hash'] if row else dummy, item.password)
+    if not row or not valid or row['status'] != 'approved':
+        raise HTTPException(401, 'Invalid credentials or account not approved')
+    token = secrets.token_urlsafe(32)
+    with db() as c:
+        c.execute('INSERT INTO sessions VALUES (?,?,?)', (hashlib.sha256(token.encode()).hexdigest(), row['id'], int(time.time()) + 7 * 86400))
+    return {'token': token, 'id': row['id'], 'username': row['username'], 'is_admin': row['role'] == 'admin'}
+
+
+@app.post(PREFIX + '/auth/logout')
+def logout(authorization: str = Header(default=''), current=Depends(user)):
+    with db() as c:
+        c.execute('DELETE FROM sessions WHERE token_hash=?', (hashlib.sha256(authorization[7:].encode()).hexdigest(),))
+    return {'message': 'Signed out'}
+
+
+@app.post(PREFIX + '/auth/change-password')
+def change_password(item: PasswordChange, current=Depends(user)):
+    limit_auth()
+    if not authenticate_password(current['password_hash'], item.current_password):
+        raise HTTPException(401, 'Current password is incorrect')
+    password_ok(item.new_password)
+    with db() as c:
+        c.execute('UPDATE users SET password_hash=? WHERE id=?', (PASSWORDS.hash(item.new_password), current['id']))
+        c.execute('DELETE FROM sessions WHERE user_id=?', (current['id'],))
+    return {'message': 'Password changed; sign in again on all devices'}
+
+
+@app.get(PREFIX + '/admin/pending')
+def pending(current=Depends(admin)):
+    with db() as c:
+        return {'users': [dict(r) for r in c.execute("SELECT id,username FROM users WHERE status='pending' ORDER BY username")]}
+
+
+@app.post(PREFIX + '/admin/users/{user_id}/{decision}')
+def decide(user_id: str, decision: str, current=Depends(admin)):
+    if decision not in ('approve', 'reject'):
+        raise HTTPException(404, 'Unknown decision')
+    with db() as c:
+        changed = c.execute("UPDATE users SET status=? WHERE id=? AND status='pending' AND role='user'", ('approved' if decision == 'approve' else 'rejected', user_id)).rowcount
+    if not changed:
+        raise HTTPException(404, 'Pending user not found')
+    return {'message': 'Request processed'}
+
+
+@app.get(PREFIX + '/records')
+def records(current=Depends(user)):
+    with db() as c:
+        rows = c.execute('SELECT kind, record_id, version, deleted, data FROM records WHERE user_id=? ORDER BY kind,record_id', (current['id'],)).fetchall()
+    return {'records': [{'kind': r['kind'], 'id': r['record_id'], 'version': r['version'], 'deleted': bool(r['deleted']), 'data': json.loads(r['data']) if r['data'] else None} for r in rows]}
+
+
+@app.put(PREFIX + '/records')
+def put_record(item: Record, current=Depends(user)):
+    validate_record(item)
+    if not item.deleted and item.data is None:
+        raise HTTPException(422, 'Record data is required')
+    raw = json.dumps(item.data, ensure_ascii=False, separators=(',', ':')) if not item.deleted else None
+    if raw and len(raw.encode()) > 500_000:
+        raise HTTPException(413, 'Record too large')
+    with db() as c:
+        c.execute('BEGIN IMMEDIATE')
+        old = c.execute('SELECT version FROM records WHERE user_id=? AND kind=? AND record_id=?', (current['id'], item.kind, item.id)).fetchone()
+        version = old['version'] if old else 0
+        if version != item.base_version:
+            raise HTTPException(409, 'Record changed on another device; sync again to resolve')
+        version += 1
+        c.execute('INSERT INTO records VALUES (?,?,?,?,?,?) ON CONFLICT(user_id,kind,record_id) DO UPDATE SET version=excluded.version, deleted=excluded.deleted, data=excluded.data', (current['id'], item.kind, item.id, version, int(item.deleted), raw))
+    return {'version': version}
+
+
+@app.get(PREFIX + '/keys')
+def keys(current=Depends(user)):
+    with db() as c:
+        return {'keys': [dict(r) for r in c.execute('SELECT id,name,provider FROM api_keys WHERE user_id=? ORDER BY name', (current['id'],))]}
+
+
+@app.post(PREFIX + '/keys')
+def add_key(item: KeyInput, current=Depends(user)):
+    key_id = str(uuid.uuid4())
+    with db() as c:
+        c.execute('INSERT INTO api_keys VALUES (?,?,?,?,?)', (key_id, current['id'], item.provider, item.name, cipher().encrypt(item.secret.encode())))
+    return {'id': key_id}
+
+
+@app.delete(PREFIX + '/keys/{key_id}')
+def delete_key(key_id: str, current=Depends(user)):
+    with db() as c:
+        if c.execute('SELECT 1 FROM bots WHERE user_id=? AND key_id=?', (current['id'], key_id)).fetchone():
+            raise HTTPException(409, 'Remove bots using this key first')
+        changed = c.execute('DELETE FROM api_keys WHERE id=? AND user_id=?', (key_id, current['id'])).rowcount
+    if not changed:
+        raise HTTPException(404, 'Key not found')
+    return {'message': 'Key removed'}
+
+
+@app.get(PREFIX + '/bots')
+def bots(current=Depends(user)):
+    with db() as c:
+        return {'bots': [{**dict(r), 'chats': json.loads(r['chats'])} for r in c.execute('SELECT id,name,key_id,chats FROM bots WHERE user_id=? ORDER BY name', (current['id'],))]}
+
+
+@app.post(PREFIX + '/bots')
+def add_bot(item: BotInput, current=Depends(user)):
+    bot_id = str(uuid.uuid4())
+    with db() as c:
+        if not c.execute('SELECT 1 FROM api_keys WHERE id=? AND user_id=?', (item.key_id, current['id'])).fetchone():
+            raise HTTPException(400, 'Select one of your existing keys')
+        c.execute('INSERT INTO bots VALUES (?,?,?,?,?,?)', (bot_id, current['id'], item.name, cipher().encrypt(item.token.encode()), item.key_id, json.dumps(item.chats)))
+    return {'id': bot_id}
+
+
+@app.delete(PREFIX + '/bots/{bot_id}')
+def delete_bot(bot_id: str, current=Depends(user)):
+    with db() as c:
+        changed = c.execute('DELETE FROM bots WHERE id=? AND user_id=?', (bot_id, current['id'])).rowcount
+        if changed:
+            c.execute('DELETE FROM deliveries WHERE bot_id=?', (bot_id,))
+    if not changed:
+        raise HTTPException(404, 'Bot not found')
+    return {'message': 'Bot removed'}

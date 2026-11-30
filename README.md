@@ -1,32 +1,29 @@
 # Notepad for Android
 
-Native Kotlin + Jetpack Compose app with application ID `com.zui.notes` and display name **Notepad**. The launcher artwork comes from `zuinnotes.webp` in this repository.
+Native Kotlin + Jetpack Compose app with application ID `com.zui.notes`. Open the repository root in Android Studio; `server set up details/` is not an Android module and is not required to build the APK.
 
-## Current scope
+## Modes and initial server integration
 
-The core app works locally without sign-in: notes, calendar, library, drawings, and study focus history use Room. Optional HTTPS Account, Admin, and Hermes features use the reference service API when a server is configured. Settings store the server URL and secrets in Android Keystore-backed encrypted preferences; no service request is made until the user explicitly signs in or sends a Hermes message. See [CHANGELOG.md](CHANGELOG.md) for feature mapping.
+- **Offline:** no account or network synchronization. Notes, calendar, library and study records stay on this device. There is no accessible backup feature in this mode; uninstalling the app or losing the device can lose the data.
+- **Online:** sign up or sign in at the fixed HTTPS server `https://kk.tail86341f.ts.net`. Registration requires administrator approval. Each account has a separate local database and server data; existing offline data is not automatically imported.
+- In online Settings, **Sync now** manually syncs note text, tags, drawing data and calendar entries. Concurrent changes are detected and left unchanged on both sides, but conflict resolution is not yet implemented. Photos, videos, library and study history do not sync. Background/automatic synchronization is not implemented.
+- Online Settings can manage named OpenRouter/NVIDIA NIM keys and Telegram bots. The server stores their secrets encrypted; scheduled bot messages are plain calendar summaries and **do not use the associated AI key**. Admins can approve or reject registrations and users can change passwords.
+- The current implementation is an initial integration. The server tests have run locally, but the Android build, device behavior, actual Funnel deployment and Telegram delivery have not been verified in this development environment. Review security and follow [instructions for Hermes](server%20set%20up%20details/instructions%20for%20hermes.md) before exposing the server.
 
-The supplied `batch (1).zip` was used as a feature reference. The app implements local notes with gallery/camera-still attachments, on-device ML Kit OCR, freehand sketches, a Room-persisted 24-hour calendar, a local book/chapter/subtopic library, focus sessions/breaks/history, video capture via the installed Android camera app, and JSON backup/restore for local records. Optional HTTPS account registration/login, admin user management, and Hermes chat use the reference server API. Full parity still needs native in-app/background video recording, resumable upload/Telegram delivery, a full Hermes WebView proxy, image/video bytes in backups, and background conflict-aware sync. See `CHANGELOG.md` for exact mappings.
+The server package, source and working plan are in `server set up details/`. The restaurant cash application is independent and is not part of this project. Older documentation and changelog entries describe previous app behavior; the mode and server integration above supersede them.
 
 ## Build APK
 
-GitHub Actions workflow `.github/workflows/android-apk.yml` runs `assembleDebug` and publishes the `Notepad-debug-apk` artifact. Trigger it by pushing a branch, opening a pull request, or selecting **Build Android APK → Run workflow** in GitHub Actions.
-
-Local build requirements: JDK 17 and Android SDK platform 35/build tools 35. The checked-in Gradle wrapper downloads the pinned Gradle 8.9 distribution automatically.
+Requirements: JDK 17, Android SDK platform 35 and build tools 35. Open the repository root in Android Studio or run:
 
 ```sh
 ./gradlew assembleDebug
 ```
 
-Output: `app/build/outputs/apk/debug/app-debug.apk`. The debug APK is unsigned for release distribution. For a Play Store release, configure signing secrets in CI and use a separately reviewed release workflow; never commit keystores or credentials.
+On Windows use `gradlew.bat assembleDebug`. Output: `app/build/outputs/apk/debug/app-debug.apk`. It is debug-signed, not suitable as a release APK. The GitHub Actions workflow builds a debug APK when configured on GitHub.
 
-## Security and local-first behavior
+## Privacy and known limitations
 
-- There are no embedded server credentials, bot IDs, API keys, or operational credentials from the reference ZIP.
-- API key/bot ID/connector preferences are encrypted at rest using Android Keystore-backed AndroidX Security storage.
-- Saving a server URL or key currently does not enable network access, sync, or uploads. The next-phase proposal for a server API key is deliberately low priority and is in `CHANGELOG.md`.
-- Any future remote integration must use HTTPS, least privilege, explicit opt-in, revocation/rotation, and should not rely on an API key embedded in the APK (extractable by users).
+The server stores notes/calendar and chat IDs in its SQLite database without application-level encryption. Provider keys and bot tokens are encrypted at rest with a separately stored server key. HTTPS and credentials are required for online operations. An online session is stored in memory and must be re-entered after app recreation; Settings sign-out revokes the current session. Exiting to the mode selector only discards the local session, which expires server-side after seven days.
 
-## Project notes
-
-The [AI developer handoff](docs/AI_HANDOFF.md) documents architecture, files, migrations, API routes, build verification, limitations, and suggested continuation tasks. The rationale/action log is in [docs/DECISIONS_AND_ACTION_LOG.md](docs/DECISIONS_AND_ACTION_LOG.md).
+This work does not yet include a completed security review, per-device session management, conflict-resolution UI, media sync, automated Android tests, or tested public deployment. See the setup guide and plan for full details.

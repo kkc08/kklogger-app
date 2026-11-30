@@ -1,6 +1,6 @@
 # Working plan: offline and online modes
 
-**Status: planning only.** This revised plan supersedes the previous shared-owner-token and user-configurable URL design. An unfinished `server/main.py` prototype may exist locally from that earlier design but is not included in this documentation commit; it does not implement this plan and must not be deployed as the requested service. Implementation, deployment instructions and verification are still to be completed.
+**Status: initial implementation, not production-verified.** The earlier shared-owner-token prototype has been replaced by an account-based server and matching initial Android integration. Server tests cover a subset of functionality; the Android build, physical devices, deployed Funnel and actual Telegram delivery have not been tested. See the Hermes guide for deployment instructions and security limitations.
 
 ## Product requirements
 
@@ -28,7 +28,7 @@
 - New registrations are pending by default. The administrator can inspect and approve or reject them in Settings; unapproved users cannot access online data. Include tests for privilege escalation and cross-user access.
 - Specify password policy, password hashing, session expiration, sign-out/revocation, throttling and protection against account enumeration. Protect credentials in transit and at rest. Funnel is publicly reachable: HTTPS alone is not authentication.
 - The fixed Funnel hostname is not a secret. Validate its HTTPS origin and prevent authorization headers or credentials from being forwarded on redirects to another origin.
-- Document an explicit administrator password-change procedure in **instructions for hermes**, including a safe local recovery/reset procedure if the admin loses the password, how sessions are invalidated, and how to avoid exposing the password in shell history or logs. No such procedure is implemented yet.
+- The initial server implements interactive bootstrap and local admin reset, plus authenticated password change. The Hermes guide documents their commands and session revocation. Further recovery and security review remain necessary.
 
 ## Files and delivery plan
 
@@ -46,9 +46,12 @@
 
 ## Progress
 
+- Implementation started: prepare a self-contained, account-based server and matching Android integration. The earlier shared-token prototype will be replaced. Server deployment remains dependent on the owner/Hermes and on successful security verification.
 - [x] Initial plan created and restaurant reference archive inspected.
 - [x] Plan revised for fixed Funnel URL, offline/online modes, per-user accounts and administrator approval.
-- [ ] Replace old shared-token server prototype with the new architecture.
-- [ ] Implement and test mode selection, accounts, per-user sync, bot/key management and admin controls.
-- [x] Draft `instructions for hermes.md` as a build-and-deployment handoff, including admin password change and recovery requirements; commands that depend on the unimplemented server must be finalized after implementation.
-- [ ] Run available checks and document deployment limitations.
+- [x] Replace old shared-token prototype with initial per-user server, local admin utility, systemd unit and tests.
+- [x] Implement initial Android modes, signup/login, manual per-user notes/calendar sync, bot/key management and admin controls. Sync detects conflicts but has no resolution UI; automatic sync, media, book and study sync remain unimplemented.
+- [x] Update Hermes setup guide with actual commands, admin password change and local reset. Package server files so Hermes does not need Git access.
+- [x] Run server tests and Python syntax checks. Android build not run: Java and Android SDK are unavailable. No physical device, real Funnel, real Telegram or end-to-end multi-device tests have been run.
+- [ ] Complete security review, Android build and device tests, then test a real deployment with the owner before production use.
+- [ ] Implement background sync, conflict resolution, safer account/session management, scheduler delivery status, and further recovery and abuse protections.

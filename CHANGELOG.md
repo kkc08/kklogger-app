@@ -1,5 +1,11 @@
 # Notepad — feature mapping and roadmap
 
+## Initial offline/online integration (unverified Android build)
+
+- Added mode selection, account signup/login, administrator approval, per-account local databases and manual version-aware notes/calendar sync. Conflicts remain untouched and require a future resolution UI; media, books and study history are not synced. Existing offline data remains separate.
+- Added server-side encrypted provider keys and Telegram bot tokens, plain daily calendar messages and administrator password reset tooling. The AI key is not used for summaries. Tests cover basic server authentication, isolation and conflicts; Android build, device, Funnel and Telegram integration still require verification.
+- The historical entries below describe the previous version and are superseded by the README and `server set up details/` for current behavior.
+
 ## First Android build
 
 | Reference web capability | Current native implementation | Notes |
