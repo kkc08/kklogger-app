@@ -313,6 +313,12 @@ def login(item: Credentials):
     return {'token': token, 'id': row['id'], 'username': row['username'], 'is_admin': row['role'] == 'admin'}
 
 
+@app.get(PREFIX + '/auth/session')
+def current_session(current=Depends(user)):
+    # Never return the bearer token, password hash or another user's identity.
+    return {'id': current['id'], 'username': current['username'], 'is_admin': current['role'] == 'admin'}
+
+
 @app.post(PREFIX + '/auth/logout')
 def logout(authorization: str = Header(default=''), current=Depends(user)):
     with db() as c:

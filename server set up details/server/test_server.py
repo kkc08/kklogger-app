@@ -78,6 +78,11 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(c.post(main.PREFIX + '/keys', headers=a, json={'name': 'missing', 'provider': 'nvidia'}).status_code, 422)
         key = c.post(main.PREFIX + '/keys', headers=a, json={'name': 'private', 'provider': 'nvidia', 'secret': 'private-api-key'}).json()['id']
         bot = c.post(main.PREFIX + '/bots', headers=a, json={'name': 'bot', 'token': '123456:abcdefghijklmnopqrstuvwxyz', 'key_id': key, 'chats': ['12345']}).json()['id']
+        session_response = c.get(main.PREFIX + '/auth/session', headers=a)
+        self.assertEqual(session_response.status_code, 200)
+        self.assertEqual(session_response.json(), {'id': 'restore-1', 'username': 'restoreone', 'is_admin': False})
+        self.assertNotIn(a['Authorization'][7:], session_response.text)
+        self.assertEqual(c.get(main.PREFIX + '/auth/session').status_code, 401)
         response = c.get(main.PREFIX + '/restore/secrets', headers=a)
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.headers['cache-control'], 'no-store')
@@ -89,6 +94,7 @@ class ServerTests(unittest.TestCase):
         self.assertNotIn('123456:abcdefghijklmnopqrstuvwxyz', c.get(main.PREFIX + '/bots', headers=a).text)
         c.post(main.PREFIX + '/auth/logout', headers=a)
         self.assertEqual(c.get(main.PREFIX + '/restore/secrets', headers=a).status_code, 401)
+        self.assertEqual(c.get(main.PREFIX + '/auth/session', headers=a).status_code, 401)
         self.assertEqual(c.post(main.PREFIX + '/chat', headers=self.admin, json={}).status_code, 404)
 
     def test_library_and_study_records_are_scoped_and_validate(self):

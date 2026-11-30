@@ -34,6 +34,7 @@ import java.util.UUID
 
 internal const val BASE = "https://kk.tail86341f.ts.net/api/notepad/v1"
 data class OnlineSession(val token: String, val id: String, val username: String, val isAdmin: Boolean)
+internal class ServerRequestException(val status: Int, message: String) : IllegalStateException(message)
 
 internal suspend fun request(path: String, method: String = "GET", token: String? = null, body: JSONObject? = null): JSONObject = withContext(Dispatchers.IO) {
     val conn = (URL(BASE + path).openConnection() as HttpURLConnection).apply {
@@ -65,7 +66,7 @@ internal suspend fun request(path: String, method: String = "GET", token: String
             if (status in 200..299) throw IllegalStateException("Server returned an invalid response.")
             JSONObject()
         }
-        if (status !in 200..299) throw IllegalStateException(if (status == 409) "Conflict: the server changed. Sync again to review." else result.optString("detail", "Server request failed (HTTP $status)"))
+        if (status !in 200..299) throw ServerRequestException(status, if (status == 409) "Conflict: the server changed. Sync again to review." else result.optString("detail", "Server request failed (HTTP $status)"))
         result
     } finally { conn.disconnect() }
 }
@@ -73,44 +74,115 @@ internal suspend fun request(path: String, method: String = "GET", token: String
 class ModeViewModel : ViewModel() {
     var mode by mutableStateOf("")
     var session by mutableStateOf<OnlineSession?>(null)
+    var restoreFinished by mutableStateOf(false)
+    var loginNotice by mutableStateOf("")
 }
 
 @Composable fun ModeApp(openDb: (String) -> NotesDb, model: ModeViewModel = viewModel()) {
-    val mode = model.mode
-    val session = model.session
     val context = LocalContext.current
+    var restoreBusy by remember { mutableStateOf(false) }
+    var restoreError by remember { mutableStateOf("") }
+    var restoreAttempt by remember { mutableIntStateOf(0) }
     fun disableReports(): Boolean = try { PhoneReportScheduler.disable(context); true }
         catch (_: Exception) { Toast.makeText(context, "Could not disable phone reports. Try again before switching modes.", Toast.LENGTH_LONG).show(); false }
+    fun clearSavedSession(): Boolean = try {
+        if (SessionStore.exists(context)) SessionStore(context).clear()
+        true
+    } catch (_: Exception) {
+        Toast.makeText(context, "Could not remove the saved session. Try again.", Toast.LENGTH_LONG).show()
+        false
+    }
+
+    LaunchedEffect(model, restoreAttempt) {
+        if (!model.restoreFinished) {
+            restoreBusy = true
+            restoreError = ""
+            try {
+                val saved = withContext(Dispatchers.IO) {
+                    if (SessionStore.exists(context)) SessionStore(context).read() else null
+                }
+                if (saved == null) {
+                    model.restoreFinished = true
+                } else {
+                    try {
+                        val result = request("/auth/session", token = saved.token)
+                        val id = UUID.fromString(result.getString("id")).toString()
+                        check(restoredAccountMatches(saved.id, id)) { "Account did not match the saved session" }
+                        val restored = OnlineSession(saved.token, id, result.getString("username"), result.getBoolean("is_admin"))
+                        withContext(Dispatchers.IO) { SessionStore(context).save(restored) }
+                        model.session = restored
+                        model.mode = "online"
+                        model.restoreFinished = true
+                    } catch (e: ServerRequestException) {
+                        if (sessionRestoreFailure(e.status) != SessionRestoreFailure.SIGN_IN_AGAIN) throw e
+                        check(disableReports()) { "Could not disable phone reports" }
+                        check(withContext(Dispatchers.IO) { SessionStore(context).clear(); true })
+                        model.loginNotice = "Your session expired or was revoked. Please sign in again."
+                        model.mode = "login"
+                        model.restoreFinished = true
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                restoreError = "Could not restore the saved session. Check the connection and retry. Your local data has not been removed."
+            } finally { restoreBusy = false }
+        }
+    }
+
+    if (!model.restoreFinished) {
+        MaterialTheme { Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            Text("Restoring online session", style = MaterialTheme.typography.headlineSmall)
+            if (restoreBusy) Text("Checking your saved session with the server…")
+            if (restoreError.isNotBlank()) {
+                Text(restoreError)
+                Button(onClick = { restoreAttempt++ }, enabled = !restoreBusy) { Text("Retry") }
+                OutlinedButton(onClick = {
+                    if (disableReports() && clearSavedSession()) {
+                        model.session = null; model.mode = "offline"; model.restoreFinished = true
+                    }
+                }, enabled = !restoreBusy) { Text("Use separate offline mode") }
+            }
+        } }
+        return
+    }
+
+    val mode = model.mode
+    val session = model.session
     val db = remember(mode, session?.id) {
         when {
             mode == "offline" -> openDb("notepad.db")
-            mode == "online" && session != null -> openDb("notepad-online-${session!!.id}.db")
+            mode == "online" && session != null -> openDb("notepad-online-${session.id}.db")
             else -> null
         }
     }
     DisposableEffect(db) { onDispose { db?.close() } }
     if (db != null) {
-        Notepad(db, session) { if (disableReports()) { model.session = null; model.mode = "" } }
+        Notepad(db, session) {
+            if (disableReports() && clearSavedSession()) { model.session = null; model.mode = "" }
+        }
     } else if (mode == "login") {
-        LoginScreen(onBack = { model.mode = "" }, onLogin = {
+        LoginScreen(notice = model.loginNotice, onBack = { model.loginNotice = ""; model.mode = "" }, onLogin = {
             val otherAccount = try { PhoneReportStore(context).activeAccount()?.let { account -> account != it.id } == true } catch (_: Exception) { true }
-            if (!otherAccount || disableReports()) { model.session = it; model.mode = "online" }
+            check(!otherAccount || disableReports()) { "Could not disable reports for the previous account" }
+            withContext(Dispatchers.IO) { SessionStore(context).save(it) }
+            model.loginNotice = ""; model.session = it; model.mode = "online"
         })
     } else {
         MaterialTheme { Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Text("Notepad", style = MaterialTheme.typography.headlineMedium)
             Text("Choose how to use this device. Offline and online data are kept separately.")
-            Button(onClick = { if (disableReports()) { model.session = null; model.mode = "offline" } }, modifier = Modifier.fillMaxWidth()) { Text("Offline mode") }
+            Button(onClick = { if (disableReports() && clearSavedSession()) { model.session = null; model.mode = "offline" } }, modifier = Modifier.fillMaxWidth()) { Text("Offline mode") }
             Text("Offline data stays only on this device, without backup or sync. Uninstalling or losing the device can lose it.")
             Button(onClick = { model.mode = "login" }, modifier = Modifier.fillMaxWidth()) { Text("Online mode") }
-            Text("Online requires an approved account. Choosing offline mode disables scheduled phone reports.")
+            Text("Online requires an approved account. The phone securely stores a session token for automatic sign-in; the password is not saved. Choosing offline mode clears the saved session and disables scheduled phone reports.")
         } }
     }
 }
 
-@Composable private fun LoginScreen(onBack: () -> Unit, onLogin: (OnlineSession) -> Unit) {
+@Composable private fun LoginScreen(notice: String, onBack: () -> Unit, onLogin: suspend (OnlineSession) -> Unit) {
     var name by remember { mutableStateOf("") }; var password by remember { mutableStateOf("") }
-    var status by remember { mutableStateOf("") }; var busy by remember { mutableStateOf(false) }
+    var status by remember(notice) { mutableStateOf(notice) }; var busy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     MaterialTheme { Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Online account", style = MaterialTheme.typography.headlineMedium)
@@ -407,7 +479,7 @@ internal class SyncCoordinator(context: android.content.Context, private val db:
             status = "Sync interrupted; it will retry when online."
             throw e
         } catch (e: Exception) {
-            status = "Sync failed: ${e.message ?: "unknown error"}. Retry when connected."
+            status = if (e is ServerRequestException && e.status == 401) "Session expired or revoked. Exit and sign in again." else "Sync failed: ${e.message ?: "unknown error"}. Retry when connected."
             throw e
         } finally {
             busy = false
