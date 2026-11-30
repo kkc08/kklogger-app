@@ -3,6 +3,8 @@ package com.zui.notes
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -33,9 +35,9 @@ import java.util.UUID
 private const val BASE = "https://kk.tail86341f.ts.net/api/notepad/v1"
 data class OnlineSession(val token: String, val id: String, val username: String, val isAdmin: Boolean)
 
-internal suspend fun request(path: String, method: String = "GET", token: String? = null, body: JSONObject? = null, readTimeoutMillis: Int = 30000): JSONObject = withContext(Dispatchers.IO) {
+internal suspend fun request(path: String, method: String = "GET", token: String? = null, body: JSONObject? = null): JSONObject = withContext(Dispatchers.IO) {
     val conn = (URL(BASE + path).openConnection() as HttpURLConnection).apply {
-        requestMethod = method; instanceFollowRedirects = false; connectTimeout = 12000; readTimeout = readTimeoutMillis
+        requestMethod = method; instanceFollowRedirects = false; connectTimeout = 12000; readTimeout = 30000
         setRequestProperty("Accept", "application/json")
         if (token != null) setRequestProperty("Authorization", "Bearer $token")
     }
@@ -298,6 +300,7 @@ internal class SyncCoordinator(private val db: NotesDb, private val session: Onl
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val phoneStore = remember(context) { try { PhoneReportStore(context) } catch (_: Exception) { null } }
+    val phoneAiKeys = remember(context) { try { PhoneAiKeys(context) } catch (_: Exception) { null } }
     var phoneRevision by remember { mutableIntStateOf(0) }
     var configurePhoneBot by remember { mutableStateOf<JSONObject?>(null) }
     var busy by remember { mutableStateOf(false) }; var status by remember { mutableStateOf("") }
@@ -346,7 +349,7 @@ internal class SyncCoordinator(private val db: NotesDb, private val session: Onl
             }
         }
         Text("Manage API keys", style = MaterialTheme.typography.titleMedium)
-        Text("Keys are encrypted on the server. The daily update is a plain calendar summary and does not use the selected AI key.")
+        Text("New AI secrets are encrypted on this phone; only the key name and provider are sent to the server. Older server-stored secrets remain until the key is removed. AI chat sends requests from this phone. Telegram reports do not use the AI key.")
         keys.forEach { k -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text("${k.optString("name")} · ${k.optString("provider")}", Modifier.weight(1f))
             TextButton(onClick = { removeKey = k }, enabled = !busy) { Text("Remove") }
@@ -415,7 +418,11 @@ internal class SyncCoordinator(private val db: NotesDb, private val session: Onl
     if (busy) AlertDialog(onDismissRequest = {}, title = { Text("Working…") }, text = { Text("Please wait for the server request to finish.") }, confirmButton = {})
     removeKey?.let { key ->
         AlertDialog(onDismissRequest = { removeKey = null }, title = { Text("Remove API key?") }, text = { Text("Remove ${key.optString("name")}? Bots using it must be removed first.") }, confirmButton = {
-            TextButton(onClick = { removeKey = null; runAction { request("/keys/${key.getString("id")}", "DELETE", session.token); refresh(); status = "Key removed." } }) { Text("Remove") }
+            TextButton(onClick = { removeKey = null; runAction {
+                request("/keys/${key.getString("id")}", "DELETE", session.token)
+                phoneAiKeys?.remove(session.id, key.getString("id"))
+                refresh(); status = "Key removed. Refresh AI Chat on other phones to remove their local copies."
+            } }) { Text("Remove") }
         }, dismissButton = { TextButton(onClick = { removeKey = null }) { Text("Cancel") } })
     }
     configurePhoneBot?.let { bot ->
@@ -452,7 +459,12 @@ internal class SyncCoordinator(private val db: NotesDb, private val session: Onl
         })
     }
     if (showKey) KeyDialog(onDismiss = { showKey = false }, onSave = { name, provider, secret ->
-        showKey = false; runAction { request("/keys", "POST", session.token, JSONObject().put("name", name).put("provider", provider).put("secret", secret)); refresh(); status = "Key added." }
+        showKey = false; runAction {
+            val result = request("/keys", "POST", session.token, JSONObject().put("name", name).put("provider", provider))
+            val saved = try { phoneAiKeys?.save(session.id, result.getString("id"), secret); phoneAiKeys != null } catch (_: Exception) { false }
+            refresh()
+            status = if (saved) "Key added and stored securely on this phone." else "Key name added, but phone storage failed. Re-enter the key in AI Chat."
+        }
     })
     if (showBot) BotDialog(keys, onDismiss = { showBot = false }, onSave = { name, token, key, chats ->
         showBot = false; runAction {
@@ -509,7 +521,7 @@ private fun describeConflictValue(key: String, value: String?): String {
     AlertDialog(onDismissRequest = onDismiss, title = { Text("Add API key") }, text = { Column(Modifier.verticalScroll(rememberScrollState())) {
         Row { listOf("openrouter", "nvidia").forEach { p -> FilterChip(selected = provider == p, onClick = { provider = p }, label = { Text(if (p == "nvidia") "NVIDIA NIM" else "OpenRouter") }) } }
         OutlinedTextField(name, { name = it }, label = { Text("Name") })
-        OutlinedTextField(secret, { secret = it }, label = { Text("API key") }, visualTransformation = PasswordVisualTransformation())
+        OutlinedTextField(secret, { secret = it }, label = { Text("API key") }, visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password), singleLine = true)
     } }, confirmButton = { TextButton(enabled = name.isNotBlank() && secret.isNotBlank(), onClick = { onSave(name.trim(), provider, secret) }) { Text("Save") } }, dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } })
 }
 

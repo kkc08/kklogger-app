@@ -1,6 +1,8 @@
 # Notepad — feature mapping and roadmap
 
-- Added an online-only AI Chat tab with account-owned OpenRouter/NVIDIA keys, editable model IDs, in-memory conversation, optional SearXNG web search and source links. The updated server and a separate private SearXNG installation are required for web search; provider charges, search outages and privacy implications apply. Android unit tests and debug APK build passed for commit `8f260a6` (GitHub Actions run 46414328084); live provider, SearXNG and device testing remain outstanding.
+- Moved AI provider requests and search orchestration to Android. SearXNG now runs separately in Termux on the same phone; removed the server chat endpoint and server search setup. New AI secrets stay encrypted on the phone; existing keys require re-entry, and older server copies remain. Termux setup and actual AI/search/device integration remain unverified.
+
+- Added an online-only AI Chat tab with account-owned OpenRouter/NVIDIA keys, editable model IDs, in-memory conversation, optional SearXNG web search and source links. Originally required a separate server-side SearXNG installation (superseded by phone-only change above); provider charges, search outages and privacy implications apply. Android unit tests and debug APK build passed for commit `8f260a6` (GitHub Actions run 46414328084); live provider, SearXNG and device testing remain outstanding.
 
 - Added opt-in Android phone-sent Telegram calendar reports at midnight Asia/Kolkata for the previous day. Existing bots require token re-entry, encrypted on the sender; only one phone should be enabled. Removed the server scheduler; existing installations must be upgraded/stopped separately. Commit `92308eb` passed Android unit tests and debug APK build in GitHub Actions; device scheduling and real Telegram delivery are not yet verified.
 

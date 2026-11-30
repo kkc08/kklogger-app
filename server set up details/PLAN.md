@@ -44,7 +44,15 @@
 - Reviewed `batch (2).zip` from the linked branch. Its restaurant reference backend uses FastAPI/SQLite, broad `/api/*` routes, a Telegram bot and default credentials. It is not safe to expose unchanged. It was inspected as context only; the cash project remains independent.
 - Existing app stores notes and calendar locally in Room and has older optional account endpoints. It has no implemented multi-user sync protocol. No Android SDK/JDK was available during the initial repository review.
 
-## AI chat feature plan
+## Phone-only AI and search revision
+
+- User confirmed only AI chat, API calls and search move to the Android phone; server remains responsible for accounts, approvals and sync. User chose to run the search engine on the phone, not use a public search instance.
+- Use an independently installed SearXNG in Termux bound to phone loopback with JSON enabled. App contacts only loopback for search and fixed HTTPS provider endpoints directly for chat; never use the existing server chat endpoint. Android cannot host a full search index, so SearXNG still queries external engines. Explain Termux setup, Android background limits, security and no confirmed device test.
+- Existing provider secrets cannot be retrieved from the server: require re-entry and store per-account copies using Android Keystore encryption; add phone-key management and remove local copies when keys are removed. Keep online-only behavior and avoid secret leakage, unsafe redirects or silent search fallback.
+- Remove the server-side chat/search endpoint and SearXNG server setup from the current package; tell Hermes to inspect actual installed state, back up and ask permission before changes, preserve accounts/data/Funnel and stop a server search instance only if it is identified and no other application uses it. Provide a copy-ready Hermes prompt.
+- Implement and test phone request building, key isolation, failure reporting and two bug-review passes; update documentation and ZIP, build if possible, then commit and push to this branch.
+
+## AI chat feature plan (superseded by phone-only revision above)
 
 - Add an online-only AI Chat tab with an explicit choice among the account's existing OpenRouter/NVIDIA keys, a model choice, conversation context and clear loading/error states. Keep offline mode network-free.
 - Use an authenticated, user-scoped server endpoint to decrypt the selected key only on the server and call a fixed provider endpoint. Do not expose secrets, leak upstream errors, follow redirects with authorization, or log prompts/credentials. Validate and bound messages and upstream responses.
@@ -52,6 +60,10 @@
 - Add tests for ownership, providers, validation, search behavior, upstream errors and secret redaction; perform two bug-review passes; run server tests and an Android build where possible. Update the Hermes guide, README, changelog and standalone ZIP. Existing deployments need an upgrade; no remote deployment is implied.
 
 ## Progress
+
+- Phone-only AI/search implementation: Android calls only fixed HTTPS AI provider endpoints with phone-keystore secrets and contacts SearXNG at phone loopback. New key creation sends metadata only; old server-side secrets are preserved. Server `/chat` and server-side search code were removed. Phone SearXNG is a separate experimental Termux install, not bundled or tested.
+- Phone revision bug review 1: kept credentials out of search requests, blocked AI redirects/proxies and exposed only loopback HTTP; retained prior server secrets rather than destructively migrating them. Fixed key-refresh cleanup racing with a newly added phone key.
+- Phone revision bug review 2: preserved failed prompts, reject unsafe source URLs and implicit online models, mask key entry and bound upstream responses; documented Android loopback impersonation, process lifetime, provider billing, legacy compatibility and unverified Termux/native dependency risk.
 
 - AI chat verification: 7 server tests passed including mocked AI and search; Android unit tests and debug APK build passed for `8f260a6` in GitHub Actions run 46414328084. Real AI providers, SearXNG, Android device and deployed server have not been tested.
 - AI chat bug review cycle 1: bounded and redacted upstream calls, disabled redirects/proxies, enforced key ownership and explicit search failures, and removed invalid leading assistant context when trimming long chats.

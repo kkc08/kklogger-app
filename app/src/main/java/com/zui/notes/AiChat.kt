@@ -6,10 +6,14 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -52,22 +56,30 @@ private fun messagesForRequest(lines: List<ChatLine>, question: String): JSONArr
 
 @Composable internal fun AiChatScreen(session: OnlineSession, state: ChatState, scope: CoroutineScope) {
     val uriHandler = LocalUriHandler.current
+    val context = LocalContext.current
+    val phoneKeys = remember(context) { try { PhoneAiKeys(context) } catch (_: Exception) { null } }
+    var keyVersion by remember { mutableIntStateOf(0) }
+    var showPhoneKey by remember { mutableStateOf(false) }
+    val configured = remember(state.selectedId, keyVersion) { try { state.selectedId.isNotBlank() && phoneKeys?.get(session.id, state.selectedId) != null } catch (_: Exception) { false } }
     val listState = rememberLazyListState()
     fun loadKeys() {
         if (state.loadingKeys || state.busy) return
         state.loadingKeys = true
         scope.launch {
             try {
+                val snapshot = phoneKeys?.snapshot(session.id).orEmpty()
                 val array = request("/keys", token = session.token).getJSONArray("keys")
                 val keys = (0 until array.length()).map { array.getJSONObject(it) }
+                phoneKeys?.reconcile(session.id, keys.map { it.getString("id") }.toSet(), snapshot)
                 state.keys = keys
+                keyVersion++
                 if (keys.none { it.getString("id") == state.selectedId }) {
                     state.selectedId = keys.firstOrNull()?.getString("id").orEmpty()
                     state.model = keys.firstOrNull()?.let { defaultModel(it.getString("provider")) }.orEmpty()
                 }
                 state.status = if (keys.isEmpty()) "Add an AI key in Settings first." else ""
             } catch (e: CancellationException) { throw e }
-            catch (e: Exception) { state.status = e.message ?: "Could not load AI keys." }
+            catch (e: Exception) { state.keys = emptyList(); state.selectedId = ""; state.status = e.message ?: "Could not load AI keys." }
             finally { state.loadingKeys = false }
         }
     }
@@ -93,12 +105,17 @@ private fun messagesForRequest(lines: List<ChatLine>, question: String): JSONArr
                 }
                 TextButton(onClick = { loadKeys() }, enabled = !state.loadingKeys && !state.busy) { Text("Refresh") }
             }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(if (configured) "Phone key configured" else "Phone key not configured", style = MaterialTheme.typography.bodySmall)
+                TextButton(onClick = { showPhoneKey = true }, enabled = !state.busy && phoneKeys != null) { Text(if (configured) "Update phone key" else "Set phone key") }
+            }
+            if (phoneKeys == null) Text("Secure phone storage unavailable.", color = MaterialTheme.colorScheme.error)
             OutlinedTextField(value = state.model, onValueChange = { state.model = it.take(160) }, label = { Text("Model ID") },
                 supportingText = { Text("Use a model available to the selected provider and key.") }, singleLine = true, enabled = !state.busy, modifier = Modifier.fillMaxWidth())
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Column(Modifier.weight(1f)) {
                     Text("Search web", style = MaterialTheme.typography.titleSmall)
-                    Text("SearXNG must be set up on the server. Your question goes to search engines; chat goes to the AI provider. AI usage may cost money. Some models have their own web access.", style = MaterialTheme.typography.bodySmall)
+                    Text("SearXNG must be running in Termux on this phone. Your question goes to external search engines; chat goes directly to the AI provider. AI usage may cost money. Some models have their own web access.", style = MaterialTheme.typography.bodySmall)
                 }
                 Switch(checked = state.webSearch, onCheckedChange = { state.webSearch = it }, enabled = !state.busy)
             }
@@ -123,25 +140,36 @@ private fun messagesForRequest(lines: List<ChatLine>, question: String): JSONArr
         }
         OutlinedTextField(value = state.prompt, onValueChange = { if (it.length <= 6000) state.prompt = it }, enabled = !state.busy,
             label = { Text("Your message") }, modifier = Modifier.fillMaxWidth(), maxLines = 4)
-        Button(modifier = Modifier.fillMaxWidth(), enabled = !state.busy && !state.loadingKeys && state.selectedId.isNotBlank() && state.model.isNotBlank() && state.prompt.isNotBlank(), onClick = {
+        Button(modifier = Modifier.fillMaxWidth(), enabled = !state.busy && !state.loadingKeys && configured && state.keys.any { it.optString("id") == state.selectedId } && state.model.isNotBlank() && state.prompt.isNotBlank(), onClick = {
             val question = state.prompt.trim()
-            val body = JSONObject().put("key_id", state.selectedId).put("model", state.model.trim())
-                .put("messages", messagesForRequest(state.messages.toList(), question)).put("web_search", state.webSearch)
+            val messages = messagesForRequest(state.messages.toList(), question)
+            val selectedId = state.selectedId
+            val provider = state.keys.firstOrNull { it.optString("id") == selectedId }?.optString("provider").orEmpty()
+            val model = state.model.trim(); val search = state.webSearch
             state.busy = true; state.status = ""
             scope.launch {
                 try {
-                    val result = request("/chat", "POST", session.token, body, readTimeoutMillis = 125000)
-                    val answer = result.getString("answer")
-                    val src = result.getJSONArray("sources")
-                    val sources = (0 until src.length()).map { i -> src.getJSONObject(i) }.map { ChatSource(it.getString("title"), it.getString("url")) }
-                        .filter { it.url.startsWith("https://") || it.url.startsWith("http://") }
+                    val secret = phoneKeys?.get(session.id, selectedId) ?: error("Set this key on the phone first.")
+                    val result = phoneAiChat(provider, secret, model, messages, search)
                     state.messages.add(ChatLine("user", question))
-                    state.messages.add(ChatLine("assistant", answer, sources, result.getBoolean("search_used"), result.optBoolean("truncated")))
+                    state.messages.add(ChatLine("assistant", result.text, result.sources.map { ChatSource(it.title, it.url) }, search, result.truncated))
                     state.prompt = ""
                 } catch (e: CancellationException) { throw e }
                 catch (e: Exception) { state.status = e.message ?: "Could not get a reply. Your message is still in the input box." }
                 finally { state.busy = false }
             }
         }) { Text(if (state.busy) "Thinking…" else "Send") }
+    }
+    if (showPhoneKey) {
+        var secret by remember { mutableStateOf("") }
+        AlertDialog(onDismissRequest = { showPhoneKey = false }, title = { Text("Set phone AI key") },
+            text = { Column {
+                Text("Re-enter the selected provider key. It is encrypted on this phone and sent directly to the selected provider, not to the Notepad server. Previously stored server copies remain until removed separately.")
+                OutlinedTextField(secret, { secret = it }, label = { Text("AI API key") }, visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password), singleLine = true)
+            } },
+            confirmButton = { TextButton(enabled = secret.isNotBlank(), onClick = {
+                try { phoneKeys!!.save(session.id, state.selectedId, secret.trim()); keyVersion++; state.status = "Phone key saved."; showPhoneKey = false }
+                catch (_: Exception) { state.status = "Could not save the phone key."; showPhoneKey = false }
+            }) { Text("Save") } }, dismissButton = { TextButton(onClick = { showPhoneKey = false }) { Text("Cancel") } })
     }
 }
