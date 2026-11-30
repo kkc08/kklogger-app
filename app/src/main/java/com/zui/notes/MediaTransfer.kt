@@ -29,7 +29,7 @@ internal class MediaTransfer(context: Context, accountId: String, private val to
     private fun path(id: String): String = "/media/$id"
 
     private fun syncDirectory(dir: File) {
-        val fd = Os.open(dir.absolutePath, OsConstants.O_RDONLY or OsConstants.O_DIRECTORY, 0)
+        val fd = Os.open(dir.absolutePath, OsConstants.O_RDONLY, 0)
         try { Os.fsync(fd) } finally { Os.close(fd) }
     }
 
