@@ -44,9 +44,9 @@ jobs:
           arch: x86_64
           disable-animations: true
           script: |
-            set -o pipefail
-            ./gradlew :app:connectedDebugAndroidTest --stacktrace --console=plain 2>&1 | tee vm-smoke.log
-            status=${PIPESTATUS[0]}
+            ./gradlew :app:connectedDebugAndroidTest --stacktrace --console=plain > vm-smoke.log 2>&1
+            status=$?
+            cat vm-smoke.log
             adb logcat -d -t 5000 > vm-logcat.log || true
             exit "$status"
       - name: Surface compiler diagnostics
