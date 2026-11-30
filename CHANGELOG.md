@@ -1,0 +1,29 @@
+# Notepad — feature mapping and roadmap
+
+## First Android build
+
+| Reference web capability | Current native implementation | Notes |
+|---|---|---|
+| Notes, search, tags, create/edit/delete | Implemented with Room SQLite | Fully on-device; gallery/photo attachments, camera still capture, on-device OCR, and persisted freehand sketches are supported. Book hierarchy is a separate local library section. |
+| 24-slot daily calendar, previous/next day, inline edits | Implemented with Room persistence keyed by ISO calendar date | Entries survive app restarts; database migration added.
+| Study recorder/session setup | Local focus session, presets, quick break timer, Room-backed history, and still-external-camera video capture saved into a study session | Video recording is delegated to Android's installed camera app; no in-app camera compositor, continuous background service, auto-splitting, or upload queue yet. |
+| Settings / server URL | Implemented, optional | Does not initiate sync in this phase. |
+| Server API key, bot ID, connectors | Implemented with encrypted settings storage | Empty by default; values are not sent anywhere by this local-only build. |
+| Remote authentication and admin approval/user management | Implemented as optional HTTPS flows | Sign-in/registration and admin approval/rejection/deletion use the reference API; JWT is stored in encrypted preferences. Requires configured server and appropriate account role. |
+| Gallery/photo, camera still capture, OCR, sketch | Implemented locally | Photo picker/camera capture, ML Kit OCR appending to note content, and normalized touch drawing saved with each note. |
+| Study video capture, breaks, background recording, split uploads, Telegram | External camera capture and local break tracking implemented; background/queue integrations remain unimplemented | The app launches the device camera to save a video with a local study record. Reliable background capture, automatic split, resumable upload, and Telegram delivery still need native service/WorkManager implementation and device tests. |
+| Hermes assistant chat | Implemented as optional remote API call | Calls `/api/hermes/chat` over HTTPS with the signed-in bearer token. Full Hermes web UI/proxy WebView is not included. |
+| Import/export, background sync, conflict handling | Not implemented | Local data should remain independent until a versioned backup/sync format is defined. |
+
+## Next phase (planned, intentionally not high priority)
+
+1. **Optional server-request API key design**: define a server-side, revocable, least-privilege key format and authorization scope. Use HTTPS, key rotation/revocation, expiry, and audit metadata; do not embed a shared server key in the APK. A client-supplied key is a bearer secret and cannot be made safe from extraction merely by obfuscation. The app's Settings field currently stores the user's optional key locally, but the app does not yet send it.
+2. Add a server health/test-connection action and explicit opt-in sync after an API contract is agreed. Never transmit notes unless the user enables a destination and confirms what will be uploaded.
+3. Add versioned full-database backup/restore and migrate local books to note assignment.
+4. Add real camera/microphone study recording with foreground-service capture, break overlays, file splitting, and WorkManager uploads; test on physical devices before release.
+5. Build and device-test full recording/background capture, break handling, and retryable uploads before claiming parity.
+6. Add auth/admin/Hermes flows only after backend endpoints and security requirements are verified.
+
+## Build
+
+GitHub Actions produces `Notepad-debug-apk` for branch pushes, pull requests, and manual workflow dispatch. It is an unsigned debug APK, not a Play Store release.
