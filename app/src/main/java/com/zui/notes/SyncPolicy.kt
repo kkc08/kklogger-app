@@ -1,8 +1,25 @@
 package com.zui.notes
 
 /** Decisions use equality against the last acknowledged server value, including tombstones (null). */
-internal enum class SyncDecision { NOOP, PUSH, PULL, ADVANCE, CONFLICT, MISSING_HISTORY }
+internal enum class SyncDecision { NOOP, PUSH, PULL, ADVANCE, CONFLICT, MISSING_HISTORY, INCONSISTENT_HISTORY }
 internal enum class ConflictValidation { READY, LOCAL_CHANGED, SERVER_CHANGED }
+
+/** Foreground lifecycle is enforced by repeatOnLifecycle; these gates prevent unsafe sync starts. */
+internal fun mayStartAutomaticSync(online: Boolean, noteEditing: Boolean, calendarEditing: Boolean, deleting: Boolean, hasConflicts: Boolean): Boolean =
+    online && !noteEditing && !calendarEditing && !deleting && !hasConflicts
+
+internal fun validRemoteRecord(kind: String, id: String, version: Long): Boolean {
+    if (version <= 0 || id.length !in 1..100 || !id.matches(Regex("[A-Za-z0-9_.:-]+"))) return false
+    if (kind == "note") return true
+    if (kind != "calendar" || !id.matches(Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}:[0-9]{2}"))) return false
+    return try {
+        java.time.LocalDate.parse(id.substring(0, 10))
+        id.substring(11).toInt() in 0..23
+    } catch (_: Exception) { false }
+}
+
+internal fun needsAttachmentDeletionReview(kind: String, remoteValue: String?, hasLocalImage: Boolean): Boolean =
+    kind == "note" && remoteValue == null && hasLocalImage
 
 internal fun validateConflict(
     localNow: String?, expectedLocal: String?,
@@ -26,6 +43,10 @@ internal fun decideSync(
     if (!hasRemote) {
         if (hasBaseline) return SyncDecision.MISSING_HISTORY
         return if (local == null) SyncDecision.NOOP else SyncDecision.PUSH
+    }
+    // A rollback or changed payload at the same version cannot safely replace local data.
+    if (hasBaseline && (remoteVersion < baselineVersion || (remoteVersion == baselineVersion && remote != baseline))) {
+        return SyncDecision.INCONSISTENT_HISTORY
     }
     val localChanged = if (hasBaseline) local != baseline else local != null
     val remoteChanged = !hasBaseline || remoteVersion != baselineVersion

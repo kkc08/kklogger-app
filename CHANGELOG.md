@@ -1,5 +1,13 @@
 # Notepad — feature mapping and roadmap
 
+- Added opt-in Android phone-sent Telegram calendar reports at midnight Asia/Kolkata for the previous day. Existing bots require token re-entry, encrypted on the sender; only one phone should be enabled. Removed the server scheduler; existing installations must be upgraded/stopped separately. Android build, device scheduling and real Telegram delivery are not yet verified.
+
+## Foreground online sync (Android build/device test pending)
+
+- Added automatic foreground notes/calendar sync with retry backoff, sync status, edit/deletion guards, and manual conflict review. No sync runs in the background; a request already in flight can finish after exiting online mode.
+- Two review passes added checks for server history rollback, deletion of notes with device-only attachments, malformed or oversized responses, concurrent edits, and calendar entries crossing midnight. Manage Bots shows associated API key and chat IDs, with removal confirmation.
+- No server protocol changes. Media, book/study data and process-death/background sync are not implemented.
+
 ## Android sync and reliability follow-up
 
 - Added explicit conflict review and a choice between the device and server copy, with checks for changes since review. Drawings are not previewed in this dialog, and media remains local.

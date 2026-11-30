@@ -7,14 +7,11 @@ import secrets
 import sqlite3
 import threading
 import time
-import urllib.error
-import urllib.request
 import uuid
 from collections import deque
 from contextlib import asynccontextmanager
-from datetime import date, datetime
+from datetime import date
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError, InvalidHashError
@@ -26,10 +23,6 @@ from pydantic import BaseModel, Field, field_validator
 
 DB_PATH = os.environ.get('NOTEPAD_DB', './data/notepad.db')
 KEY_FILE = os.environ.get('NOTEPAD_KEY_FILE', './data/encryption.key')
-TZ = ZoneInfo(os.environ.get('NOTEPAD_TIMEZONE', 'Asia/Kolkata'))
-HOUR = int(os.environ.get('NOTEPAD_REPORT_HOUR', '21'))
-if not 0 <= HOUR <= 23:
-    raise RuntimeError('NOTEPAD_REPORT_HOUR must be between 0 and 23')
 PASSWORDS = PasswordHasher()
 MAX_BODY = 2_000_000
 PREFIX = '/api/notepad/v1'
@@ -187,56 +180,12 @@ def validate_record(record):
         raise HTTPException(422, 'Calendar text is required')
 
 
-def send_daily():
-    now = datetime.now(TZ)
-    if now.hour < HOUR:
-        return
-    today = now.date().isoformat()
-    with db() as c:
-        bots = c.execute("SELECT b.* FROM bots b JOIN users u ON u.id=b.user_id WHERE u.status='approved'").fetchall()
-    for bot in bots:
-        with db() as c:
-            rows = c.execute("SELECT record_id,data FROM records WHERE user_id=? AND kind='calendar' AND deleted=0 AND record_id LIKE ? ORDER BY record_id", (bot['user_id'], today + ':%')).fetchall()
-        lines = [r['record_id'][-2:] + ':00 ' + json.loads(r['data']).get('text', '') for r in rows]
-        text = 'Calendar update for ' + today + '\n' + ('\n'.join(lines) if lines else 'No entries.')
-        if len(text) > 4000:
-            text = text[:3970] + '\n… (truncated)'
-        for chat in json.loads(bot['chats']):
-            with db() as c:
-                if c.execute('SELECT 1 FROM deliveries WHERE bot_id=? AND chat_id=? AND day=?', (bot['id'], chat, today)).fetchone():
-                    continue
-            try:
-                token = cipher().decrypt(bot['token']).decode()
-                req = urllib.request.Request('https://api.telegram.org/bot' + token + '/sendMessage', data=json.dumps({'chat_id': chat, 'text': text}).encode(), headers={'Content-Type': 'application/json'}, method='POST')
-                with urllib.request.urlopen(req, timeout=15) as response:
-                    result = json.load(response)
-                    if not result.get('ok'):
-                        continue
-                with db() as c:
-                    c.execute('INSERT OR IGNORE INTO deliveries VALUES (?,?,?)', (bot['id'], chat, today))
-            except Exception:
-                # URL contains token: never print exception or request URL.
-                print('Telegram delivery failed; retry scheduled.', flush=True)
-
-
-def scheduler(stop):
-    while not stop.wait(60):
-        try:
-            send_daily()
-        except Exception:
-            print('Scheduler error; retry scheduled.', flush=True)
-
-
 @asynccontextmanager
 async def lifespan(app):
     init_db()
     cipher()  # fail closed on missing encryption key
-    stop = threading.Event()
-    thread = threading.Thread(target=scheduler, args=(stop,), daemon=True)
-    thread.start()
+    # Telegram is sent by an explicitly configured Android phone, not this server.
     yield
-    stop.set()
-    thread.join(timeout=20)
 
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)

@@ -57,4 +57,33 @@ class SyncPolicyTest {
     @Test fun tombstoneConflictCanBeResolved() {
         assertEquals(ConflictValidation.READY, validateConflict(null, null, true, 3, 3, "server", "server"))
     }
+    @Test fun malformedRemoteRecordsAreRejected() {
+        assertEquals(true, validRemoteRecord("note", "550e8400-e29b-41d4-a716-446655440000", 1))
+        assertEquals(true, validRemoteRecord("calendar", "2026-11-30:23", 7))
+        assertEquals(false, validRemoteRecord("calendar", "2026-02-30:09", 1))
+        assertEquals(false, validRemoteRecord("calendar", "2026-11-30:24", 1))
+        assertEquals(false, validRemoteRecord("note", "../note", 1))
+        assertEquals(false, validRemoteRecord("note", "valid", 0))
+        assertEquals(false, validRemoteRecord("other", "valid", 1))
+    }
+    @Test fun rolledBackServerVersionCannotOverwriteLocalData() {
+        assertEquals(SyncDecision.INCONSISTENT_HISTORY, decision("local", "local", 3, "old server", 2))
+    }
+    @Test fun sameVersionWithDifferentServerContentIsNotTrusted() {
+        assertEquals(SyncDecision.INCONSISTENT_HISTORY, decision("local", "local", 3, "other", 3))
+    }
+    @Test fun remoteDeletionOfNoteWithLocalImageNeedsReview() {
+        assertEquals(true, needsAttachmentDeletionReview("note", null, true))
+        assertEquals(false, needsAttachmentDeletionReview("note", null, false))
+        assertEquals(false, needsAttachmentDeletionReview("note", "remote data", true))
+        assertEquals(false, needsAttachmentDeletionReview("calendar", null, true))
+    }
+    @Test fun automaticSyncRequiresOnlineModeAndSafeUiState() {
+        assertEquals(true, mayStartAutomaticSync(true, false, false, false, false))
+        assertEquals(false, mayStartAutomaticSync(false, false, false, false, false))
+        assertEquals(false, mayStartAutomaticSync(true, true, false, false, false))
+        assertEquals(false, mayStartAutomaticSync(true, false, true, false, false))
+        assertEquals(false, mayStartAutomaticSync(true, false, false, true, false))
+        assertEquals(false, mayStartAutomaticSync(true, false, false, false, true))
+    }
 }

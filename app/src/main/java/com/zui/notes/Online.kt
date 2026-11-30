@@ -6,15 +6,24 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import android.widget.Toast
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.room.withTransaction
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -37,8 +46,23 @@ private suspend fun request(path: String, method: String = "GET", token: String?
             conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
         }
         val status = conn.responseCode
-        val text = (if (status in 200..299) conn.inputStream else conn.errorStream)?.bufferedReader()?.use { it.readText() }.orEmpty()
-        val result = try { JSONObject(text) } catch (_: Exception) { JSONObject() }
+        val text = (if (status in 200..299) conn.inputStream else conn.errorStream)?.bufferedReader()?.use { reader ->
+            val out = StringBuilder()
+            val buffer = CharArray(8192)
+            while (true) {
+                ensureActive()
+                val n = reader.read(buffer)
+                if (n < 0) break
+                check(out.length + n <= 10_000_000) { "Server response is too large to process safely." }
+                out.append(buffer, 0, n)
+            }
+            out.toString()
+        }.orEmpty()
+        ensureActive()
+        val result = try { JSONObject(text) } catch (_: Exception) {
+            if (status in 200..299) throw IllegalStateException("Server returned an invalid response.")
+            JSONObject()
+        }
         if (status !in 200..299) throw IllegalStateException(if (status == 409) "Conflict: the server changed. Sync again to review." else result.optString("detail", "Server request failed (HTTP $status)"))
         result
     } finally { conn.disconnect() }
@@ -52,6 +76,9 @@ class ModeViewModel : ViewModel() {
 @Composable fun ModeApp(openDb: (String) -> NotesDb, model: ModeViewModel = viewModel()) {
     val mode = model.mode
     val session = model.session
+    val context = LocalContext.current
+    fun disableReports(): Boolean = try { PhoneReportScheduler.disable(context); true }
+        catch (_: Exception) { Toast.makeText(context, "Could not disable phone reports. Try again before switching modes.", Toast.LENGTH_LONG).show(); false }
     val db = remember(mode, session?.id) {
         when {
             mode == "offline" -> openDb("notepad.db")
@@ -61,17 +88,20 @@ class ModeViewModel : ViewModel() {
     }
     DisposableEffect(db) { onDispose { db?.close() } }
     if (db != null) {
-        Notepad(db, session) { model.session = null; model.mode = "" }
+        Notepad(db, session) { if (disableReports()) { model.session = null; model.mode = "" } }
     } else if (mode == "login") {
-        LoginScreen(onBack = { model.mode = "" }, onLogin = { model.session = it; model.mode = "online" })
+        LoginScreen(onBack = { model.mode = "" }, onLogin = {
+            val otherAccount = try { PhoneReportStore(context).activeAccount()?.let { account -> account != it.id } == true } catch (_: Exception) { true }
+            if (!otherAccount || disableReports()) { model.session = it; model.mode = "online" }
+        })
     } else {
         MaterialTheme { Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Text("Notepad", style = MaterialTheme.typography.headlineMedium)
             Text("Choose how to use this device. Offline and online data are kept separately.")
-            Button(onClick = { model.session = null; model.mode = "offline" }, modifier = Modifier.fillMaxWidth()) { Text("Offline mode") }
+            Button(onClick = { if (disableReports()) { model.session = null; model.mode = "offline" } }, modifier = Modifier.fillMaxWidth()) { Text("Offline mode") }
             Text("Offline data stays only on this device, without backup or sync. Uninstalling or losing the device can lose it.")
             Button(onClick = { model.mode = "login" }, modifier = Modifier.fillMaxWidth()) { Text("Online mode") }
-            Text("Online requires an approved account. Notes and calendar can be synchronized manually.")
+            Text("Online requires an approved account. Choosing offline mode disables scheduled phone reports.")
         } }
     }
 }
@@ -118,8 +148,8 @@ private fun canonical(kind: String, data: JSONObject?): String? {
     return if (kind == "note") JSONObject().put("title", data.getString("title")).put("body", data.getString("body")).put("tags", data.getString("tags")).put("updated", data.getLong("updated")).put("drawingData", if (data.isNull("drawingData")) JSONObject.NULL else data.getString("drawingData")).toString()
     else JSONObject().put("text", data.getString("text")).toString()
 }
-private data class RemoteRecord(val kind: String, val id: String, val version: Long, val canonical: String?)
-private data class SyncConflict(val key: String, val local: String?, val remote: RemoteRecord)
+internal data class RemoteRecord(val kind: String, val id: String, val version: Long, val canonical: String?)
+internal data class SyncConflict(val key: String, val local: String?, val remote: RemoteRecord)
 private data class SyncResult(val message: String, val conflicts: List<SyncConflict>)
 
 private suspend fun remoteRecords(token: String): Map<String, RemoteRecord> {
@@ -127,9 +157,10 @@ private suspend fun remoteRecords(token: String): Map<String, RemoteRecord> {
     val list = request("/records", token = token).getJSONArray("records")
     for (i in 0 until list.length()) {
         val item = list.getJSONObject(i); val kind = item.getString("kind"); val id = item.getString("id")
-        require(kind == "note" || kind == "calendar") { "Unsupported server record" }
+        val version = item.getLong("version")
+        require(validRemoteRecord(kind, id, version)) { "Invalid server record; sync stopped." }
         val value = if (item.getBoolean("deleted")) null else canonical(kind, item.getJSONObject("data"))
-        remote["$kind:$id"] = RemoteRecord(kind, id, item.getLong("version"), value)
+        check(remote.put("$kind:$id", RemoteRecord(kind, id, version, value)) == null) { "Duplicate server record; sync stopped." }
     }
     return remote
 }
@@ -137,12 +168,12 @@ private suspend fun remoteRecords(token: String): Map<String, RemoteRecord> {
 private suspend fun localValue(db: NotesDb, key: String): String? {
     val parts = key.split(':', limit = 2)
     return if (parts[0] == "note") {
-        db.notes().all().find { it.id == parts[1] }?.let { canonical("note", noteJson(it)) }
+        db.notes().get(parts[1])?.let { canonical("note", noteJson(it)) }
     } else {
         val id = parts[1]; val index = id.lastIndexOf(':')
         require(index > 0) { "Invalid calendar entry" }
         val date = id.substring(0, index); val hour = id.substring(index + 1).toInt()
-        db.calendar().all().find { it.date == date && it.hour == hour }?.let { canonical("calendar", calendarJson(it)) }
+        db.calendar().get(date, hour)?.let { canonical("calendar", calendarJson(it)) }
     }
 }
 
@@ -153,7 +184,7 @@ private suspend fun applyRemote(db: NotesDb, key: String, record: RemoteRecord, 
         if (record.kind == "note") {
             if (record.canonical == null) db.notes().delete(record.id) else {
                 val obj = JSONObject(record.canonical)
-                val existing = db.notes().all().find { it.id == record.id }
+                val existing = db.notes().get(record.id)
                 db.notes().put(Note(id = record.id, title = obj.getString("title"), body = obj.getString("body"), tags = obj.getString("tags"), updated = obj.getLong("updated"), imageUri = existing?.imageUri, drawingData = if (obj.isNull("drawingData")) null else obj.getString("drawingData")))
             }
         } else {
@@ -187,6 +218,7 @@ private suspend fun synchronize(db: NotesDb, token: String): SyncResult {
         val l = local[key]; val base = baselines[key]; val r = remote[key]
         when (decideSync(l, base != null, base?.canonical, base?.version ?: 0, r != null, r?.canonical, r?.version ?: 0)) {
             SyncDecision.MISSING_HISTORY -> throw IllegalStateException("Server history is missing for $key. Sync stopped; other records may already have synced. Contact the administrator.")
+            SyncDecision.INCONSISTENT_HISTORY -> throw IllegalStateException("Server history changed unexpectedly for $key. Sync stopped; contact the administrator before continuing.")
             SyncDecision.NOOP -> Unit
             SyncDecision.CONFLICT -> conflicts.add(SyncConflict(key, l, requireNotNull(r)))
             SyncDecision.PUSH -> {
@@ -194,7 +226,12 @@ private suspend fun synchronize(db: NotesDb, token: String): SyncResult {
                 val version = pushRecord(token, key, l, r?.version ?: 0)
                 db.baselines().put(SyncBaseline(key, version, l))
             }
-            SyncDecision.PULL -> applyRemote(db, key, requireNotNull(r), l)
+            SyncDecision.PULL -> {
+                val record = requireNotNull(r)
+                val hasImage = record.kind == "note" && !db.notes().get(record.id)?.imageUri.isNullOrBlank()
+                if (needsAttachmentDeletionReview(record.kind, record.canonical, hasImage)) conflicts.add(SyncConflict(key, l, record))
+                else applyRemote(db, key, record, l)
+            }
             SyncDecision.ADVANCE -> db.baselines().put(SyncBaseline(key, requireNotNull(r).version, l))
         }
     }
@@ -218,52 +255,148 @@ private suspend fun resolveConflict(db: NotesDb, token: String, conflict: SyncCo
     }
 }
 
-@Composable fun OnlineSettings(db: NotesDb, session: OnlineSession, onExit: () -> Unit) {
+internal class SyncCoordinator(private val db: NotesDb, private val session: OnlineSession) {
+    private val mutex = Mutex()
+    var busy by mutableStateOf(false)
+        private set
+    var status by mutableStateOf("Waiting to sync")
+        private set
+    var conflicts by mutableStateOf<List<SyncConflict>>(emptyList())
+        private set
+
+    suspend fun sync() = mutex.withLock {
+        busy = true
+        status = "Syncing…"
+        try {
+            val result = synchronize(db, session.token)
+            conflicts = result.conflicts
+            status = result.message
+        } catch (e: CancellationException) {
+            status = "Sync interrupted; it will retry when online."
+            throw e
+        } catch (e: Exception) {
+            status = "Sync failed: ${e.message ?: "unknown error"}. Retry when connected."
+            throw e
+        } finally {
+            busy = false
+        }
+    }
+
+    suspend fun resolve(conflict: SyncConflict, keepLocal: Boolean) = mutex.withLock {
+        busy = true
+        try {
+            resolveConflict(db, session.token, conflict, keepLocal)
+            conflicts = conflicts.filterNot { it.key == conflict.key }
+            status = if (conflicts.isEmpty()) "Conflict resolved. Sync will continue." else "${conflicts.size} conflict(s) need review."
+        } finally {
+            busy = false
+        }
+    }
+}
+
+@Composable internal fun OnlineSettings(session: OnlineSession, sync: SyncCoordinator, onExit: () -> Unit) {
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val phoneStore = remember(context) { try { PhoneReportStore(context) } catch (_: Exception) { null } }
+    var phoneRevision by remember { mutableIntStateOf(0) }
+    var configurePhoneBot by remember { mutableStateOf<JSONObject?>(null) }
     var busy by remember { mutableStateOf(false) }; var status by remember { mutableStateOf("") }
     var keys by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
     var bots by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
     var pending by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
-    var conflicts by remember { mutableStateOf<List<SyncConflict>>(emptyList()) }
+    val conflicts = sync.conflicts
     var reviewing by remember { mutableStateOf<SyncConflict?>(null) }
     var showKey by remember { mutableStateOf(false) }; var showBot by remember { mutableStateOf(false) }
+    var removeKey by remember { mutableStateOf<JSONObject?>(null) }; var removeBot by remember { mutableStateOf<JSONObject?>(null) }
     var showPassword by remember { mutableStateOf(false) }
     fun array(value: JSONArray): List<JSONObject> = (0 until value.length()).map { value.getJSONObject(it) }
     suspend fun refresh() {
         keys = array(request("/keys", token = session.token).getJSONArray("keys"))
         bots = array(request("/bots", token = session.token).getJSONArray("bots"))
+        phoneStore?.updateChats(session.id, bots)
+        val localIds = phoneStore?.bots(session.id)?.map { it.id }?.toSet().orEmpty()
+        if (phoneStore?.isActive(session.id) == true && (bots.isEmpty() || bots.any { it.getString("id") !in localIds })) {
+            PhoneReportScheduler.disable(context)
+            phoneStore.status("Reports disabled: configure phone tokens for all current bots and enable again.")
+        }
+        phoneRevision++
         if (session.isAdmin) pending = array(request("/admin/pending", token = session.token).getJSONArray("users"))
     }
     fun runAction(action: suspend () -> Unit) {
         scope.launch { busy = true; try { action() } catch (e: CancellationException) { throw e } catch (e: Exception) { status = e.message ?: "Request failed" } finally { busy = false } }
     }
-    LaunchedEffect(session.id) { runAction { refresh() } }
+    LaunchedEffect(session.id) { runAction {
+        if (phoneStore?.isActive(session.id) == true) PhoneReportScheduler.schedule(context)
+        refresh()
+    } }
+    val localBots = remember(phoneRevision, session.id) { phoneStore?.bots(session.id).orEmpty() }
+    val phoneEnabled = remember(phoneRevision, session.id) { phoneStore?.isActive(session.id) == true }
+    val exactAllowed = remember(phoneRevision) { PhoneReportScheduler.exactAllowed(context) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Online · ${session.username}", style = MaterialTheme.typography.headlineSmall)
-        Text("Notes and calendar sync only when you press Sync now. Photos, videos, books and study history stay on this device. Existing offline data stays separate.")
-        Button(onClick = { runAction { val result = synchronize(db, session.token); conflicts = result.conflicts; status = result.message } }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("Sync now") }
+        Text("Notes and calendar sync automatically while online and the app is in use. Photos, videos, books and study history stay on this device. Existing offline data stays separate.")
+        Button(onClick = { runAction { sync.sync() } }, enabled = !busy && !sync.busy, modifier = Modifier.fillMaxWidth()) { Text("Sync now") }
+        Text(sync.status)
         if (status.isNotBlank()) Text(status)
         if (conflicts.isNotEmpty()) {
             Text("Conflicts to review", style = MaterialTheme.typography.titleMedium)
             Text("Each choice replaces the other copy. Review both before choosing.")
             conflicts.forEach { conflict ->
-                OutlinedButton(onClick = { reviewing = conflict }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("Review ${conflict.key}") }
+                OutlinedButton(onClick = { reviewing = conflict }, enabled = !busy && !sync.busy, modifier = Modifier.fillMaxWidth()) { Text("Review ${conflict.key}") }
             }
         }
         Text("Manage API keys", style = MaterialTheme.typography.titleMedium)
         Text("Keys are encrypted on the server. The daily update is a plain calendar summary and does not use the selected AI key.")
         keys.forEach { k -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text("${k.optString("name")} · ${k.optString("provider")}", Modifier.weight(1f))
-            TextButton(onClick = { runAction { request("/keys/${k.getString("id")}", "DELETE", session.token); refresh(); status = "Key removed." } }) { Text("Remove") }
+            TextButton(onClick = { removeKey = k }, enabled = !busy) { Text("Remove") }
         } }
         OutlinedButton(onClick = { showKey = true }, enabled = !busy) { Text("Add API key") }
         Text("Manage bots", style = MaterialTheme.typography.titleMedium)
-        bots.forEach { b -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text("${b.optString("name")} · ${b.optJSONArray("chats")?.length() ?: 0} chat(s)", Modifier.weight(1f))
-            TextButton(onClick = { runAction { request("/bots/${b.getString("id")}", "DELETE", session.token); refresh(); status = "Bot removed." } }) { Text("Remove") }
-        } }
+        bots.forEach { b ->
+            val associatedKey = keys.find { it.optString("id") == b.optString("key_id") }
+            val chats = b.optJSONArray("chats")
+            val chatList = if (chats == null) "" else (0 until chats.length()).joinToString(", ") { chats.optString(it) }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Column(Modifier.weight(1f)) {
+                    Text(b.optString("name"))
+                    Text("API key: ${associatedKey?.optString("name") ?: "Unknown"} · Chats: $chatList", style = MaterialTheme.typography.bodySmall)
+                    Text(if (localBots.any { it.id == b.optString("id") }) "Phone token configured" else "Phone token not configured", style = MaterialTheme.typography.bodySmall)
+                    TextButton(onClick = { configurePhoneBot = b }, enabled = !busy && phoneStore != null) { Text("Set phone token") }
+                }
+                TextButton(onClick = { removeBot = b }, enabled = !busy) { Text("Remove") }
+            }
+        }
         OutlinedButton(onClick = { showBot = true }, enabled = !busy && keys.isNotEmpty()) { Text("Add bot") }
         if (keys.isEmpty()) Text("Add a key before adding a bot.")
+        Text("Daily Telegram reports", style = MaterialTheme.typography.titleMedium)
+        Text("This phone sends the previous day's calendar at midnight Kerala time. Enable on only one phone per account to avoid duplicates. The phone must be on and connected; Android may delay delivery. Install the updated server to disable its old scheduler.")
+        if (phoneStore == null) Text("Secure phone storage is unavailable; reports cannot be enabled.")
+        else {
+            Text(if (phoneEnabled) "Phone reports enabled" else "Phone reports off")
+            Text("Configured tokens: ${localBots.size} of ${bots.size}. ${phoneStore.status()}", style = MaterialTheme.typography.bodySmall)
+            if (!exactAllowed) Text("Exact alarms are not allowed; reports may be late. Allow alarms in system settings and refresh.")
+            if (Build.VERSION.SDK_INT >= 31 && !exactAllowed) OutlinedButton(onClick = {
+                try { context.startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:${context.packageName}"))) }
+                catch (_: Exception) { status = "Could not open alarm permission settings." }
+            }) { Text("Allow exact alarms") }
+            if (phoneEnabled) OutlinedButton(onClick = {
+                try { PhoneReportScheduler.disable(context); phoneRevision++; status = "Phone reports disabled." }
+                catch (_: Exception) { status = "Could not disable phone reports." }
+            }) { Text("Disable phone reports") }
+            else Button(enabled = !busy && bots.isNotEmpty() && bots.all { b -> localBots.any { it.id == b.optString("id") } }, onClick = {
+                try {
+                    phoneStore.enable(session.id)
+                    try { PhoneReportScheduler.schedule(context) } catch (e: Exception) { phoneStore.disable(); throw e }
+                    phoneRevision++; status = "Phone reports scheduled. Delivery can be delayed by Android or connectivity."
+                } catch (_: Exception) { status = "Could not schedule phone reports." }
+            }) { Text("Enable on this phone") }
+            if (bots.isEmpty() || bots.any { b -> localBots.none { it.id == b.optString("id") } }) Text("Configure a phone token for every listed bot before enabling.")
+            TextButton(onClick = {
+                try { if (phoneStore.isActive(session.id)) PhoneReportScheduler.schedule(context); phoneRevision++ }
+                catch (_: Exception) { status = "Could not refresh the phone schedule." }
+            }) { Text("Refresh phone status") }
+        }
         if (session.isAdmin) {
             Text("Admin panel · pending registrations", style = MaterialTheme.typography.titleMedium)
             if (pending.isEmpty()) Text("No pending requests.")
@@ -280,13 +413,41 @@ private suspend fun resolveConflict(db: NotesDb, token: String, conflict: SyncCo
         TextButton(onClick = { runAction { request("/auth/logout", "POST", session.token); onExit() } }, enabled = !busy) { Text("Sign out") }
     }
     if (busy) AlertDialog(onDismissRequest = {}, title = { Text("Working…") }, text = { Text("Please wait for the server request to finish.") }, confirmButton = {})
+    removeKey?.let { key ->
+        AlertDialog(onDismissRequest = { removeKey = null }, title = { Text("Remove API key?") }, text = { Text("Remove ${key.optString("name")}? Bots using it must be removed first.") }, confirmButton = {
+            TextButton(onClick = { removeKey = null; runAction { request("/keys/${key.getString("id")}", "DELETE", session.token); refresh(); status = "Key removed." } }) { Text("Remove") }
+        }, dismissButton = { TextButton(onClick = { removeKey = null }) { Text("Cancel") } })
+    }
+    configurePhoneBot?.let { bot ->
+        var token by remember(bot.optString("id")) { mutableStateOf("") }
+        AlertDialog(onDismissRequest = { configurePhoneBot = null }, title = { Text("Phone token for ${bot.optString("name")}") },
+            text = { Column {
+                Text("Re-enter this bot's Telegram token. It stays encrypted on this phone and is used for direct Telegram delivery. Use the token for this exact bot.")
+                OutlinedTextField(token, { token = it }, label = { Text("Bot token") }, visualTransformation = PasswordVisualTransformation())
+            } },
+            confirmButton = { TextButton(onClick = {
+                try {
+                    val chats = bot.getJSONArray("chats")
+                    phoneStore!!.saveBot(session.id, bot.getString("id"), bot.getString("name"), token.trim(), (0 until chats.length()).map { chats.getString(it) })
+                    phoneRevision++; status = "Phone token saved."; configurePhoneBot = null
+                } catch (_: Exception) { status = "Could not save token; check its format and chat IDs."; configurePhoneBot = null }
+            }) { Text("Save") } }, dismissButton = { TextButton(onClick = { configurePhoneBot = null }) { Text("Cancel") } })
+    }
+    removeBot?.let { bot ->
+        AlertDialog(onDismissRequest = { removeBot = null }, title = { Text("Remove bot?") }, text = { Text("Remove ${bot.optString("name")}? Its daily messages will stop.") }, confirmButton = {
+            TextButton(onClick = { removeBot = null; runAction {
+                request("/bots/${bot.getString("id")}", "DELETE", session.token)
+                phoneStore?.removeBot(session.id, bot.getString("id")); phoneRevision++
+                refresh(); status = "Bot removed. Refresh settings on other configured phones too."
+            } }) { Text("Remove") }
+        }, dismissButton = { TextButton(onClick = { removeBot = null }) { Text("Cancel") } })
+    }
     reviewing?.takeIf { !busy }?.let { conflict ->
         ConflictDialog(conflict, status, onDismiss = { reviewing = null }, onChoose = { keepLocal ->
             runAction {
-                resolveConflict(db, session.token, conflict, keepLocal)
-                conflicts = conflicts.filterNot { it.key == conflict.key }
+                sync.resolve(conflict, keepLocal)
                 reviewing = null
-                status = "Conflict resolved. ${conflicts.size} remaining."
+                status = sync.status
             }
         })
     }
@@ -294,7 +455,13 @@ private suspend fun resolveConflict(db: NotesDb, token: String, conflict: SyncCo
         showKey = false; runAction { request("/keys", "POST", session.token, JSONObject().put("name", name).put("provider", provider).put("secret", secret)); refresh(); status = "Key added." }
     })
     if (showBot) BotDialog(keys, onDismiss = { showBot = false }, onSave = { name, token, key, chats ->
-        showBot = false; runAction { request("/bots", "POST", session.token, JSONObject().put("name", name).put("token", token).put("key_id", key).put("chats", JSONArray(chats))); refresh(); status = "Bot added." }
+        showBot = false; runAction {
+            val result = request("/bots", "POST", session.token, JSONObject().put("name", name).put("token", token).put("key_id", key).put("chats", JSONArray(chats)))
+            val id = result.getString("id")
+            val saved = try { phoneStore?.saveBot(session.id, id, name, token, chats); phoneStore != null } catch (_: Exception) { false }
+            refresh()
+            status = if (saved) "Bot added. Phone token saved securely." else "Bot added on server, but its phone token was not saved. Set phone token before enabling reports."
+        }
     })
     if (showPassword) PasswordDialog(onDismiss = { showPassword = false }, onSave = { old, new ->
         showPassword = false; runAction { request("/auth/change-password", "POST", session.token, JSONObject().put("current_password", old).put("new_password", new)); onExit() }

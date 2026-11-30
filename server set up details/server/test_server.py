@@ -58,6 +58,11 @@ class ServerTests(unittest.TestCase):
         with main.db() as db:
             self.assertNotIn(b'very-secret', bytes(db.execute('SELECT secret FROM api_keys WHERE id=?', (key,)).fetchone()[0]))
 
+    def test_server_does_not_start_legacy_telegram_scheduler(self):
+        # The phone is now the only sender; service startup must not create a sender.
+        self.assertFalse(hasattr(main, 'scheduler'))
+        self.assertFalse(hasattr(main, 'send_daily'))
+
     def test_invalid_input_does_not_echo_secrets(self):
         r = self.client.post(main.PREFIX + '/auth/register', json={'username': '!', 'password': 'do-not-echo-secret'})
         self.assertEqual(r.status_code, 422)

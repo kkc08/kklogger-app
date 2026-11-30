@@ -1,6 +1,6 @@
 # Working plan: offline and online modes
 
-**Status: initial implementation, not production-verified.** The earlier shared-owner-token prototype has been replaced by an account-based server and matching initial Android integration. GitHub Actions successfully ran unit tests and built the debug APK for Android revision `69f2345`: https://github.com/kkc08/kklogger-app/actions/runs/46400267947. Physical devices, deployed Funnel and actual Telegram delivery have not been tested. See the Hermes guide for deployment instructions and security limitations.
+**Status: initial implementation, not production-verified.** The earlier shared-owner-token prototype has been replaced by an account-based server and matching initial Android integration. GitHub Actions ran unit tests and built the debug APK for earlier Android revision `69f2345`: https://github.com/kkc08/kklogger-app/actions/runs/46400267947. The later foreground-sync changes need a full Android build. Physical devices, deployed Funnel and actual Telegram delivery have not been tested. See the Hermes guide for deployment instructions and security limitations.
 
 ## Product requirements
 
@@ -20,7 +20,7 @@
 3. **Notes service:** maintain users, pending registrations, securely hashed passwords, sessions, roles, notes, calendar entries, key/bot configurations, and delivery records. Every request must authorize against the authenticated user; admin-only operations require a server-verified admin role. Never trust a client-supplied user ID or admin flag.
 4. **Storage and secrets:** back up server data securely, encrypt bot tokens and provider secrets at rest with a key stored separately from the database, and restrict server file permissions. Notes and calendar encryption and backup protections must be documented accurately. Do not log credentials, authorization headers, token-bearing URLs or sensitive data.
 5. **Sync:** define a versioned protocol for per-user records, stable IDs, offline edits while signed in, deletions/tombstones, retry, and conflicts. Preserve edits rather than silently overwriting across devices. Separate data by mode and account so offline data or another user's data is never silently uploaded or displayed. Specify an explicit user-confirmed import path if offline data is later moved online. Make sync status and errors visible.
-6. **Scheduled reports:** a server-side scheduler uses each bot owner's calendar and configured time zone, sends to each chat separately, and records delivery attempts. Document retry, duplicate and downtime behavior; do not run multiple scheduler instances against the same database without coordination.
+6. **Scheduled reports:** one explicitly enabled Android phone queues a direct Telegram message at Kerala midnight for the prior day using its local online calendar. The server must not send; document encrypted phone tokens, permission, retry, duplicate, offline, sync and downtime limits.
 
 ## Security and onboarding decisions
 
@@ -46,13 +46,20 @@
 
 ## Progress
 
+- Phone bug review cycle 1: corrected report cancellation on offline/sign-out and kept the schedule across ordinary process death; removed a bot locally immediately after server deletion, even if refreshing fails.
+- Phone bug review cycle 2: reschedule after alarm-permission changes when Settings opens, disable reporting if refreshed bots are missing phone tokens, and keep only recent encrypted delivery receipts. Added timezone boundary tests and a server no-scheduler test; physical-device verification still required.
+- Phone implementation: added Keystore-encrypted per-account bot tokens/receipts, an opt-in Kerala-midnight alarm and network-constrained WorkManager sender, and removed the legacy server scheduler. Existing bots require token re-entry; existing servers require an actual upgrade/restart.
+- New request: move Telegram sending to one explicitly enabled Android phone, at midnight Asia/Kolkata for the calendar day just ended. Disable the legacy server scheduler by default to prevent two senders. Require Android setup, locally protected bot tokens and clear warnings about exact-alarm permission, connectivity, force-stop, multiple phones and retry/duplicate limits. Existing deployments must be upgraded; no remote server has been changed.
+- Current feature cycle: added automatic foreground synchronization for online notes/calendar, visible status, retry backoff, and manual conflict review. Background/process-death sync, media transfer, and unimplemented integrations remain incomplete.
+- Bug review cycle 1: guarded note/calendar edits and deletions against concurrent sync; blocked server history rollback and required review before remote deletion of notes with device-only images; fixed calendar date rollover.
+- Bug review cycle 2: added bounded JSON responses, malformed/duplicate server-record validation, cancellation checks and retry backoff; expanded focused policy/timing tests. The pure Kotlin test harness passed 24 checks and server tests passed. Full Android build, device, network, and real server integration tests are still required.
 - Current Android work: conflict review, focused sync-policy tests, and local data-loss fixes. Note drafts and active study state now survive activity recreation in memory; deletion asks for confirmation; OCR newline/resource handling, captured video cancellation, study break accounting, and coroutine state capture were corrected. Process death can still lose unsaved drafts or active study sessions. No server API changes.
 - Implementation started: prepare a self-contained, account-based server and matching Android integration. The earlier shared-token prototype will be replaced. Server deployment remains dependent on the owner/Hermes and on successful security verification.
 - [x] Initial plan created and restaurant reference archive inspected.
 - [x] Plan revised for fixed Funnel URL, offline/online modes, per-user accounts and administrator approval.
 - [x] Replace old shared-token prototype with initial per-user server, local admin utility, systemd unit and tests.
-- [x] Implement initial Android modes, signup/login, manual per-user notes/calendar sync, bot/key management and admin controls. Added conflict review with explicit device/server choice; drawings are not previewed. Automatic sync, media, book and study sync remain unimplemented.
+- [x] Implement initial Android modes, signup/login, per-user notes/calendar sync, bot/key management and admin controls. Added foreground automatic sync and conflict review with explicit device/server choice; drawings are not previewed. Background sync, media, book and study sync remain unimplemented.
 - [x] Update Hermes setup guide with actual commands, admin password change and local reset. Package server files so Hermes does not need Git access.
 - [x] Run server tests and Python syntax checks. GitHub Actions ran debug unit tests and assembled the debug APK for commit `69f2345`. Standalone sync-policy and study-timing checks also passed locally.
-- [ ] Run physical-device, real Funnel, real Telegram and end-to-end multi-device checks before production use.
+- [ ] Build and test the latest foreground-sync changes with the Android SDK, including phone-report changes with the Android SDK, then run physical-device alarm/reboot/force-stop/offline, real Funnel, real Telegram and end-to-end multi-device checks before production use.
 - [ ] Complete a security review; implement safe background sync, drawing previews for conflicts, safer account/session management, scheduler delivery status, and further recovery and abuse protections.

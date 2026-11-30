@@ -1,6 +1,7 @@
 package com.zui.notes
 
 import android.os.Bundle
+import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import java.io.File
@@ -42,8 +43,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.room.*
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.UUID
 import coil.compose.AsyncImage
@@ -54,6 +60,7 @@ data class Note(@PrimaryKey val id: String = UUID.randomUUID().toString(), val t
 @Dao interface NoteDao {
     @Query("SELECT * FROM notes ORDER BY updated DESC") fun observe(): kotlinx.coroutines.flow.Flow<List<Note>>
     @Query("SELECT * FROM notes") suspend fun all(): List<Note>
+    @Query("SELECT * FROM notes WHERE id=:id") suspend fun get(id: String): Note?
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun put(note: Note)
     @Query("DELETE FROM notes WHERE id=:id") suspend fun delete(id: String)
 }
@@ -62,6 +69,7 @@ data class CalendarEntry(val date: String, val hour: Int, val text: String)
 @Dao interface CalendarDao {
     @Query("SELECT * FROM calendar_entries WHERE date=:date") fun observeDay(date: String): kotlinx.coroutines.flow.Flow<List<CalendarEntry>>
     @Query("SELECT * FROM calendar_entries") suspend fun all(): List<CalendarEntry>
+    @Query("SELECT * FROM calendar_entries WHERE date=:date AND hour=:hour") suspend fun get(date: String, hour: Int): CalendarEntry?
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun put(entry: CalendarEntry)
     @Query("DELETE FROM calendar_entries WHERE date=:date AND hour=:hour") suspend fun delete(date: String, hour: Int)
 }
@@ -115,12 +123,14 @@ private val MIGRATION_6_7 = object : androidx.room.migration.Migration(6, 7) {
     }
 }
 
+internal fun openNotesDb(context: Context, name: String): NotesDb =
+    Room.databaseBuilder(context.applicationContext, NotesDb::class.java, name)
+        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7).build()
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        fun openDb(name: String) = Room.databaseBuilder(applicationContext, NotesDb::class.java, name)
-            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7).build()
-        setContent { ModeApp(::openDb) }
+        setContent { ModeApp(openDb = { name -> openNotesDb(applicationContext, name) }) }
     }
 }
 
@@ -173,12 +183,31 @@ private val accent = Color(0xFF286A54)
     val scope = rememberCoroutineScope()
     val draft: NoteDraftViewModel = viewModel(key = "note-draft-${online?.id ?: "offline"}")
     var deleteNote by remember { mutableStateOf<Note?>(null) }
+    var deleteError by remember { mutableStateOf("") }
+    var deleting by remember { mutableStateOf(false) }
+    var calendarEditing by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val sync = remember(db, online?.id) { online?.let { SyncCoordinator(db, it) } }
+    LaunchedEffect(sync, lifecycle, draft.visible, calendarEditing, deleteNote != null) {
+        if (sync == null || !mayStartAutomaticSync(true, draft.visible, calendarEditing, deleteNote != null, false)) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            var retryDelay = 15_000L
+            while (isActive) {
+                if (mayStartAutomaticSync(true, draft.visible, calendarEditing, deleteNote != null, sync.conflicts.isNotEmpty())) {
+                    try { sync.sync(); retryDelay = 15_000L }
+                    catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { retryDelay = (retryDelay * 2).coerceAtMost(300_000L) }
+                }
+                delay(retryDelay)
+            }
+        }
+    }
     MaterialTheme(colorScheme = lightColorScheme(primary = accent, background = Color(0xFFF7F8F5), surface = Color.White, onSurface = ink)) {
         Scaffold(containerColor = Color(0xFFF7F8F5), topBar = {
             Column(Modifier.fillMaxWidth().background(Color(0xFFF7F8F5)).padding(horizontal = 22.dp, vertical = 18.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) { Text("ZUI / NOTEBOOK", color = muted, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold); Text("Notepad", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = ink) }
+                    Column(Modifier.weight(1f)) { Text("ZUI / NOTEBOOK", color = muted, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold); Text("Notepad", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = ink); if (sync != null) Text(if (sync.busy) "Syncing…" else if (sync.conflicts.isNotEmpty()) "Sync needs review in Settings" else sync.status, maxLines = 2, color = muted, style = MaterialTheme.typography.labelSmall) }
                     TextButton(onClick = onExit) { Text(if (online == null) "Offline · Exit" else "${online.username} · Exit") }
                 }
                 Spacer(Modifier.height(16.dp))
@@ -197,7 +226,7 @@ private val accent = Color(0xFF286A54)
                             items(notes.filter { (it.title + it.body + it.tags).contains(query, true) }, key = { it.id }) { note ->
                                 Card(shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = Color.White), modifier = Modifier.fillMaxWidth().clickable { draft.open(note) }) {
                                     Column(Modifier.padding(18.dp)) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) { Text(note.title.ifBlank { "Untitled" }, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold); IconButton(onClick = { deleteNote = note }) { Icon(Icons.Default.DeleteOutline, "Delete", tint = muted) } }
+                                        Row(verticalAlignment = Alignment.CenterVertically) { Text(note.title.ifBlank { "Untitled" }, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold); IconButton(onClick = { deleteError = ""; deleteNote = note }) { Icon(Icons.Default.DeleteOutline, "Delete", tint = muted) } }
                                         if (!note.imageUri.isNullOrBlank()) AsyncImage(model = Uri.parse(note.imageUri), contentDescription = "Note attachment", modifier = Modifier.fillMaxWidth().height(150.dp))
                                         Text(note.body.ifBlank { "No content yet" }, color = muted, maxLines = 3, style = MaterialTheme.typography.bodyMedium)
                                         if (note.tags.isNotBlank()) { Spacer(Modifier.height(12.dp)); Text(note.tags.split(",").joinToString("   ·   ") { "#${it.trim()}" }, color = accent, style = MaterialTheme.typography.labelMedium) }
@@ -208,10 +237,10 @@ private val accent = Color(0xFF286A54)
                             if (notes.isEmpty()) item { EmptyCard("A quiet place for your thoughts.", "Tap + to create your first note.") }
                         }
                     }
-                    "Calendar" -> CalendarScreen(calendarDao)
+                    "Calendar" -> CalendarScreen(db) { calendarEditing = it }
                     "Study" -> StudyScreen(sessionDao, viewModel(key = "study-${online?.id ?: "offline"}"))
                     "Books" -> BooksScreen(libraryDao)
-                    else -> if (online == null) OfflineSettings() else OnlineSettings(db, online, onExit)
+                    else -> if (online == null || sync == null) OfflineSettings() else OnlineSettings(online, sync, onExit)
                 }
             }
         }
@@ -220,17 +249,39 @@ private val accent = Color(0xFF286A54)
         if (!draft.saving) {
             draft.saving = true
             scope.launch {
-                try { dao.put(note); draft.visible = false }
+                try {
+                    db.withTransaction {
+                        val original = draft.original
+                        if (original != null && dao.get(original.id) != original) {
+                            error("This note changed while you were editing. Copy your draft, cancel, and reopen the note before saving.")
+                        }
+                        dao.put(note)
+                    }
+                    draft.visible = false
+                }
                 catch (e: CancellationException) { throw e }
-                catch (_: Exception) { draft.status = "Could not save this note. Please try again." }
+                catch (e: Exception) { draft.status = e.message ?: "Could not save this note. Please try again." }
                 finally { draft.saving = false }
             }
         }
     })
     deleteNote?.let { note ->
-        AlertDialog(onDismissRequest = { deleteNote = null }, title = { Text("Delete note?") }, text = { Text("Delete ${note.title.ifBlank { "Untitled" }}? This cannot be undone.") },
-            confirmButton = { TextButton(onClick = { scope.launch { dao.delete(note.id) }; deleteNote = null }) { Text("Delete") } },
-            dismissButton = { TextButton(onClick = { deleteNote = null }) { Text("Cancel") } })
+        AlertDialog(onDismissRequest = { if (!deleting) deleteNote = null }, title = { Text("Delete note?") }, text = { Column { Text("Delete ${note.title.ifBlank { "Untitled" }}? This cannot be undone."); if (deleteError.isNotBlank()) Text(deleteError) } },
+            confirmButton = { TextButton(enabled = !deleting, onClick = {
+                deleting = true
+                scope.launch {
+                    try {
+                        db.withTransaction {
+                            check(dao.get(note.id) == note) { "This note changed. Cancel and review it before deleting." }
+                            dao.delete(note.id)
+                        }
+                        deleteNote = null
+                    } catch (e: CancellationException) { throw e }
+                    catch (e: Exception) { deleteError = e.message ?: "Could not delete note." }
+                    finally { deleting = false }
+                }
+            }) { Text(if (deleting) "Deleting…" else "Delete") } },
+            dismissButton = { TextButton(enabled = !deleting, onClick = { deleteNote = null }) { Text("Cancel") } })
     }
 }
 
@@ -321,18 +372,46 @@ private fun encodeStrokes(strokes: List<List<Offset>>): String = strokes.joinToS
     }, confirmButton = { TextButton(onClick = { onSave(encodeStrokes(strokes).ifBlank { null }) }) { Text("Save sketch") } }, dismissButton = { TextButton(onClick = onClose) { Text("Cancel") } })
 }
 
-@Composable private fun CalendarScreen(dao: CalendarDao) {
-    var day by remember { mutableIntStateOf(0) }; var selected by remember { mutableIntStateOf(-1) }; var text by remember { mutableStateOf("") }
-    val date = remember(day) { LocalDate.now().plusDays(day.toLong()).format(DateTimeFormatter.ISO_LOCAL_DATE) }
+@Composable private fun CalendarScreen(db: NotesDb, onEditingChange: (Boolean) -> Unit) {
+    val dao = db.calendar()
+    var day by remember { mutableIntStateOf(0) }; var selected by remember { mutableIntStateOf(-1) }
+    var text by remember { mutableStateOf("") }; var original by remember { mutableStateOf<String?>(null) }
+    var editingDate by remember { mutableStateOf("") }
+    var saving by remember { mutableStateOf(false) }; var error by remember { mutableStateOf("") }
+    var today by remember { mutableStateOf(LocalDate.now()) }
+    LaunchedEffect(Unit) { while (isActive) { delay(60_000); today = LocalDate.now() } }
+    val date = remember(day, today) { today.plusDays(day.toLong()).format(DateTimeFormatter.ISO_LOCAL_DATE) }
     val entries by dao.observeDay(date).collectAsState(initial = emptyList())
     val scope = rememberCoroutineScope()
     val slots = entries.associate { it.hour to it.text }
+    DisposableEffect(Unit) { onDispose { onEditingChange(false) } }
     Column {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) { IconButton(onClick = { day-- }) { Icon(Icons.Default.ChevronLeft, "Previous day") }; Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) { Text(if (day == 0) "TODAY" else date, color = muted, style = MaterialTheme.typography.labelSmall); Text(LocalDate.parse(date).format(DateTimeFormatter.ofPattern("EEEE, MMM d")), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold) }; IconButton(onClick = { day++ }) { Icon(Icons.Default.ChevronRight, "Next day") } }
         Text("24-HOUR PLAN     ·     SAVED ON DEVICE", color = muted, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, modifier = Modifier.padding(vertical = 10.dp))
-        LazyColumn { items((0..23).toList()) { h -> Row(Modifier.fillMaxWidth().clickable { selected = h; text = slots[h] ?: "" }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) { Text("%02d:00".format(h), Modifier.width(62.dp), color = muted, style = MaterialTheme.typography.labelMedium); Surface(color = if (slots.containsKey(h)) Color(0xFFEAF2EC) else Color.White, shape = RoundedCornerShape(13.dp), modifier = Modifier.weight(1f)) { Text(slots[h] ?: "Add an entry", Modifier.padding(13.dp), color = if (slots.containsKey(h)) ink else muted) } } } }
+        LazyColumn { items((0..23).toList()) { h -> Row(Modifier.fillMaxWidth().clickable { selected = h; editingDate = date; original = slots[h]; text = slots[h] ?: ""; error = ""; onEditingChange(true) }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) { Text("%02d:00".format(h), Modifier.width(62.dp), color = muted, style = MaterialTheme.typography.labelMedium); Surface(color = if (slots.containsKey(h)) Color(0xFFEAF2EC) else Color.White, shape = RoundedCornerShape(13.dp), modifier = Modifier.weight(1f)) { Text(slots[h] ?: "Add an entry", Modifier.padding(13.dp), color = if (slots.containsKey(h)) ink else muted) } } } }
     }
-    if (selected >= 0) AlertDialog(onDismissRequest = { selected = -1 }, title = { Text("${"%02d".format(selected)}:00") }, text = { OutlinedTextField(text, { text = it }, label = { Text("Plan this hour") }) }, confirmButton = { TextButton(onClick = { val hour = selected; val value = text; val selectedDate = date; scope.launch { if (value.isBlank()) dao.delete(selectedDate, hour) else dao.put(CalendarEntry(selectedDate, hour, value)) }; selected = -1 }) { Text("Save") } }, dismissButton = { TextButton(onClick = { selected = -1 }) { Text("Cancel") } })
+    if (selected >= 0) AlertDialog(
+        onDismissRequest = { if (!saving) { selected = -1; onEditingChange(false) } },
+        title = { Text("$editingDate · ${"%02d".format(selected)}:00") },
+        text = { Column { OutlinedTextField(text, { text = it }, enabled = !saving, label = { Text("Plan this hour") }); if (error.isNotBlank()) Text(error) } },
+        confirmButton = { TextButton(enabled = !saving, onClick = {
+            val hour = selected; val value = text; val selectedDate = editingDate; val expected = original
+            saving = true
+            scope.launch {
+                try {
+                    db.withTransaction {
+                        val current = dao.get(selectedDate, hour)?.text
+                        check(current == expected) { "This entry changed while editing. Copy your text, cancel and reopen before saving." }
+                        if (value.isBlank()) dao.delete(selectedDate, hour) else dao.put(CalendarEntry(selectedDate, hour, value))
+                    }
+                    selected = -1; onEditingChange(false)
+                } catch (e: CancellationException) { throw e }
+                catch (e: Exception) { error = e.message ?: "Could not save entry." }
+                finally { saving = false }
+            }
+        }) { Text(if (saving) "Saving…" else "Save") } },
+        dismissButton = { TextButton(enabled = !saving, onClick = { selected = -1; onEditingChange(false) }) { Text("Cancel") } },
+    )
 }
 
 @Composable private fun StudyScreen(dao: SessionDao, study: StudyViewModel) {
