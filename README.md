@@ -16,7 +16,7 @@ The server package, source and working plan are in `server set up details/`. The
 
 ## Experimental VM tab
 
-The VM tab integrates the supplied ShitJumpingVM Android app-virtualization engine for Android 8 and later. The integration has not yet been built or tested on a device. Guest data is stored locally and is not part of Notepad sync, but guests can use network access and run with Notepad’s UID. See [VM integration status](docs/VM_INTEGRATION.md) before use.
+The VM tab integrates the supplied ShitJumpingVM Android app-virtualization engine for Android 8 and later. A debug build, unit tests and a simple guest-launch smoke test passed on an Android 15 x86_64 emulator; physical devices and other guest apps remain untested. Guest data is stored locally and is not part of Notepad sync, but guests can use network access and run with Notepad’s UID. See [VM integration status](docs/VM_INTEGRATION.md) before use.
 
 ## Build APK
 
