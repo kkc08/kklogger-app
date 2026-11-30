@@ -115,13 +115,14 @@ jobs:
           gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --name android-build-log --dir logs
           find logs -type f | while IFS= read -r file; do echo "::notice title=Diagnostic file::$file"; done
           for file in $(find logs -name '*logcat.log'); do
-            grep -E 'Fatal signal|F/libc|F DEBUG|DEBUG +:|FATAL EXCEPTION|AndroidRuntime|ActivityManager: Process|nextvm-native|NativeHook|VirtualEngine|ATHook|Exception|SIGSEGV|SIGABRT' "$file" | tail -80 | while IFS= read -r line; do
+            pid=$(grep 'NEXTVM Application started' "$file" | head -1 | awk '{print $3}')
+            grep -E "Fatal signal|F/libc|F DEBUG|DEBUG +:|FATAL EXCEPTION|AndroidRuntime|Process crashed|Process com.zui.notes|SIGSEGV|SIGABRT|  ${pid} " "$file" | tail -100 | while IFS= read -r line; do
               safe=$(printf '%s' "$line" | sed 's/%/%25/g; s/\r/%0D/g; s/\n/%0A/g')
               echo "::warning title=VM crash log::$safe"
             done
           done
           for file in $(find logs -name '*.html'); do
-            grep -A 15 -B 2 -E 'failure|Exception|crash' "$file" | head -35 | while IFS= read -r line; do
+            grep -i -A 15 -B 2 -E 'fail|Exception|crash' "$file" | head -35 | while IFS= read -r line; do
               safe=$(printf '%s' "$line" | sed 's/%/%25/g; s/\r/%0D/g; s/\n/%0A/g')
               echo "::warning title=Test report::$safe"
             done
