@@ -55,7 +55,6 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-        <meta-data android:name="com.google.android.gms.version" android:value="243431006" />
         <!-- === VIRTUAL ENGINE SERVICE === -->
         <service
             android:name="com.nextvm.core.virtualization.engine.VirtualEngineService"
