@@ -1,5 +1,7 @@
 # Notepad — feature mapping and roadmap
 
+- **Settings visual refresh:** redesigned online and offline Settings with bordered sections, nested cards, clearer statuses, and new primary, secondary and destructive button styles. Existing actions and account restrictions remain. Physical-device and large-text layout checks are still needed.
+
 - **Book view correction (work in progress):** removed the separate Books tab and added an All notes / Book view switch within Notes. Notes can be created in and moved between book, chapter and topic sections; existing notes remain visible. Placement sync requires a matching updated server and includes protections against older clients. Twelve server tests passed; Android unit tests and debug APK build passed for `07e2fcc` (Actions run 46500356947). Real-device Room migration and end-to-end testing remain outstanding.
 
 - **Work in progress, not deployment-ready:** added experimental automatic Android session restoration with a Keystore-protected token (no saved password), restart-durability precautions and simulated server process-crash tests for rollback-journal and WAL databases, alongside experimental media and secret restoration. Eleven server tests pass; a physical power cut has not been tested. Android unit tests and debug APK build passed for automatic-sign-in commit `431572e` (GitHub Actions run 46453414238); real-device behavior needs testing. End-to-end recovery, storage lifecycle and the full review cycles remain outstanding.

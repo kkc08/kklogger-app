@@ -3,7 +3,13 @@ package com.zui.notes
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -215,9 +221,15 @@ class ModeViewModel : ViewModel() {
 }
 
 @Composable fun OfflineSettings() {
-    Column(Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("Offline mode", style = MaterialTheme.typography.headlineSmall)
-        Text("Your notes and calendar remain on this device. This mode does not back up or sync. Losing or uninstalling the app may lose your data.")
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 32.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        SettingsHeader("OFFLINE", "Your preferences and data on this device.")
+        SettingsSection(Icons.Default.PhoneAndroid, "On this device", "Private to this installation") {
+            SettingsStatus("Offline mode is active.")
+            SettingsBody("Your notes and calendar stay on this device. This mode does not back up or sync. Losing your device or uninstalling the app may lose your data.")
+        }
+        SettingsSection(Icons.Default.CloudOff, "Online features", "Available when you sign in") {
+            SettingsBody("Account sync, AI keys and Telegram reports are available in online mode. Offline and online data are kept separately.")
+        }
     }
 }
 
@@ -542,7 +554,9 @@ internal class SyncCoordinator(context: android.content.Context, private val db:
         if (session.isAdmin) pending = array(request("/admin/pending", token = session.token).getJSONArray("users"))
     }
     fun runAction(action: suspend () -> Unit) {
-        scope.launch { busy = true; try { action() } catch (e: CancellationException) { throw e } catch (e: Exception) { status = e.message ?: "Request failed" } finally { busy = false } }
+        if (busy) return
+        busy = true
+        scope.launch { try { action() } catch (e: CancellationException) { throw e } catch (e: Exception) { status = e.message ?: "Request failed" } finally { busy = false } }
     }
     LaunchedEffect(session.id) { runAction {
         if (phoneStore?.isActive(session.id) == true) PhoneReportScheduler.schedule(context)
@@ -551,87 +565,109 @@ internal class SyncCoordinator(context: android.content.Context, private val db:
     val localBots = remember(phoneRevision, secretRestore.revision, session.id) { phoneStore?.bots(session.id).orEmpty() }
     val phoneEnabled = remember(phoneRevision, secretRestore.revision, session.id) { phoneStore?.isActive(session.id) == true }
     val exactAllowed = remember(phoneRevision) { PhoneReportScheduler.exactAllowed(context) }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("Online · ${session.username}", style = MaterialTheme.typography.headlineSmall)
-        Text("Online sync for notes, calendar, library, study history and attachments is experimental. Keep backups until multi-device recovery is tested. Existing offline data stays separate. Current test limits: 512 MiB per attachment and 2 GiB per account; larger files will not sync.")
-        Button(onClick = { runAction { sync.sync() } }, enabled = !busy && !sync.busy, modifier = Modifier.fillMaxWidth()) { Text("Sync now") }
-        Text(sync.status)
-        if (status.isNotBlank()) Text(status)
-        if (conflicts.isNotEmpty()) {
-            Text("Conflicts to review", style = MaterialTheme.typography.titleMedium)
-            Text("Each choice replaces the other copy. Review both before choosing.")
-            conflicts.forEach { conflict ->
-                OutlinedButton(onClick = { reviewing = conflict }, enabled = !busy && !sync.busy, modifier = Modifier.fillMaxWidth()) { Text("Review ${conflict.key}") }
+    val snackbarHost = remember { SnackbarHostState() }
+    LaunchedEffect(status) { if (status.isNotBlank()) snackbarHost.showSnackbar(status) }
+    Box(Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 32.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        SettingsHeader("ONLINE", "Manage your account, connected services and this phone.")
+        if (status.isNotBlank()) SettingsStatus(status, prominent = true)
+
+        SettingsSection(Icons.Default.Sync, "Sync & backup", "Keep your account in step across devices") {
+            SettingsStatus(sync.status, prominent = sync.conflicts.isNotEmpty())
+            SettingsPrimaryButton(if (sync.busy) "Syncing…" else "Sync now", Icons.Default.Sync, enabled = !busy && !sync.busy) { runAction { sync.sync() } }
+            SettingsBody("Sync for notes, calendar, library, study history and attachments is experimental. Keep backups until multi-device recovery is tested. Offline data stays separate. Limits: 512 MiB per attachment and 2 GiB per account.")
+            if (conflicts.isNotEmpty()) {
+                SettingsInset {
+                    Text("Conflicts to review", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    SettingsBody("Each choice replaces the other copy. Review both before choosing.")
+                    conflicts.forEach { conflict ->
+                        SettingsSecondaryButton("Review ${conflict.key}", Icons.Default.ErrorOutline, enabled = !busy && !sync.busy) { reviewing = conflict }
+                    }
+                }
             }
         }
-        Text("Manage API keys", style = MaterialTheme.typography.titleMedium)
-        Text("AI keys and Telegram bot tokens are encrypted on the server and restored to your signed-in devices. AI chat and Telegram reports are sent from this phone.")
-        Text(secretRestore.status, style = MaterialTheme.typography.bodySmall)
-        TextButton(onClick = { runAction { secretRestore.restore(); refresh() } }, enabled = !busy && !secretRestore.busy) { Text("Restore account keys") }
-        keys.forEach { k -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text("${k.optString("name")} · ${k.optString("provider")}", Modifier.weight(1f))
-            TextButton(onClick = { removeKey = k }, enabled = !busy && !secretRestore.busy) { Text("Remove") }
-        } }
-        OutlinedButton(onClick = { showKey = true }, enabled = !busy && !secretRestore.busy) { Text("Add API key") }
-        Text("Manage bots", style = MaterialTheme.typography.titleMedium)
-        bots.forEach { b ->
-            val associatedKey = keys.find { it.optString("id") == b.optString("key_id") }
-            val chats = b.optJSONArray("chats")
-            val chatList = if (chats == null) "" else (0 until chats.length()).joinToString(", ") { chats.optString(it) }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Column(Modifier.weight(1f)) {
-                    Text(b.optString("name"))
-                    Text("API key: ${associatedKey?.optString("name") ?: "Unknown"} · Chats: $chatList", style = MaterialTheme.typography.bodySmall)
-                    Text(if (localBots.any { it.id == b.optString("id") }) "Phone token configured" else "Phone token not configured", style = MaterialTheme.typography.bodySmall)
-                    TextButton(onClick = { configurePhoneBot = b }, enabled = !busy && !secretRestore.busy && phoneStore != null) { Text("Set phone token") }
+
+        SettingsSection(Icons.Default.VpnKey, "API keys", "Your AI provider connections") {
+            SettingsBody("AI keys and Telegram bot tokens are encrypted on the server and restored to signed-in devices. AI chat and Telegram reports are sent from this phone.")
+            SettingsStatus(secretRestore.status)
+            SettingsSecondaryButton("Restore account keys", Icons.Default.CloudDownload, enabled = !busy && !secretRestore.busy) { runAction { secretRestore.restore(); refresh() } }
+            if (keys.isEmpty()) SettingsBody("No API keys yet. Add one to connect an AI provider.")
+            keys.forEach { k ->
+                SettingsInset {
+                    Text(k.optString("name"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    SettingsBody(k.optString("provider"))
+                    SettingsDangerButton("Remove key", Icons.Default.DeleteOutline, enabled = !busy && !secretRestore.busy) { removeKey = k }
                 }
-                TextButton(onClick = { removeBot = b }, enabled = !busy && !secretRestore.busy) { Text("Remove") }
+            }
+            SettingsPrimaryButton("Add API key", Icons.Default.Add, enabled = !busy && !secretRestore.busy) { showKey = true }
+        }
+
+        SettingsSection(Icons.Default.SmartToy, "Telegram bots", "Manage the bots linked to your account") {
+            if (bots.isEmpty()) SettingsBody("No bots added yet.")
+            bots.forEach { b ->
+                val associatedKey = keys.find { it.optString("id") == b.optString("key_id") }
+                val chats = b.optJSONArray("chats")
+                val chatList = if (chats == null) "" else (0 until chats.length()).joinToString(", ") { chats.optString(it) }
+                SettingsInset {
+                    Text(b.optString("name"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    SettingsBody("API key: ${associatedKey?.optString("name") ?: "Unknown"} · Chats: $chatList")
+                    SettingsBadge(if (localBots.any { it.id == b.optString("id") }) "Phone token configured" else "Phone token not configured")
+                    SettingsSecondaryButton("Set phone token", Icons.Default.PhoneAndroid, enabled = !busy && !secretRestore.busy && phoneStore != null) { configurePhoneBot = b }
+                    SettingsDangerButton("Remove bot", Icons.Default.DeleteOutline, enabled = !busy && !secretRestore.busy) { removeBot = b }
+                }
+            }
+            SettingsPrimaryButton("Add bot", Icons.Default.Add, enabled = !busy && !secretRestore.busy && keys.isNotEmpty()) { showBot = true }
+            if (keys.isEmpty()) SettingsBody("Add a key before adding a bot.")
+        }
+
+        SettingsSection(Icons.Default.Notifications, "Daily Telegram reports", "A daily summary, sent from this phone") {
+            SettingsBody("This phone sends the previous day's calendar at midnight Kerala time. Enable on only one phone per account to avoid duplicates. The phone must be on and connected; Android may delay delivery. Install the updated server to disable its old scheduler.")
+            if (phoneStore == null) SettingsStatus("Secure phone storage is unavailable; reports cannot be enabled.", prominent = true)
+            else {
+                SettingsBadge(if (phoneEnabled) "REPORTS ENABLED" else "REPORTS OFF")
+                SettingsStatus("Configured tokens: ${localBots.size} of ${bots.size}. ${phoneStore.status()}")
+                if (!exactAllowed) SettingsStatus("Exact alarms are not allowed; reports may be late. Allow alarms in system settings and refresh.", prominent = true)
+                if (Build.VERSION.SDK_INT >= 31 && !exactAllowed) SettingsSecondaryButton("Allow exact alarms", Icons.Default.Schedule) {
+                    try { context.startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:${context.packageName}"))) }
+                    catch (_: Exception) { status = "Could not open alarm permission settings." }
+                }
+                if (phoneEnabled) SettingsSecondaryButton("Disable phone reports", Icons.Default.NotificationsOff) {
+                    try { PhoneReportScheduler.disable(context); phoneRevision++; status = "Phone reports disabled." }
+                    catch (_: Exception) { status = "Could not disable phone reports." }
+                }
+                else SettingsPrimaryButton("Enable on this phone", Icons.Default.NotificationsActive, enabled = !busy && bots.isNotEmpty() && bots.all { b -> localBots.any { it.id == b.optString("id") } }) {
+                    try {
+                        phoneStore.enable(session.id)
+                        try { PhoneReportScheduler.schedule(context) } catch (e: Exception) { phoneStore.disable(); throw e }
+                        phoneRevision++; status = "Phone reports scheduled. Delivery can be delayed by Android or connectivity."
+                    } catch (_: Exception) { status = "Could not schedule phone reports." }
+                }
+                if (bots.isEmpty() || bots.any { b -> localBots.none { it.id == b.optString("id") } }) SettingsBody("Configure a phone token for every listed bot before enabling.")
+                SettingsSecondaryButton("Refresh phone status", Icons.Default.Refresh) {
+                    try { if (phoneStore.isActive(session.id)) PhoneReportScheduler.schedule(context); phoneRevision++ }
+                    catch (_: Exception) { status = "Could not refresh the phone schedule." }
+                }
             }
         }
-        OutlinedButton(onClick = { showBot = true }, enabled = !busy && !secretRestore.busy && keys.isNotEmpty()) { Text("Add bot") }
-        if (keys.isEmpty()) Text("Add a key before adding a bot.")
-        Text("Daily Telegram reports", style = MaterialTheme.typography.titleMedium)
-        Text("This phone sends the previous day's calendar at midnight Kerala time. Enable on only one phone per account to avoid duplicates. The phone must be on and connected; Android may delay delivery. Install the updated server to disable its old scheduler.")
-        if (phoneStore == null) Text("Secure phone storage is unavailable; reports cannot be enabled.")
-        else {
-            Text(if (phoneEnabled) "Phone reports enabled" else "Phone reports off")
-            Text("Configured tokens: ${localBots.size} of ${bots.size}. ${phoneStore.status()}", style = MaterialTheme.typography.bodySmall)
-            if (!exactAllowed) Text("Exact alarms are not allowed; reports may be late. Allow alarms in system settings and refresh.")
-            if (Build.VERSION.SDK_INT >= 31 && !exactAllowed) OutlinedButton(onClick = {
-                try { context.startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:${context.packageName}"))) }
-                catch (_: Exception) { status = "Could not open alarm permission settings." }
-            }) { Text("Allow exact alarms") }
-            if (phoneEnabled) OutlinedButton(onClick = {
-                try { PhoneReportScheduler.disable(context); phoneRevision++; status = "Phone reports disabled." }
-                catch (_: Exception) { status = "Could not disable phone reports." }
-            }) { Text("Disable phone reports") }
-            else Button(enabled = !busy && bots.isNotEmpty() && bots.all { b -> localBots.any { it.id == b.optString("id") } }, onClick = {
-                try {
-                    phoneStore.enable(session.id)
-                    try { PhoneReportScheduler.schedule(context) } catch (e: Exception) { phoneStore.disable(); throw e }
-                    phoneRevision++; status = "Phone reports scheduled. Delivery can be delayed by Android or connectivity."
-                } catch (_: Exception) { status = "Could not schedule phone reports." }
-            }) { Text("Enable on this phone") }
-            if (bots.isEmpty() || bots.any { b -> localBots.none { it.id == b.optString("id") } }) Text("Configure a phone token for every listed bot before enabling.")
-            TextButton(onClick = {
-                try { if (phoneStore.isActive(session.id)) PhoneReportScheduler.schedule(context); phoneRevision++ }
-                catch (_: Exception) { status = "Could not refresh the phone schedule." }
-            }) { Text("Refresh phone status") }
-        }
-        if (session.isAdmin) {
-            Text("Admin panel · pending registrations", style = MaterialTheme.typography.titleMedium)
-            if (pending.isEmpty()) Text("No pending requests.")
-            pending.forEach { u -> Column {
-                Text(u.optString("username"))
-                Row {
-                    TextButton(onClick = { runAction { request("/admin/users/${u.getString("id")}/approve", "POST", session.token); refresh() } }) { Text("Approve") }
-                    TextButton(onClick = { runAction { request("/admin/users/${u.getString("id")}/reject", "POST", session.token); refresh() } }) { Text("Reject") }
+
+        if (session.isAdmin) SettingsSection(Icons.Default.AdminPanelSettings, "Admin panel", "Pending registration requests") {
+            if (pending.isEmpty()) SettingsBody("No pending requests.")
+            pending.forEach { u ->
+                SettingsInset {
+                    Text(u.optString("username"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    SettingsPrimaryButton("Approve", Icons.Default.Check, enabled = !busy) { runAction { request("/admin/users/${u.getString("id")}/approve", "POST", session.token); refresh() } }
+                    SettingsDangerButton("Reject", Icons.Default.Close, enabled = !busy) { runAction { request("/admin/users/${u.getString("id")}/reject", "POST", session.token); refresh() } }
                 }
-            } }
+            }
         }
-        OutlinedButton(onClick = { runAction { refresh(); status = "Settings refreshed." } }, enabled = !busy) { Text("Refresh") }
-        OutlinedButton(onClick = { showPassword = true }, enabled = !busy) { Text("Change password") }
-        TextButton(onClick = { runAction { request("/auth/logout", "POST", session.token); onExit() } }, enabled = !busy) { Text("Sign out") }
+
+        SettingsSection(Icons.Default.AccountCircle, "Account", "Signed in as ${session.username}") {
+            SettingsSecondaryButton("Refresh settings", Icons.Default.Refresh, enabled = !busy) { runAction { refresh(); status = "Settings refreshed." } }
+            SettingsSecondaryButton("Change password", Icons.Default.Lock, enabled = !busy) { showPassword = true }
+            SettingsDangerButton("Sign out", Icons.Default.ExitToApp, enabled = !busy) { runAction { request("/auth/logout", "POST", session.token); onExit() } }
+        }
+    }
+    SnackbarHost(hostState = snackbarHost, modifier = Modifier.align(Alignment.BottomCenter).padding(8.dp))
     }
     if (busy) AlertDialog(onDismissRequest = {}, title = { Text("Working…") }, text = { Text("Please wait for the server request to finish.") }, confirmButton = {})
     removeKey?.let { key ->
@@ -729,11 +765,11 @@ private fun describeConflictValue(key: String, value: String?): String {
                 if (status.isNotBlank()) Text(status, style = MaterialTheme.typography.bodySmall)
             }
         },
-        confirmButton = { TextButton(onClick = { onChoose(true) }) { Text("Keep device copy") } },
-        dismissButton = {
-            Row {
-                TextButton(onClick = onDismiss) { Text("Later") }
-                TextButton(onClick = { onChoose(false) }) { Text("Keep server copy") }
+        confirmButton = {
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                SettingsPrimaryButton("Keep device copy", Icons.Default.PhoneAndroid) { onChoose(true) }
+                SettingsSecondaryButton("Keep server copy", Icons.Default.Cloud) { onChoose(false) }
+                TextButton(onClick = onDismiss, modifier = Modifier.align(Alignment.End)) { Text("Later") }
             }
         },
     )
@@ -741,8 +777,8 @@ private fun describeConflictValue(key: String, value: String?): String {
 
 @Composable private fun KeyDialog(onDismiss: () -> Unit, onSave: (String, String, String) -> Unit) {
     var name by remember { mutableStateOf("") }; var secret by remember { mutableStateOf("") }; var provider by remember { mutableStateOf("openrouter") }
-    AlertDialog(onDismissRequest = onDismiss, title = { Text("Add API key") }, text = { Column(Modifier.verticalScroll(rememberScrollState())) {
-        Row { listOf("openrouter", "nvidia").forEach { p -> FilterChip(selected = provider == p, onClick = { provider = p }, label = { Text(if (p == "nvidia") "NVIDIA NIM" else "OpenRouter") }) } }
+    AlertDialog(onDismissRequest = onDismiss, shape = RoundedCornerShape(24.dp), title = { Text("Add API key") }, text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) { listOf("openrouter", "nvidia").forEach { p -> FilterChip(selected = provider == p, onClick = { provider = p }, label = { Text(if (p == "nvidia") "NVIDIA NIM" else "OpenRouter") }) } }
         OutlinedTextField(name, { name = it }, label = { Text("Name") })
         OutlinedTextField(secret, { secret = it }, label = { Text("API key") }, visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password), singleLine = true)
     } }, confirmButton = { TextButton(enabled = name.isNotBlank() && secret.isNotBlank(), onClick = { onSave(name.trim(), provider, secret) }) { Text("Save") } }, dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } })
@@ -751,7 +787,7 @@ private fun describeConflictValue(key: String, value: String?): String {
 @Composable private fun BotDialog(keys: List<JSONObject>, onDismiss: () -> Unit, onSave: (String, String, String, List<String>) -> Unit) {
     var name by remember { mutableStateOf("") }; var token by remember { mutableStateOf("") }; var chats by remember { mutableStateOf("") }
     var key by remember { mutableStateOf(keys.firstOrNull()?.optString("id") ?: "") }
-    AlertDialog(onDismissRequest = onDismiss, title = { Text("Add Telegram bot") }, text = { Column(Modifier.verticalScroll(rememberScrollState())) {
+    AlertDialog(onDismissRequest = onDismiss, shape = RoundedCornerShape(24.dp), title = { Text("Add Telegram bot") }, text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         OutlinedTextField(name, { name = it }, label = { Text("Bot name") })
         OutlinedTextField(token, { token = it }, label = { Text("Bot token") }, visualTransformation = PasswordVisualTransformation())
         OutlinedTextField(chats, { chats = it }, label = { Text("Chat IDs, comma separated") })
@@ -762,7 +798,7 @@ private fun describeConflictValue(key: String, value: String?): String {
 
 @Composable private fun PasswordDialog(onDismiss: () -> Unit, onSave: (String, String) -> Unit) {
     var old by remember { mutableStateOf("") }; var new by remember { mutableStateOf("") }; var again by remember { mutableStateOf("") }
-    AlertDialog(onDismissRequest = onDismiss, title = { Text("Change password") }, text = { Column {
+    AlertDialog(onDismissRequest = onDismiss, shape = RoundedCornerShape(24.dp), title = { Text("Change password") }, text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         OutlinedTextField(old, { old = it }, label = { Text("Current password") }, visualTransformation = PasswordVisualTransformation())
         OutlinedTextField(new, { new = it }, label = { Text("New password (12+ characters)") }, visualTransformation = PasswordVisualTransformation())
         OutlinedTextField(again, { again = it }, label = { Text("Repeat new password") }, visualTransformation = PasswordVisualTransformation())

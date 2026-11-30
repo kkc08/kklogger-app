@@ -1,5 +1,15 @@
 # Working plan: offline and online modes
 
+## Settings redesign (in progress)
+
+1. Inventory every online and offline Settings action and state; preserve account, sync, key, bot, report, admin, backup and sign-out behavior.
+2. Rebuild Settings with a coherent visual hierarchy, distinct bordered sections, polished buttons, clear statuses and comfortable spacing across screen sizes; preserve access to all existing controls and dialogs.
+3. Perform two focused review/fix passes for layout/accessibility and action/state regressions, run available tests and Android CI build, document remaining device verification, and push to the current branch. No server change or deployment is needed for this visual work.
+
+- Implemented reusable bordered Settings sections and nested item cards, cohesive primary/secondary/destructive buttons, clear statuses, and matching online/offline layouts. Preserved all prior online controls, dialogs, warnings and admin-only access.
+- Review pass 1: made the offline screen and password dialog scrollable; kept long item names and buttons in vertical layouts and changed conflict choices from a potentially cramped row to stacked buttons. Icons are decorative with visible text labels, buttons retain at least 50dp height.
+- Review pass 2: surfaced action status both in a persistent summary and a transient message visible while scrolled down, avoided a success icon on error messages, and guarded against duplicate actions before coroutines start. Android CI and real-device/large-font visual testing remain pending.
+
 ## Hermes deployment report and follow-up (reported by user)
 
 - Hermes reports old `notepad-server.service` inactive and disabled, no other start triggers, and `notepad-server-new.service` enabled and running at 127.0.0.1:8925 behind the unchanged Funnel. The old scheduler is reported stopped. This is not independently verified.
