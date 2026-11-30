@@ -57,7 +57,6 @@ class NotepadSmokeTest {
             assertTrue("Note editor fields missing", fields().size >= 2)
             fields()[0].text = title
             fields()[1].text = body
-            device.pressBack() // dismiss the keyboard
             tapText("Save")
         }
         find(By.text(title), "saved note").click()
@@ -71,7 +70,6 @@ class NotepadSmokeTest {
             tapText("00:00")
             find(By.text("Plan this hour"), "calendar editor")
             find(By.clazz("android.widget.EditText"), "calendar text").text = calendarText
-            device.pressBack()
             tapText("Save")
         }
         find(By.text(calendarText), "saved calendar entry")
