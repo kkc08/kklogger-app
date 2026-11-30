@@ -8,7 +8,7 @@
 
 - Implemented a scrollable online/offline choice screen and matching sign-in card. Chat now has model/key controls, selectable provider-specific example model IDs plus a custom ID field, message bubbles, sources, a compact composer, visible web toggle and disclosures, and a clear-conversation confirmation.
 - Review pass 1: retained the failed prompt and showed it while waiting; prevented adding a phone key to a different selected account key during refresh, preserved editable custom models, and distinguished suggested IDs from a live catalog. Added example-model validation tests.
-- Review pass 2: kept web privacy and potential costs visible, made key settings and mode/login pages scrollable, made the composer resize for the keyboard, reduced the app header in chat, added accessible send/input labels, and scrolled to newly rendered messages. Android CI and actual small-screen, keyboard, accessibility and provider testing remain pending.
+- Review pass 2: kept web privacy and potential costs visible, made key settings and mode/login pages scrollable, requested resize for the keyboard, reduced the app header in chat, added accessible send/input labels, and scrolled to newly rendered messages. Android unit tests and debug APK build passed for `6740481` (Actions run 46513811218). Actual small-screen, keyboard, accessibility and provider testing remain pending.
 
 ## Settings redesign (in progress)
 

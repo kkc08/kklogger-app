@@ -1,6 +1,6 @@
 # Notepad — feature mapping and roadmap
 
-- **Mode chooser and AI Chat refresh:** added a clearer online/offline choice and matching sign-in design, plus a conversational chat layout with model and API-key selection, editable model IDs, web-search controls and privacy information. Provider model examples are not a live catalog. Android device, keyboard and provider tests are still needed.
+- **Mode chooser and AI Chat refresh:** added a clearer online/offline choice and matching sign-in design, plus a conversational chat layout with model and API-key selection, editable model IDs, web-search controls and privacy information. Provider model examples are not a live catalog. Android unit tests and debug APK build passed for `6740481` (Actions run 46513811218). Android device, keyboard and provider tests are still needed.
 
 - **Settings visual refresh:** redesigned online and offline Settings with bordered sections, nested cards, clearer statuses, and new primary, secondary and destructive button styles. Existing actions and account restrictions remain. Android unit tests and debug APK build passed for `a35376c` (Actions run 46511560988); physical-device, TalkBack and large-text layout checks are still needed.
 
