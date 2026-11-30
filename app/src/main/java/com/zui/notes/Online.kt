@@ -467,7 +467,7 @@ internal class SyncCoordinator(context: android.content.Context, private val db:
     val exactAllowed = remember(phoneRevision) { PhoneReportScheduler.exactAllowed(context) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Online · ${session.username}", style = MaterialTheme.typography.headlineSmall)
-        Text("Online sync for notes, calendar, library, study history and attachments is experimental. Keep backups until multi-device recovery is tested. Existing offline data stays separate.")
+        Text("Online sync for notes, calendar, library, study history and attachments is experimental. Keep backups until multi-device recovery is tested. Existing offline data stays separate. Current test limits: 512 MiB per attachment and 2 GiB per account; larger files will not sync.")
         Button(onClick = { runAction { sync.sync() } }, enabled = !busy && !sync.busy, modifier = Modifier.fillMaxWidth()) { Text("Sync now") }
         Text(sync.status)
         if (status.isNotBlank()) Text(status)

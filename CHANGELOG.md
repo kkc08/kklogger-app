@@ -1,6 +1,6 @@
 # Notepad — feature mapping and roadmap
 
-- **Work in progress, not deployment-ready:** added initial Android photo/video transfer and account-scoped server chunk handling, plus secret restoration and library/study metadata sync. Eight server tests pass. Android unit tests and debug APK build passed for `0fb2e72` (GitHub Actions run 46435071087). Physical-device and end-to-end recovery, storage lifecycle and the full review cycles remain outstanding.
+- **Work in progress, not deployment-ready:** added initial Android photo/video transfer and account-scoped server chunk handling, plus secret restoration and library/study metadata sync. Eight server tests pass. Android unit tests and debug APK build passed for `6e653dc` (GitHub Actions run 46436451765). Physical-device and end-to-end recovery, storage lifecycle and the full review cycles remain outstanding.
 
 - Moved AI provider requests and search orchestration to Android. SearXNG now runs separately in Termux on the same phone; removed the server chat endpoint and server search setup. New AI secrets stay encrypted on the phone; existing keys require re-entry, and older server copies remain. Commit `dee80f7` passed Android unit tests and debug APK build (GitHub Actions run 46416630258); Termux setup and actual AI/search/device integration remain unverified.
 

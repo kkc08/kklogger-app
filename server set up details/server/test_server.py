@@ -19,6 +19,9 @@ from fastapi.testclient import TestClient
 class ServerTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        # Unit tests must not depend on how much free space the test machine has.
+        cls.storage_floor = patch.object(main, 'MEDIA_MIN_FREE', 0)
+        cls.storage_floor.start()
         cls.client = TestClient(main.app)
         cls.client.__enter__()
         with main.db() as c:
@@ -28,6 +31,7 @@ class ServerTests(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.client.__exit__(None, None, None)
+        cls.storage_floor.stop()
         _tmp.cleanup()
 
     @classmethod
@@ -135,6 +139,7 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(c.get(main.PREFIX + '/records', headers=a).json()['records'][0]['data']['media'], spec)
         old_update = {**record, 'base_version': 1, 'data': {k: v for k, v in record['data'].items() if k != 'media'}}
         self.assertEqual(c.put(main.PREFIX + '/records', json=old_update, headers=a).status_code, 409)
+        self.assertEqual(c.put(main.PREFIX + '/records', json={**old_update, 'media_supported': True}, headers=a).status_code, 409)
         old_delete = {'kind': 'study', 'id': 'session-media', 'base_version': 1, 'deleted': True}
         self.assertEqual(c.put(main.PREFIX + '/records', json=old_delete, headers=a).status_code, 409)
         self.assertEqual(c.put(main.PREFIX + '/records', json={**old_update, 'media_supported': True, 'data': {**old_update['data'], 'media': None}}, headers=a).status_code, 200)

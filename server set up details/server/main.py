@@ -362,8 +362,9 @@ def put_record(item: Record, current=Depends(user)):
                 raise HTTPException(400, 'Media reference is unavailable')
         old = c.execute('SELECT version,data FROM records WHERE user_id=? AND kind=? AND record_id=?', (current['id'], item.kind, item.id)).fetchone()
         # Older clients omit attachment fields entirely and could silently erase them.
-        if old and old['data'] and json.loads(old['data']).get('media') is not None and not item.media_supported:
-            raise HTTPException(409, 'Update the app before changing a record with an attachment')
+        if old and old['data'] and json.loads(old['data']).get('media') is not None:
+            if not item.media_supported or (not item.deleted and (not isinstance(item.data, dict) or 'media' not in item.data)):
+                raise HTTPException(409, 'Update the app before changing a record with an attachment')
         version = old['version'] if old else 0
         if version != item.base_version:
             raise HTTPException(409, 'Record changed on another device; sync again to resolve')
