@@ -2,6 +2,8 @@
 import os
 import tempfile
 import unittest
+import hashlib
+from unittest.mock import patch
 from pathlib import Path
 from cryptography.fernet import Fernet
 
@@ -95,6 +97,56 @@ class ServerTests(unittest.TestCase):
         invalid = {'kind': 'study', 'id': 'bad', 'base_version': 0, 'data': {'title': 'x', 'startedAt': True, 'endedAt': 1, 'breakSeconds': 0}}
         self.assertEqual(c.put(main.PREFIX + '/records', headers=a, json=invalid).status_code, 422)
         self.assertEqual(c.put(main.PREFIX + '/records', headers=a, json={'kind': 'library', 'id': 'bad', 'base_version': 0, 'data': {'name': 'x', 'type': 'BAD'}}).status_code, 422)
+
+    def test_media_resumable_scoped_and_integrity_checked(self):
+        c = self.client
+        with main.db() as db:
+            for uid, name in (('media-a', 'mediaa'), ('media-b', 'mediab')):
+                db.execute('INSERT INTO users VALUES (?,?,?,?,?)', (uid, name, main.PASSWORDS.hash('long-password-123'), 'user', 'approved'))
+        a = self.login('mediaa', 'long-password-123')
+        b = self.login('mediab', 'long-password-123')
+        media_id = 'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa'
+        path = main.PREFIX + '/media/' + media_id
+        data = b'a' * main.MEDIA_CHUNK + b'video end'
+        spec = {'id': media_id, 'size': len(data), 'sha256': hashlib.sha256(data).hexdigest(), 'media_type': 'video'}
+        self.assertEqual(c.post(main.PREFIX + '/media', json=spec).status_code, 401)
+        self.assertEqual(c.post(main.PREFIX + '/media', json=spec, headers=a).json()['received'], 0)
+        self.assertEqual(c.get(path, headers=b).status_code, 404)
+        self.assertEqual(c.get(path + '/chunks/0', headers=a).status_code, 404)
+        self.assertEqual(c.post(path + '/complete', headers=a).status_code, 409)
+        self.assertEqual(c.put(path + '/chunks/1', headers=a, content=b'x').status_code, 409)
+        self.assertEqual(c.put(path + '/chunks/0', headers=b, content=b'x').status_code, 404)
+        chunk = data[:main.MEDIA_CHUNK]
+        self.assertEqual(c.put(path + '/chunks/0', headers=a, content=chunk).json()['received'], len(chunk))
+        self.assertEqual(c.put(path + '/chunks/0', headers=a, content=chunk).json()['received'], len(chunk))
+        self.assertEqual(c.put(path + '/chunks/0', headers=a, content=b'x' * len(chunk)).status_code, 409)
+        self.assertEqual(c.post(main.PREFIX + '/media', json=spec, headers=a).json()['received'], len(chunk))
+        self.assertEqual(c.put(path + '/chunks/' + str(len(chunk)), headers=a, content=data[len(chunk):]).status_code, 200)
+        self.assertEqual(c.post(path + '/complete', headers=a).json(), {'complete': True})
+        self.assertEqual(c.post(path + '/complete', headers=a).json(), {'complete': True})
+        self.assertEqual(c.get(path + '/chunks/0', headers=a).content, chunk)
+        self.assertEqual(c.get(path + '/chunks/' + str(len(chunk)), headers=a).content, data[len(chunk):])
+        self.assertEqual(c.get(path + '/chunks/0', headers=b).status_code, 404)
+        self.assertEqual(c.delete(path + '/upload', headers=a).status_code, 404)
+        self.assertEqual(c.post(main.PREFIX + '/media', json={**spec, 'size': 1}, headers=a).status_code, 409)
+        self.assertEqual(c.get(path, headers=a).headers['cache-control'], 'no-store')
+
+    def test_media_bad_hash_quota_and_cancel(self):
+        c, h = self.client, self.admin
+        media_id = 'bbbbbbbb-bbbb-4bbb-abbb-bbbbbbbbbbbb'
+        path = main.PREFIX + '/media/' + media_id
+        spec = {'id': media_id, 'size': 3, 'sha256': '0' * 64, 'media_type': 'image'}
+        with patch.object(main, 'MEDIA_USER_QUOTA', 2):
+            self.assertEqual(c.post(main.PREFIX + '/media', json=spec, headers=h).status_code, 413)
+        self.assertEqual(c.post(main.PREFIX + '/media', json=spec, headers=h).status_code, 200)
+        self.assertEqual(c.put(path + '/chunks/0', content=b'abc', headers=h).status_code, 200)
+        self.assertEqual(c.post(path + '/complete', headers=h).status_code, 409)
+        self.assertEqual(c.get(path + '/chunks/0', headers=h).status_code, 404)
+        self.assertEqual(c.delete(path + '/upload', headers=h).status_code, 200)
+        self.assertEqual(c.get(path, headers=h).status_code, 404)
+        with main.db() as db:
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM media_chunks WHERE media_id=?', (media_id,)).fetchone()[0], 0)
+        self.assertEqual(c.post(main.PREFIX + '/media', json={**spec, 'size': True}, headers=h).status_code, 422)
 
     def test_server_does_not_start_legacy_telegram_scheduler(self):
         # The phone is now the only sender; service startup must not create a sender.

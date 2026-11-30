@@ -17,7 +17,7 @@ from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError, InvalidHashError
 from cryptography.fernet import Fernet
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, Field, field_validator
 
@@ -25,6 +25,10 @@ DB_PATH = os.environ.get('NOTEPAD_DB', './data/notepad.db')
 KEY_FILE = os.environ.get('NOTEPAD_KEY_FILE', './data/encryption.key')
 PASSWORDS = PasswordHasher()
 MAX_BODY = 2_000_000
+# Provisional limits for the work-in-progress media protocol; not deployment sizing.
+MEDIA_CHUNK = 512 * 1024
+MEDIA_MAX_FILE = 512 * 1024 * 1024
+MEDIA_USER_QUOTA = 2 * 1024 * 1024 * 1024
 PREFIX = '/api/notepad/v1'
 # A single-instance global limit: does not trust spoofable forwarding headers.
 _attempts = deque()
@@ -54,6 +58,12 @@ def init_db():
           name TEXT NOT NULL, token BLOB NOT NULL, key_id TEXT NOT NULL REFERENCES api_keys(id), chats TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS deliveries(bot_id TEXT NOT NULL, chat_id TEXT NOT NULL, day TEXT NOT NULL,
           PRIMARY KEY(bot_id,chat_id,day));
+        CREATE TABLE IF NOT EXISTS media_objects(user_id TEXT NOT NULL REFERENCES users(id), media_id TEXT NOT NULL,
+          size INTEGER NOT NULL, digest TEXT NOT NULL, media_type TEXT NOT NULL, received INTEGER NOT NULL DEFAULT 0,
+          complete INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(user_id,media_id));
+        CREATE TABLE IF NOT EXISTS media_chunks(user_id TEXT NOT NULL, media_id TEXT NOT NULL, offset INTEGER NOT NULL,
+          data BLOB NOT NULL, PRIMARY KEY(user_id,media_id,offset),
+          FOREIGN KEY(user_id,media_id) REFERENCES media_objects(user_id,media_id) ON DELETE CASCADE);
         ''')
 
 
@@ -125,6 +135,20 @@ class Record(BaseModel):
     def validate_kind(cls, value):
         if value not in ('note', 'calendar', 'library', 'study'):
             raise ValueError('Unsupported record kind')
+        return value
+
+
+class MediaInput(BaseModel):
+    id: str = Field(pattern=r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')
+    size: int = Field(strict=True, gt=0, le=MEDIA_MAX_FILE)
+    sha256: str = Field(pattern=r'^[0-9a-f]{64}$')
+    media_type: str
+
+    @field_validator('media_type')
+    @classmethod
+    def validate_media_type(cls, value):
+        if value not in ('image', 'video'):
+            raise ValueError('Unsupported media type')
         return value
 
 
@@ -322,6 +346,105 @@ def put_record(item: Record, current=Depends(user)):
         version += 1
         c.execute('INSERT INTO records VALUES (?,?,?,?,?,?) ON CONFLICT(user_id,kind,record_id) DO UPDATE SET version=excluded.version, deleted=excluded.deleted, data=excluded.data', (current['id'], item.kind, item.id, version, int(item.deleted), raw))
     return {'version': version}
+
+
+# Work-in-progress protocol: upload IDs and offsets are supplied by the client so
+# retries do not create duplicates. Objects are isolated by authenticated user.
+# No automatic deletion of completed objects is implemented yet.
+@app.post(PREFIX + '/media')
+def start_media(item: MediaInput, current=Depends(user)):
+    with db() as c:
+        c.execute('BEGIN IMMEDIATE')
+        old = c.execute('SELECT * FROM media_objects WHERE user_id=? AND media_id=?', (current['id'], item.id)).fetchone()
+        if old:
+            if (old['size'], old['digest'], old['media_type']) != (item.size, item.sha256, item.media_type):
+                raise HTTPException(409, 'Media ID already used with different content')
+            return {'id': item.id, 'received': old['received'], 'complete': bool(old['complete']), 'chunk_size': MEDIA_CHUNK}
+        count, used = c.execute('SELECT COUNT(*), COALESCE(SUM(size),0) FROM media_objects WHERE user_id=?', (current['id'],)).fetchone()
+        if count >= 10000 or used + item.size > MEDIA_USER_QUOTA:
+            raise HTTPException(413, 'Media quota exceeded')
+        c.execute('INSERT INTO media_objects(user_id,media_id,size,digest,media_type) VALUES (?,?,?,?,?)',
+                  (current['id'], item.id, item.size, item.sha256, item.media_type))
+    return {'id': item.id, 'received': 0, 'complete': False, 'chunk_size': MEDIA_CHUNK}
+
+
+@app.get(PREFIX + '/media/{media_id}')
+def media_status(media_id: str, current=Depends(user)):
+    with db() as c:
+        row = c.execute('SELECT size,digest,media_type,received,complete FROM media_objects WHERE user_id=? AND media_id=?', (current['id'], media_id)).fetchone()
+    if not row:
+        raise HTTPException(404, 'Media not found')
+    return {'id': media_id, 'size': row['size'], 'sha256': row['digest'], 'media_type': row['media_type'],
+            'received': row['received'], 'complete': bool(row['complete']), 'chunk_size': MEDIA_CHUNK}
+
+
+@app.put(PREFIX + '/media/{media_id}/chunks/{offset}')
+async def put_media_chunk(media_id: str, offset: int, request: Request, current=Depends(user)):
+    if offset < 0:
+        raise HTTPException(422, 'Invalid offset')
+    data = await request.body()
+    if not data or len(data) > MEDIA_CHUNK:
+        raise HTTPException(413, 'Invalid chunk size')
+    with db() as c:
+        c.execute('BEGIN IMMEDIATE')
+        obj = c.execute('SELECT * FROM media_objects WHERE user_id=? AND media_id=?', (current['id'], media_id)).fetchone()
+        if not obj:
+            raise HTTPException(404, 'Media not found')
+        existing = c.execute('SELECT data FROM media_chunks WHERE user_id=? AND media_id=? AND offset=?', (current['id'], media_id, offset)).fetchone()
+        if existing:
+            if bytes(existing['data']) != data:
+                raise HTTPException(409, 'Chunk differs from previously uploaded data')
+            return {'received': obj['received']}
+        if obj['complete'] or offset != obj['received'] or len(data) != min(MEDIA_CHUNK, obj['size'] - offset):
+            raise HTTPException(409, 'Unexpected chunk offset or length')
+        c.execute('INSERT INTO media_chunks VALUES (?,?,?,?)', (current['id'], media_id, offset, data))
+        c.execute('UPDATE media_objects SET received=received+? WHERE user_id=? AND media_id=?', (len(data), current['id'], media_id))
+    return {'received': offset + len(data)}
+
+
+@app.post(PREFIX + '/media/{media_id}/complete')
+def complete_media(media_id: str, current=Depends(user)):
+    with db() as c:
+        c.execute('BEGIN IMMEDIATE')
+        obj = c.execute('SELECT * FROM media_objects WHERE user_id=? AND media_id=?', (current['id'], media_id)).fetchone()
+        if not obj:
+            raise HTTPException(404, 'Media not found')
+        if obj['complete']:
+            return {'complete': True}
+        if obj['received'] != obj['size']:
+            raise HTTPException(409, 'Upload is incomplete')
+        digest = hashlib.sha256()
+        offset = 0
+        for row in c.execute('SELECT offset,data FROM media_chunks WHERE user_id=? AND media_id=? ORDER BY offset', (current['id'], media_id)):
+            if row['offset'] != offset:
+                raise HTTPException(409, 'Upload has missing chunks')
+            chunk = bytes(row['data'])
+            digest.update(chunk)
+            offset += len(chunk)
+        if offset != obj['size'] or digest.hexdigest() != obj['digest']:
+            raise HTTPException(409, 'Media integrity check failed')
+        c.execute('UPDATE media_objects SET complete=1 WHERE user_id=? AND media_id=?', (current['id'], media_id))
+    return {'complete': True}
+
+
+@app.get(PREFIX + '/media/{media_id}/chunks/{offset}')
+def get_media_chunk(media_id: str, offset: int, current=Depends(user)):
+    with db() as c:
+        row = c.execute('''SELECT m.size,m.digest,m.media_type,ch.data FROM media_objects m
+          JOIN media_chunks ch ON ch.user_id=m.user_id AND ch.media_id=m.media_id
+          WHERE m.user_id=? AND m.media_id=? AND m.complete=1 AND ch.offset=?''', (current['id'], media_id, offset)).fetchone()
+    if not row:
+        raise HTTPException(404, 'Media not found')
+    return Response(content=bytes(row['data']), media_type='application/octet-stream')
+
+
+@app.delete(PREFIX + '/media/{media_id}/upload')
+def cancel_media_upload(media_id: str, current=Depends(user)):
+    with db() as c:
+        c.execute('BEGIN IMMEDIATE')
+        if not c.execute('DELETE FROM media_objects WHERE user_id=? AND media_id=? AND complete=0', (current['id'], media_id)).rowcount:
+            raise HTTPException(404, 'Incomplete upload not found')
+    return {'cancelled': True}
 
 
 @app.get(PREFIX + '/restore/secrets')
