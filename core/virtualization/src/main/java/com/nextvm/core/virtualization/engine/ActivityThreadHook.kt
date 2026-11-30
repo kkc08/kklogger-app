@@ -1831,7 +1831,7 @@ class NextVmInstrumentation(
             Timber.tag(TAG).e(e, "Error in pre-create injection for ${activity::class.java.name}")
         }
         try {
-            super.callActivityOnCreate(activity, icicle)
+            base.callActivityOnCreate(activity, icicle)
             com.nextvm.core.virtualization.lifecycle.GuestBreadcrumb
                 .log("instr callActivityOnCreate exit ok " + activity.javaClass.name)
         } catch (e: RuntimeException) {
@@ -1868,7 +1868,7 @@ class NextVmInstrumentation(
             Timber.tag(TAG).e(e, "Error in pre-create injection for ${activity::class.java.name}")
         }
         try {
-            super.callActivityOnCreate(activity, icicle, persistentState)
+            base.callActivityOnCreate(activity, icicle, persistentState)
             com.nextvm.core.virtualization.lifecycle.GuestBreadcrumb
                 .log("instr callActivityOnCreate(persistable) exit ok " + activity.javaClass.name)
         } catch (e: RuntimeException) {
@@ -1884,6 +1884,12 @@ class NextVmInstrumentation(
             throw e
         }
     }
+
+    override fun callActivityOnStart(activity: android.app.Activity) = base.callActivityOnStart(activity)
+    override fun callActivityOnResume(activity: android.app.Activity) = base.callActivityOnResume(activity)
+    override fun callActivityOnPause(activity: android.app.Activity) = base.callActivityOnPause(activity)
+    override fun callActivityOnStop(activity: android.app.Activity) = base.callActivityOnStop(activity)
+    override fun callActivityOnRestart(activity: android.app.Activity) = base.callActivityOnRestart(activity)
 
     // Delegate all other Instrumentation methods to base
     override fun newActivity(cl: ClassLoader?, className: String?, intent: Intent?): android.app.Activity {
@@ -2027,7 +2033,7 @@ class NextVmInstrumentation(
             // Install Process.killProcess guard before guest onDestroy
             val guard = ProcessKillGuard.install()
             try {
-                super.callActivityOnDestroy(activity)
+                base.callActivityOnDestroy(activity)
             } catch (e: ProcessKillGuard.KillInterceptedException) {
                 Timber.tag(TAG).i("Blocked Process.killProcess/System.exit from guest onDestroy")
             } catch (e: SecurityException) {
@@ -2040,7 +2046,7 @@ class NextVmInstrumentation(
                 guard.uninstall()
             }
         } else {
-            super.callActivityOnDestroy(activity)
+            base.callActivityOnDestroy(activity)
         }
     }
 }

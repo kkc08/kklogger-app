@@ -22,7 +22,8 @@ class VmLaunchSmokeTest {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val app = instrumentation.targetContext.applicationContext as NextVmApplication
         // A visible host activity avoids Android's background-activity launch restrictions.
-        instrumentation.startActivitySync(Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        app.startActivity(Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        Thread.sleep(2_000)
         val engine = app.engineProvider.get()
         val deadline = System.currentTimeMillis() + 60_000
         while (engine.status.value != EngineStatus.READY && System.currentTimeMillis() < deadline) {
