@@ -44,6 +44,12 @@
 - Reviewed `batch (2).zip` from the linked branch. Its restaurant reference backend uses FastAPI/SQLite, broad `/api/*` routes, a Telegram bot and default credentials. It is not safe to expose unchanged. It was inspected as context only; the cash project remains independent.
 - Existing app stores notes and calendar locally in Room and has older optional account endpoints. It has no implemented multi-user sync protocol. No Android SDK/JDK was available during the initial repository review.
 
+## Automatic account restoration: discovery phase
+
+- User reports Hermes deployed an earlier package at `/opt/notepad-server` with data under `/var/lib/notepad`, encryption key under `/etc/notepad`, and the Notepad service listening on port 8003 behind the existing Funnel route. This is a user-provided report, not independently verified; the later upgrade prompt has not been run. Preserve the actual configuration and do not assume port 8000.
+- User now requests saved AI keys and other account data to load automatically on login without re-entry. Clarify which data and bot credentials should synchronize and what security tradeoffs the user accepts before designing changes. Previous never-return-secrets and phone-only-key decisions may need revision; do not promise restoration of secrets that were only stored on a lost phone and never uploaded.
+- The user requested questions before the final Hermes prompt. After answers: update this plan, implement the agreed behavior, test and review twice, update the standalone server package and guides, and push current branch changes before giving Hermes a final migration prompt. Do not include credentials in repository files or the prompt. Reported admin password was exposed in chat; advise the owner to rotate it interactively without disclosing the replacement.
+
 ## Phone-only AI and search revision
 
 - User confirmed only AI chat, API calls and search move to the Android phone; server remains responsible for accounts, approvals and sync. User chose to run the search engine on the phone, not use a public search instance.
