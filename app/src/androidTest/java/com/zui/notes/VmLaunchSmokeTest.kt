@@ -1,5 +1,6 @@
 package com.zui.notes
 
+import android.content.Intent
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
@@ -20,6 +21,8 @@ class VmLaunchSmokeTest {
     @Test fun installsAndDisplaysGuestActivity() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val app = instrumentation.targetContext.applicationContext as NextVmApplication
+        // A visible host activity avoids Android's background-activity launch restrictions.
+        instrumentation.startActivitySync(Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         val engine = app.engineProvider.get()
         val deadline = System.currentTimeMillis() + 60_000
         while (engine.status.value != EngineStatus.READY && System.currentTimeMillis() < deadline) {
