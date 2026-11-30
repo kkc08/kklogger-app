@@ -158,6 +158,7 @@ internal fun openNotesDb(context: Context, name: String): NotesDb =
         })
         .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9).build()
 
+@dagger.hilt.android.AndroidEntryPoint
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -255,7 +256,7 @@ private val accent = Color(0xFF286A54)
                 }
                 Spacer(Modifier.height(if (tab == "AI Chat") 4.dp else 16.dp))
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("Notes", "Calendar", "Study", "AI Chat", "Settings").forEach { name -> FilterChip(selected = tab == name, onClick = { tab = name }, label = { Text(name) }, leadingIcon = if (name == "Notes") ({ Icon(Icons.Default.EditNote, null, Modifier.size(18.dp)) }) else null) }
+                    listOf("Notes", "Calendar", "Study", "AI Chat", "VM", "Settings").forEach { name -> FilterChip(selected = tab == name, onClick = { tab = name }, label = { Text(name) }, leadingIcon = if (name == "Notes") ({ Icon(Icons.Default.EditNote, null, Modifier.size(18.dp)) }) else null) }
                 }
             }
         }, floatingActionButton = { if (tab == "Notes") FloatingActionButton(onClick = { draft.open(null) }, containerColor = accent, contentColor = Color.White) { Icon(Icons.Default.Add, "New note") } }) { pad ->
@@ -286,6 +287,7 @@ private val accent = Color(0xFF286A54)
                     "Calendar" -> CalendarScreen(db) { calendarEditing = it }
                     "Study" -> StudyScreen(sessionDao, viewModel(key = "study-${online?.id ?: "offline"}"))
                     "AI Chat" -> if (online == null) EmptyCard("AI Chat is online only", "Choose online mode and sign in to use your AI keys and web search.") else AiChatScreen(online, chat, scope, secretRestore?.revision ?: 0, onOpenSettings = { tab = "Settings" })
+                    "VM" -> if (android.os.Build.VERSION.SDK_INT >= 26) com.nextvm.app.NextVmApp() else EmptyCard("VM requires Android 8 or later", "Notes and other features remain available on this device.")
                     else -> if (online == null || sync == null || secretRestore == null) OfflineSettings() else OnlineSettings(online, sync, secretRestore, onExit)
                 }
             }

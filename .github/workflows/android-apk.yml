@@ -27,7 +27,7 @@ jobs:
           echo "ANDROID_HOME=$ANDROID_HOME"
           sdkmanager --version
           yes | sdkmanager --licenses
-          sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+          sdkmanager 'platforms;android-35' 'build-tools;35.0.0' 'ndk;27.1.12297006' 'cmake;3.22.1'
       - name: Run unit tests and assemble debug APK
         run: |
           set -o pipefail

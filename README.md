@@ -14,9 +14,13 @@ Native Kotlin + Jetpack Compose app with application ID `com.zui.notes`. Open th
 
 The server package, source and working plan are in `server set up details/`. The restaurant cash application is independent and is not part of this project. Older documentation and changelog entries describe previous app behavior; the mode and server integration above supersede them.
 
+## Experimental VM tab
+
+The VM tab integrates the supplied ShitJumpingVM Android app-virtualization engine for Android 8 and later. The integration has not yet been built or tested on a device. Guest data is stored locally and is not part of Notepad sync, but guests can use network access and run with Notepad’s UID. See [VM integration status](docs/VM_INTEGRATION.md) before use.
+
 ## Build APK
 
-Requirements: JDK 17, Android SDK platform 35 and build tools 35. Open the repository root in Android Studio or run:
+Requirements: JDK 17, Android SDK platform 35, build tools 35, NDK 27.1.12297006 and CMake 3.22.1. Open the repository root in Android Studio or run:
 
 ```sh
 ./gradlew assembleDebug
