@@ -4,6 +4,7 @@ Native Kotlin + Jetpack Compose app with application ID `com.zui.notes`. Open th
 
 ## Modes and initial server integration
 
+- A fixed app PIN is requested before the mode chooser or automatic online sign-in when a new app process starts. It survives rotation while unlocked, but returning to an already-running app does not re-lock it. This is a convenience screen, not encryption or strong security: the fixed PIN can be recovered from the APK. It does not replace the device lock or online account authentication, and scheduled phone reports can still run while the app is locked.
 - **Offline:** no account or network synchronization. Notes, calendar, library and study records stay on this device. There is no accessible backup feature in this mode; uninstalling the app or losing the device can lose the data.
 - **Online:** sign up or sign in at the fixed HTTPS server `https://kk.tail86341f.ts.net`. Registration requires administrator approval. Each account has a separate local database and server data; existing offline data is not automatically imported.
 - Inside **Notes**, choose **All notes** or **Book view**. Book view organizes the same notes under books, chapters and topics; use the folder button to move a note, or create a note inside a section. Unfiled notes remain visible. Existing library sections are retained.

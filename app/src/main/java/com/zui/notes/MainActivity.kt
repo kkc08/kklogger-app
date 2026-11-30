@@ -161,7 +161,7 @@ internal fun openNotesDb(context: Context, name: String): NotesDb =
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { ModeApp(openDb = { name -> openNotesDb(applicationContext, name) }) }
+        setContent { AppLockGate(openDb = { name -> openNotesDb(applicationContext, name) }) }
     }
 }
 

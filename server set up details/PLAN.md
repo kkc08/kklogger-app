@@ -1,5 +1,14 @@
 # Working plan: offline and online modes
 
+## App-opening PIN gate (in progress)
+
+1. Add the owner's requested fixed four-digit PIN before `ModeApp`, so neither the mode chooser nor automatic session restoration begins before unlocking; keep existing account/session data intact.
+2. Build a clear, masked numeric unlock screen with wrong-PIN feedback and no secret logging or storage of entered PIN. Preserve unlocked state through activity recreation, but require it again for a new app process.
+3. Test correct/incorrect input and run Android CI; review lifecycle, accessibility and data-safety impacts twice, document the limitations, and push to the current branch. This is a local UI gate, not encryption or protection against APK inspection, and does not stop previously scheduled phone reports. Returning to an already-running app will not re-lock in this revision; clarify this limitation to the owner. No server change is needed.
+
+- Review pass 1: put the gate above `ModeApp` so automatic session restoration cannot bypass it; the unlocked state lives in a ViewModel through rotation but is not persisted across a new process. The PIN input is masked, numeric and cleared on rejection.
+- Review pass 2: retained existing database/session and scheduled-report behavior, added live error feedback, a scrollable small-screen layout, keyboard submit and policy/state tests. This gate cannot defend against APK analysis, data extraction or an already-running app, and the UI build and real-device tests remain pending.
+
 ## Mode chooser and AI chat redesign (in progress)
 
 1. Refresh the online/offline chooser with clear, attractive options and preserve the warnings and safe session/report handling.
