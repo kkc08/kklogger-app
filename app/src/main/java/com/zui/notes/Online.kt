@@ -236,14 +236,14 @@ private suspend fun localMedia(db: NotesDb, key: String, uri: String?): MediaDes
     check(binding != null && binding.localUri == uri && binding.uploaded) { "Attachment changed; sync again." }
     return descriptor(binding)
 }
-private suspend fun noteJson(db: NotesDb, n: Note) = JSONObject().put("title", n.title).put("body", n.body).put("tags", n.tags).put("updated", n.updated).put("drawingData", n.drawingData ?: JSONObject.NULL).put("media", localMedia(db, "note:${n.id}", n.imageUri)?.let(::mediaJson) ?: JSONObject.NULL)
+private suspend fun noteJson(db: NotesDb, n: Note) = JSONObject().put("title", n.title).put("body", n.body).put("tags", n.tags).put("updated", n.updated).put("drawingData", n.drawingData ?: JSONObject.NULL).put("media", localMedia(db, "note:${n.id}", n.imageUri)?.let(::mediaJson) ?: JSONObject.NULL).put("libraryId", n.libraryId ?: JSONObject.NULL)
 private fun calendarJson(e: CalendarEntry) = JSONObject().put("text", e.text)
 private fun libraryJson(item: LibraryItem) = JSONObject().put("name", item.name).put("type", item.type).put("parentId", item.parentId ?: JSONObject.NULL)
 private suspend fun studyJson(db: NotesDb, item: StudySession) = JSONObject().put("title", item.title).put("startedAt", item.startedAt).put("endedAt", item.endedAt).put("breakSeconds", item.breakSeconds).put("media", localMedia(db, "study:${item.id}", item.videoUri)?.let(::mediaJson) ?: JSONObject.NULL)
 private fun canonical(kind: String, data: JSONObject?): String? {
     if (data == null) return null
     return when (kind) {
-        "note" -> JSONObject().put("title", data.getString("title")).put("body", data.getString("body")).put("tags", data.getString("tags")).put("updated", data.getLong("updated")).put("drawingData", if (data.isNull("drawingData")) JSONObject.NULL else data.getString("drawingData")).put("media", readMedia(data, kind)?.let(::mediaJson) ?: JSONObject.NULL).toString()
+        "note" -> JSONObject().put("title", data.getString("title")).put("body", data.getString("body")).put("tags", data.getString("tags")).put("updated", data.getLong("updated")).put("drawingData", if (data.isNull("drawingData")) JSONObject.NULL else data.getString("drawingData")).put("media", readMedia(data, kind)?.let(::mediaJson) ?: JSONObject.NULL).put("libraryId", if (data.isNull("libraryId")) JSONObject.NULL else data.getString("libraryId").also { require(validLibraryId(it)) { "Invalid note location" } }).toString()
         "calendar" -> JSONObject().put("text", data.getString("text")).toString()
         "library" -> JSONObject().put("name", data.getString("name")).put("type", data.getString("type")).put("parentId", if (data.isNull("parentId")) JSONObject.NULL else data.getString("parentId")).toString()
         "study" -> JSONObject().put("title", data.getString("title")).put("startedAt", data.getLong("startedAt")).put("endedAt", data.getLong("endedAt")).put("breakSeconds", data.getLong("breakSeconds")).put("media", readMedia(data, kind)?.let(::mediaJson) ?: JSONObject.NULL).toString()
@@ -324,7 +324,7 @@ private suspend fun applyRemote(db: NotesDb, transfer: MediaTransfer, key: Strin
         if (record.kind == "note") {
             if (record.canonical == null) db.notes().delete(record.id) else {
                 val obj = JSONObject(record.canonical)
-                db.notes().put(Note(id = record.id, title = obj.getString("title"), body = obj.getString("body"), tags = obj.getString("tags"), updated = obj.getLong("updated"), imageUri = restoredUri, drawingData = if (obj.isNull("drawingData")) null else obj.getString("drawingData")))
+                db.notes().put(Note(id = record.id, title = obj.getString("title"), body = obj.getString("body"), tags = obj.getString("tags"), updated = obj.getLong("updated"), imageUri = restoredUri, drawingData = if (obj.isNull("drawingData")) null else obj.getString("drawingData"), libraryId = if (obj.isNull("libraryId")) null else obj.getString("libraryId")))
             }
         } else if (record.kind == "calendar") {
             val index = record.id.lastIndexOf(':'); require(index > 0) { "Invalid calendar entry" }
@@ -354,13 +354,20 @@ private suspend fun applyRemote(db: NotesDb, transfer: MediaTransfer, key: Strin
 
 private suspend fun pushRecord(token: String, key: String, value: String?, baseVersion: Long): Long {
     val parts = key.split(':', limit = 2)
-    val body = JSONObject().put("kind", parts[0]).put("id", parts[1]).put("base_version", baseVersion).put("deleted", value == null).put("media_supported", true)
+    val body = JSONObject().put("kind", parts[0]).put("id", parts[1]).put("base_version", baseVersion).put("deleted", value == null).put("media_supported", true).put("hierarchy_supported", true)
     if (value != null) body.put("data", JSONObject(value))
     return request("/records", "PUT", token, body).getLong("version")
 }
 
+private suspend fun requireHierarchyCapability(token: String) {
+    val capabilities = try { request("/capabilities", token = token) }
+    catch (e: ServerRequestException) { if (e.status == 404) error("The server needs a book-view update before syncing safely.") else throw e }
+    check(capabilities.optInt("note_hierarchy", 0) == 1) { "The server needs a book-view update before syncing safely." }
+}
+
 /** Manual three-way sync. A conflicting record is never overwritten without a user decision. */
 private suspend fun synchronize(db: NotesDb, transfer: MediaTransfer, token: String): SyncResult {
+    requireHierarchyCapability(token)
     db.notes().all().forEach { prepareAttachment(db, transfer, "note", it.id, it.imageUri) }
     db.sessions().all().forEach { prepareAttachment(db, transfer, "study", it.id, it.videoUri) }
     val local = mutableMapOf<String, String?>()
@@ -405,6 +412,7 @@ private suspend fun synchronize(db: NotesDb, transfer: MediaTransfer, token: Str
 }
 
 private suspend fun resolveConflict(db: NotesDb, transfer: MediaTransfer, token: String, conflict: SyncConflict, keepLocal: Boolean) {
+    requireHierarchyCapability(token)
     val latest = remoteRecords(token)[conflict.key]
     when (validateConflict(localValue(db, conflict.key), conflict.local, latest != null, latest?.version ?: 0, conflict.remote.version, latest?.canonical, conflict.remote.canonical)) {
         ConflictValidation.LOCAL_CHANGED -> error("Local record changed; sync again to review it.")
@@ -697,7 +705,8 @@ private fun describeConflictValue(key: String, value: String?): String {
     val attachment = if (media == null) "No attachment" else "${media.optString("media_type")} attachment · ${media.optLong("size")} bytes · ${media.optString("sha256").take(12)}"
     return if (key.startsWith("note:")) {
         val drawing = if (data.isNull("drawingData") || data.optString("drawingData").isBlank()) "No drawing" else "Drawing included"
-        "Title: ${data.optString("title")}\n\n${data.optString("body")}\n\nTags: ${data.optString("tags")}\n$drawing\n$attachment"
+        val section = if (data.isNull("libraryId")) "Unfiled" else "Book section ID: ${data.getString("libraryId")}"
+        "Title: ${data.optString("title")}\n\n${data.optString("body")}\n\nTags: ${data.optString("tags")}\n$drawing\n$attachment\n$section"
     } else if (key.startsWith("library:")) "${data.optString("type")}: ${data.optString("name")}\nParent: ${data.optString("parentId", "none")}"
     else if (key.startsWith("study:")) "${data.optString("title")}\nStart: ${data.optLong("startedAt")}\nEnd: ${data.optLong("endedAt")}\nBreak seconds: ${data.optLong("breakSeconds")}\n$attachment"
     else data.optString("text")

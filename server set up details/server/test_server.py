@@ -116,6 +116,30 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(c.put(main.PREFIX + '/records', headers=a, json=invalid).status_code, 422)
         self.assertEqual(c.put(main.PREFIX + '/records', headers=a, json={'kind': 'library', 'id': 'bad', 'base_version': 0, 'data': {'name': 'x', 'type': 'BAD'}}).status_code, 422)
 
+    def test_note_hierarchy_is_scoped_and_protected_from_old_clients(self):
+        c, owner = self.client, self.admin
+        with main.db() as db:
+            db.execute('INSERT INTO users VALUES (?,?,?,?,?)', ('hierarchy-other', 'hierarchyother', main.PASSWORDS.hash('long-password-123'), 'user', 'approved'))
+        other = self.login('hierarchyother', 'long-password-123')
+        self.assertEqual(c.get(main.PREFIX + '/capabilities').status_code, 401)
+        self.assertEqual(c.get(main.PREFIX + '/capabilities', headers=owner).json()['note_hierarchy'], 1)
+        book = {'kind': 'library', 'id': 'book-h', 'base_version': 0, 'data': {'name': 'Book', 'type': 'BOOK', 'parentId': None}}
+        self.assertEqual(c.put(main.PREFIX + '/records', json=book, headers=owner).status_code, 200)
+        data = {'title': 'Organized', 'body': 'private', 'tags': '', 'updated': 1, 'drawingData': None, 'libraryId': 'book-h'}
+        note = {'kind': 'note', 'id': 'hierarchy-note', 'base_version': 0, 'hierarchy_supported': True, 'data': data}
+        self.assertEqual(c.put(main.PREFIX + '/records', json=note, headers=owner).status_code, 200)
+        self.assertEqual(c.get(main.PREFIX + '/records', headers=other).json()['records'], [])
+        stored = c.get(main.PREFIX + '/records', headers=owner).json()['records']
+        self.assertEqual(next(r for r in stored if r['id'] == 'hierarchy-note')['data']['libraryId'], 'book-h')
+        old = {**note, 'base_version': 1, 'hierarchy_supported': False, 'data': {k: v for k, v in data.items() if k != 'libraryId'}}
+        self.assertEqual(c.put(main.PREFIX + '/records', json=old, headers=owner).status_code, 409)
+        self.assertEqual(c.put(main.PREFIX + '/records', json={**old, 'hierarchy_supported': True}, headers=owner).status_code, 409)
+        self.assertEqual(c.put(main.PREFIX + '/records', json={'kind': 'note', 'id': 'hierarchy-note', 'base_version': 1, 'deleted': True}, headers=owner).status_code, 409)
+        self.assertEqual(c.put(main.PREFIX + '/records', json={**note, 'base_version': 1, 'data': {**data, 'libraryId': None}}, headers=owner).status_code, 200)
+        for value in ('../bad', '', 123):
+            invalid = {**note, 'id': 'bad-placement', 'data': {**data, 'libraryId': value}}
+            self.assertEqual(c.put(main.PREFIX + '/records', json=invalid, headers=owner).status_code, 422)
+
     def test_media_resumable_scoped_and_integrity_checked(self):
         c = self.client
         with main.db() as db:

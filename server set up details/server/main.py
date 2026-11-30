@@ -143,6 +143,7 @@ class Record(BaseModel):
     base_version: int = Field(ge=0)
     deleted: bool = False
     media_supported: bool = False
+    hierarchy_supported: bool = False
     data: dict | None = None
 
     @field_validator('kind')
@@ -229,7 +230,8 @@ def validate_record(record):
         if (not isinstance(data, dict)
                 or any(not isinstance(data.get(field), str) for field in ('title', 'body', 'tags'))
                 or not isinstance(data.get('updated'), int) or isinstance(data.get('updated'), bool)
-                or (data.get('drawingData') is not None and not isinstance(data.get('drawingData'), str))):
+                or (data.get('drawingData') is not None and not isinstance(data.get('drawingData'), str))
+                or (data.get('libraryId') is not None and (not isinstance(data['libraryId'], str) or not re.fullmatch(r'[A-Za-z0-9_.:-]{1,100}', data['libraryId'])))):
             raise HTTPException(422, 'Invalid note data')
         return
     match = re.fullmatch(r'(\d{4}-\d{2}-\d{2}):(\d{2})', record.id)
@@ -355,6 +357,11 @@ def decide(user_id: str, decision: str, current=Depends(admin)):
     return {'message': 'Request processed'}
 
 
+@app.get(PREFIX + '/capabilities')
+def capabilities(current=Depends(user)):
+    return {'note_hierarchy': 1}
+
+
 @app.get(PREFIX + '/records')
 def records(current=Depends(user)):
     with db() as c:
@@ -378,10 +385,14 @@ def put_record(item: Record, current=Depends(user)):
             if not obj or not obj['complete'] or (obj['size'], obj['digest'], obj['media_type']) != (media.size, media.sha256, media.media_type):
                 raise HTTPException(400, 'Media reference is unavailable')
         old = c.execute('SELECT version,data FROM records WHERE user_id=? AND kind=? AND record_id=?', (current['id'], item.kind, item.id)).fetchone()
-        # Older clients omit attachment fields entirely and could silently erase them.
-        if old and old['data'] and json.loads(old['data']).get('media') is not None:
+        # Older clients omit fields entirely and could silently erase them.
+        old_data = json.loads(old['data']) if old and old['data'] else {}
+        if old_data.get('media') is not None:
             if not item.media_supported or (not item.deleted and (not isinstance(item.data, dict) or 'media' not in item.data)):
                 raise HTTPException(409, 'Update the app before changing a record with an attachment')
+        if item.kind == 'note' and old_data.get('libraryId') is not None:
+            if not item.hierarchy_supported or (not item.deleted and (not isinstance(item.data, dict) or 'libraryId' not in item.data)):
+                raise HTTPException(409, 'Update the app before changing an organized note')
         version = old['version'] if old else 0
         if version != item.base_version:
             raise HTTPException(409, 'Record changed on another device; sync again to resolve')

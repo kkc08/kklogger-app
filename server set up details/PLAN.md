@@ -1,5 +1,14 @@
 # Working plan: offline and online modes
 
+## Correction: book-style view belongs inside Notes (in progress)
+
+- Remove the separate Books navigation tab. Add an All notes / Book view switch inside Notes; the book view must organize the same actual notes, not a separate list of topic names.
+- Preserve existing notes and book/chapter/subtopic containers. Allow notes to be created in or moved between any hierarchy level and unfiled; changing the view must never delete or hide unfiled notes. A Room migration adds nullable note placement without moving existing data.
+- Sync note placement with account data, guard against older clients silently discarding placement and require server capability detection before sync. The user authorized the Notepad test cutover; no actual Hermes change has been confirmed. Include this newer release in the staged cutover and do not touch unrelated services.
+- Update local JSON backup representation, documentation and standalone server ZIP; test hierarchy handling, server ownership/versioning/legacy-client protection, and build in Android CI. Real Room upgrade, device and end-to-end tests remain required; push to the current branch.
+- Review cycle 1: preserved missing sections and old notes as visible unfiled/orphan entries, checked note and destination during moves, paused automatic sync during the move dialog, and normalized older sync baselines so absent placement is equivalent to null.
+- Review cycle 2: rejected malformed imported placement instead of silently dropping it, displayed placement in conflict review, guarded older-client updates and deletion, required the server capability before sync, and added focused hierarchy and server isolation/legacy tests. Server suite passed 12 tests. Android build and real-device migration remain to be checked.
+
 **Status: initial implementation, not production-verified.** The earlier shared-owner-token prototype has been replaced by an account-based server and matching initial Android integration. GitHub Actions ran unit tests and built the debug APK for earlier Android revision `69f2345`: https://github.com/kkc08/kklogger-app/actions/runs/46400267947. Commit `92308eb` passed the Android unit tests and debug APK build with the later foreground-sync and phone-report changes: https://github.com/kkc08/kklogger-app/actions/runs/46410545083. Physical devices, deployed Funnel and actual Telegram delivery have not been tested. See the Hermes guide for deployment instructions and security limitations.
 
 ## Product requirements

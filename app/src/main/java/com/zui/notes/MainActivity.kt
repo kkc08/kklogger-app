@@ -56,7 +56,7 @@ import coil.compose.AsyncImage
 import androidx.activity.result.PickVisualMediaRequest
 
 @Entity(tableName = "notes")
-data class Note(@PrimaryKey val id: String = UUID.randomUUID().toString(), val title: String, val body: String, val tags: String = "", val updated: Long = System.currentTimeMillis(), val imageUri: String? = null, val drawingData: String? = null)
+data class Note(@PrimaryKey val id: String = UUID.randomUUID().toString(), val title: String, val body: String, val tags: String = "", val updated: Long = System.currentTimeMillis(), val imageUri: String? = null, val drawingData: String? = null, val libraryId: String? = null)
 @Dao interface NoteDao {
     @Query("SELECT * FROM notes ORDER BY updated DESC") fun observe(): kotlinx.coroutines.flow.Flow<List<Note>>
     @Query("SELECT * FROM notes") suspend fun all(): List<Note>
@@ -105,7 +105,7 @@ data class MediaBinding(@PrimaryKey val key: String, val localUri: String, val m
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun put(value: MediaBinding)
     @Query("DELETE FROM media_bindings WHERE `key`=:key") suspend fun delete(key: String)
 }
-@Database(entities = [Note::class, CalendarEntry::class, LibraryItem::class, StudySession::class, SyncBaseline::class, MediaBinding::class], version = 8, exportSchema = true)
+@Database(entities = [Note::class, CalendarEntry::class, LibraryItem::class, StudySession::class, SyncBaseline::class, MediaBinding::class], version = 9, exportSchema = true)
 abstract class NotesDb : RoomDatabase() { abstract fun notes(): NoteDao; abstract fun calendar(): CalendarDao; abstract fun library(): LibraryDao; abstract fun sessions(): SessionDao; abstract fun baselines(): SyncBaselineDao; abstract fun mediaBindings(): MediaBindingDao }
 private val MIGRATION_1_2 = object : androidx.room.migration.Migration(1, 2) {
     override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
@@ -140,6 +140,12 @@ private val MIGRATION_7_8 = object : androidx.room.migration.Migration(7, 8) {
     }
 }
 
+private val MIGRATION_8_9 = object : androidx.room.migration.Migration(8, 9) {
+    override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE notes ADD COLUMN libraryId TEXT")
+    }
+}
+
 internal fun openNotesDb(context: Context, name: String): NotesDb =
     Room.databaseBuilder(context.applicationContext, NotesDb::class.java, name)
         // Use rollback journaling with full sync for durable local commits, including media bindings.
@@ -150,7 +156,7 @@ internal fun openNotesDb(context: Context, name: String): NotesDb =
                 db.execSQL("PRAGMA synchronous=FULL")
             }
         })
-        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8).build()
+        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9).build()
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -167,16 +173,17 @@ class NoteDraftViewModel : ViewModel() {
     var tags by mutableStateOf("")
     var imageUri by mutableStateOf<String?>(null)
     var drawingData by mutableStateOf<String?>(null)
+    var libraryId by mutableStateOf<String?>(null)
     var showDrawing by mutableStateOf(false)
     var status by mutableStateOf("")
     var saving by mutableStateOf(false)
     var reading by mutableStateOf(false)
     var generation by mutableStateOf("")
 
-    fun open(note: Note?) {
+    fun open(note: Note?, newLibraryId: String? = null) {
         original = note
         title = note?.title.orEmpty(); body = note?.body.orEmpty(); tags = note?.tags.orEmpty()
-        imageUri = note?.imageUri; drawingData = note?.drawingData
+        imageUri = note?.imageUri; drawingData = note?.drawingData; libraryId = note?.libraryId ?: newLibraryId
         status = ""; saving = false; reading = false; showDrawing = false
         generation = UUID.randomUUID().toString()
         visible = true
@@ -205,6 +212,7 @@ private val accent = Color(0xFF286A54)
     val dao = db.notes(); val calendarDao = db.calendar(); val libraryDao = db.library(); val sessionDao = db.sessions()
     var tab by remember { mutableStateOf("Notes") }
     val notes by dao.observe().collectAsState(initial = emptyList())
+    val libraryItems by libraryDao.observe().collectAsState(initial = emptyList())
     val scope = rememberCoroutineScope()
     val draft: NoteDraftViewModel = viewModel(key = "note-draft-${online?.id ?: "offline"}")
     var deleteNote by remember { mutableStateOf<Note?>(null) }
@@ -212,6 +220,10 @@ private val accent = Color(0xFF286A54)
     var deleting by remember { mutableStateOf(false) }
     var calendarEditing by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
+    var bookView by remember { mutableStateOf(false) }
+    var moveNote by remember { mutableStateOf<Note?>(null) }
+    var moving by remember { mutableStateOf(false) }
+    var moveError by remember { mutableStateOf("") }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val context = LocalContext.current
     val sync = remember(db, online?.id) { online?.let { SyncCoordinator(context.applicationContext, db, it) } }
@@ -220,12 +232,12 @@ private val accent = Color(0xFF286A54)
     LaunchedEffect(secretRestore) {
         if (secretRestore != null) try { secretRestore.restore() } catch (e: CancellationException) { throw e } catch (_: Exception) { }
     }
-    LaunchedEffect(sync, lifecycle, draft.visible, calendarEditing, deleteNote != null) {
-        if (sync == null || !mayStartAutomaticSync(true, draft.visible, calendarEditing, deleteNote != null, false)) return@LaunchedEffect
+    LaunchedEffect(sync, lifecycle, draft.visible, calendarEditing, deleteNote != null, moveNote != null) {
+        if (sync == null || !mayStartAutomaticSync(true, draft.visible, calendarEditing, deleteNote != null || moveNote != null, false)) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             var retryDelay = 15_000L
             while (isActive) {
-                if (mayStartAutomaticSync(true, draft.visible, calendarEditing, deleteNote != null, sync.conflicts.isNotEmpty())) {
+                if (mayStartAutomaticSync(true, draft.visible, calendarEditing, deleteNote != null || moveNote != null, sync.conflicts.isNotEmpty())) {
                     try { sync.sync(); retryDelay = 15_000L }
                     catch (e: CancellationException) { throw e }
                     catch (_: Exception) { retryDelay = (retryDelay * 2).coerceAtMost(300_000L) }
@@ -243,7 +255,7 @@ private val accent = Color(0xFF286A54)
                 }
                 Spacer(Modifier.height(16.dp))
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("Notes", "Calendar", "Study", "Books", "AI Chat", "Settings").forEach { name -> FilterChip(selected = tab == name, onClick = { tab = name }, label = { Text(name) }, leadingIcon = if (name == "Notes") ({ Icon(Icons.Default.EditNote, null, Modifier.size(18.dp)) }) else null) }
+                    listOf("Notes", "Calendar", "Study", "AI Chat", "Settings").forEach { name -> FilterChip(selected = tab == name, onClick = { tab = name }, label = { Text(name) }, leadingIcon = if (name == "Notes") ({ Icon(Icons.Default.EditNote, null, Modifier.size(18.dp)) }) else null) }
                 }
             }
         }, floatingActionButton = { if (tab == "Notes") FloatingActionButton(onClick = { draft.open(null) }, containerColor = accent, contentColor = Color.White) { Icon(Icons.Default.Add, "New note") } }) { pad ->
@@ -251,26 +263,28 @@ private val accent = Color(0xFF286A54)
                 when (tab) {
                     "Notes" -> {
                         OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), placeholder = { Text("Search notes or tags") }, leadingIcon = { Icon(Icons.Default.Search, null) }, shape = RoundedCornerShape(18.dp), singleLine = true)
-                        Spacer(Modifier.height(14.dp))
-                        Text("YOUR SPACE     ·     ${notes.size} NOTES", style = MaterialTheme.typography.labelSmall, color = muted, fontWeight = FontWeight.Bold)
-                        LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(vertical = 12.dp)) {
-                            items(notes.filter { (it.title + it.body + it.tags).contains(query, true) }, key = { it.id }) { note ->
-                                Card(shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = Color.White), modifier = Modifier.fillMaxWidth().clickable { draft.open(note) }) {
-                                    Column(Modifier.padding(18.dp)) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) { Text(note.title.ifBlank { "Untitled" }, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold); IconButton(onClick = { deleteError = ""; deleteNote = note }) { Icon(Icons.Default.DeleteOutline, "Delete", tint = muted) } }
-                                        if (!note.imageUri.isNullOrBlank()) AsyncImage(model = Uri.parse(note.imageUri), contentDescription = "Note attachment", modifier = Modifier.fillMaxWidth().height(150.dp))
-                                        Text(note.body.ifBlank { "No content yet" }, color = muted, maxLines = 3, style = MaterialTheme.typography.bodyMedium)
-                                        if (note.tags.isNotBlank()) { Spacer(Modifier.height(12.dp)); Text(note.tags.split(",").joinToString("   ·   ") { "#${it.trim()}" }, color = accent, style = MaterialTheme.typography.labelMedium) }
-                                        if (!note.drawingData.isNullOrBlank()) Text("✎  Drawing attached", color = accent, style = MaterialTheme.typography.labelSmall)
-                                    }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(selected = !bookView, onClick = { bookView = false }, label = { Text("All notes") })
+                            FilterChip(selected = bookView, onClick = { bookView = true }, label = { Text("Book view") })
+                        }
+                        val filtered = notes.filter { (it.title + it.body + it.tags).contains(query, true) }
+                        if (bookView) {
+                            BooksScreen(libraryDao, libraryItems, notes, filtered,
+                                onOpen = { draft.open(it) }, onNew = { draft.open(null, it) },
+                                onMove = { moveError = ""; moveNote = it }, onDelete = { deleteError = ""; deleteNote = it })
+                        } else {
+                            Text("YOUR SPACE     ·     ${notes.size} NOTES", style = MaterialTheme.typography.labelSmall, color = muted, fontWeight = FontWeight.Bold)
+                            LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(vertical = 12.dp)) {
+                                items(filtered, key = { it.id }) { note ->
+                                    NoteCard(note, onOpen = { draft.open(note) }, onMove = { moveError = ""; moveNote = note }, onDelete = { deleteError = ""; deleteNote = note })
                                 }
+                                if (notes.isEmpty()) item { EmptyCard("A quiet place for your thoughts.", "Tap + to create your first note.") }
+                                else if (filtered.isEmpty()) item { EmptyCard("No matching notes.", "Try another search.") }
                             }
-                            if (notes.isEmpty()) item { EmptyCard("A quiet place for your thoughts.", "Tap + to create your first note.") }
                         }
                     }
                     "Calendar" -> CalendarScreen(db) { calendarEditing = it }
                     "Study" -> StudyScreen(sessionDao, viewModel(key = "study-${online?.id ?: "offline"}"))
-                    "Books" -> BooksScreen(libraryDao)
                     "AI Chat" -> if (online == null) EmptyCard("AI Chat is online only", "Choose online mode and sign in to use your AI keys and web search.") else AiChatScreen(online, chat, scope, secretRestore?.revision ?: 0)
                     else -> if (online == null || sync == null || secretRestore == null) OfflineSettings() else OnlineSettings(online, sync, secretRestore, onExit)
                 }
@@ -287,6 +301,7 @@ private val accent = Color(0xFF286A54)
                         if (original != null && dao.get(original.id) != original) {
                             error("This note changed while you were editing. Copy your draft, cancel, and reopen the note before saving.")
                         }
+                        if (original == null && note.libraryId != null) check(libraryDao.get(note.libraryId) != null) { "That section no longer exists. Copy your draft, cancel, and choose another section." }
                         dao.put(note)
                     }
                     draft.visible = false
@@ -314,6 +329,23 @@ private val accent = Color(0xFF286A54)
                 }
             }) { Text(if (deleting) "Deleting…" else "Delete") } },
             dismissButton = { TextButton(enabled = !deleting, onClick = { deleteNote = null }) { Text("Cancel") } })
+    }
+    moveNote?.let { note ->
+        MoveNoteDialog(note, libraryItems, moving, moveError, onDismiss = { if (!moving) moveNote = null }, onMove = { target ->
+            moving = true; moveError = ""
+            scope.launch {
+                try {
+                    db.withTransaction {
+                        check(dao.get(note.id) == note) { "This note changed. Cancel and review it before moving." }
+                        if (target != null) check(libraryDao.get(target) != null) { "That section no longer exists." }
+                        dao.put(note.copy(libraryId = target, updated = System.currentTimeMillis()))
+                    }
+                    moveNote = null
+                } catch (e: CancellationException) { throw e }
+                catch (e: Exception) { moveError = e.message ?: "Could not move the note." }
+                finally { moving = false }
+            }
+        })
     }
 }
 
@@ -373,7 +405,7 @@ private val accent = Color(0xFF286A54)
             if (draft.status.isNotBlank()) Text(draft.status, color = accent, style = MaterialTheme.typography.bodySmall)
         }
     }, confirmButton = { TextButton(enabled = !draft.saving && !draft.reading, onClick = {
-        save(Note(draft.original?.id ?: UUID.randomUUID().toString(), draft.title, draft.body, draft.tags, imageUri = draft.imageUri, drawingData = draft.drawingData))
+        save(Note(draft.original?.id ?: UUID.randomUUID().toString(), draft.title, draft.body, draft.tags, imageUri = draft.imageUri, drawingData = draft.drawingData, libraryId = draft.libraryId))
     }) { Text(if (draft.saving) "Saving…" else "Save") } }, dismissButton = { TextButton(enabled = !draft.saving, onClick = close) { Text("Cancel") } })
     if (draft.showDrawing) DrawingDialog(draft.drawingData, onClose = { draft.showDrawing = false }, onSave = { draft.drawingData = it; draft.showDrawing = false })
 }
@@ -518,40 +550,109 @@ private fun encodeStrokes(strokes: List<List<Offset>>): String = strokes.joinToS
     }) { Text("${mins}m") } } } } }, confirmButton = { TextButton(onClick = { showBreak = false }) { Text("Cancel") } })
 }
 
-@Composable private fun BooksScreen(dao: LibraryDao) {
-    val libraryItems by dao.observe().collectAsState(initial = emptyList())
+@Composable private fun NoteCard(note: Note, onOpen: () -> Unit, onMove: () -> Unit, onDelete: () -> Unit) {
+    Card(shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = Color.White), modifier = Modifier.fillMaxWidth().clickable(onClick = onOpen)) {
+        Column(Modifier.padding(18.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(note.title.ifBlank { "Untitled" }, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                IconButton(onClick = onMove) { Icon(Icons.Default.Folder, "Move note", tint = muted) }
+                IconButton(onClick = onDelete) { Icon(Icons.Default.DeleteOutline, "Delete note", tint = muted) }
+            }
+            if (!note.imageUri.isNullOrBlank()) AsyncImage(model = Uri.parse(note.imageUri), contentDescription = "Note attachment", modifier = Modifier.fillMaxWidth().height(150.dp))
+            Text(note.body.ifBlank { "No content yet" }, color = muted, maxLines = 3, style = MaterialTheme.typography.bodyMedium)
+            if (note.tags.isNotBlank()) { Spacer(Modifier.height(12.dp)); Text(note.tags.split(",").joinToString("   ·   ") { "#${it.trim()}" }, color = accent, style = MaterialTheme.typography.labelMedium) }
+            if (!note.drawingData.isNullOrBlank()) Text("✎  Drawing attached", color = accent, style = MaterialTheme.typography.labelSmall)
+        }
+    }
+}
+
+@Composable private fun MoveNoteDialog(note: Note, library: List<LibraryItem>, busy: Boolean, status: String, onDismiss: () -> Unit, onMove: (String?) -> Unit) {
+    val nodes = library.map { BookNode(it.id, it.name, it.type, it.parentId) }
+    val sections = orderedBookSections(nodes)
+    AlertDialog(onDismissRequest = onDismiss, title = { Text("Move ${note.title.ifBlank { "note" }}") }, text = {
+        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("Choose where this note belongs. Your note is not copied or deleted.")
+            TextButton(onClick = { onMove(null) }, enabled = !busy) { Text("Unfiled") }
+            sections.forEach { section ->
+                TextButton(onClick = { onMove(section.node.id) }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+                    Text(bookNodePath(section.node, nodes), modifier = Modifier.fillMaxWidth())
+                }
+            }
+            if (sections.isEmpty()) Text("Create a book in Book view first.", color = muted)
+            if (status.isNotBlank()) Text(status, color = accent)
+        }
+    }, confirmButton = { TextButton(onClick = onDismiss, enabled = !busy) { Text("Cancel") } })
+}
+
+@Composable private fun BooksScreen(
+    dao: LibraryDao, libraryItems: List<LibraryItem>, allNotes: List<Note>, filtered: List<Note>,
+    onOpen: (Note) -> Unit, onNew: (String?) -> Unit, onMove: (Note) -> Unit, onDelete: (Note) -> Unit,
+) {
     val scope = rememberCoroutineScope()
-    var createType by remember { mutableStateOf<String?>(null) }; var parent by remember { mutableStateOf<String?>(null) }
-    val books = libraryItems.filter { it.type == "BOOK" }
+    var createType by remember { mutableStateOf<String?>(null) }
+    var parent by remember { mutableStateOf<String?>(null) }
+    var saving by remember { mutableStateOf(false) }
+    var status by remember { mutableStateOf("") }
+    val nodes = libraryItems.map { BookNode(it.id, it.name, it.type, it.parentId) }
+    val sections = orderedBookSections(nodes)
+    val visibleIds = sections.map { it.node.id }.toSet()
+    val bySection = filtered.filter { !noteIsUnfiled(it.libraryId, visibleIds) }.groupBy { it.libraryId }
+    val unfiled = filtered.filter { noteIsUnfiled(it.libraryId, visibleIds) }
     Column(Modifier.fillMaxSize()) {
-        Row(verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text("STUDY LIBRARY", color = muted, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold); Text("Books & topics", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold) }; Button(onClick = { createType = "BOOK"; parent = null }) { Icon(Icons.Default.Add, null); Text(" Book") } }
-        Text("Organize books, chapters and subtopics. Stored locally.", color = muted, modifier = Modifier.padding(vertical = 10.dp))
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 24.dp)) {
-            items(books, key = { it.id }) { book ->
-                val chapters = libraryItems.filter { it.type == "CHAPTER" && it.parentId == book.id }
-                Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(18.dp)) {
-                    Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) { Icon(Icons.Default.MenuBook, null, tint = accent); Text(book.name, Modifier.weight(1f).padding(start = 8.dp), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold); TextButton(onClick = { parent = book.id; createType = "CHAPTER" }) { Text("+ Chapter") } }
-                        chapters.forEach { chapter ->
-                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(start = 12.dp)) { Icon(Icons.Default.BookmarkBorder, null, tint = muted); Text(chapter.name, Modifier.weight(1f).padding(start = 6.dp)); TextButton(onClick = { parent = chapter.id; createType = "SUBTOPIC" }) { Text("+ Topic") } }
-                            libraryItems.filter { it.type == "SUBTOPIC" && it.parentId == chapter.id }.forEach { sub -> Text("•  ${sub.name}", Modifier.padding(start = 46.dp), color = muted, style = MaterialTheme.typography.bodySmall) }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) { Text("BOOK VIEW", color = muted, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold); Text("Notes by book", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold) }
+            OutlinedButton(onClick = { status = ""; createType = "BOOK"; parent = null }) { Text("+ Book") }
+        }
+        Text("Create books, chapters and topics, then add or move your notes into them.", color = muted, style = MaterialTheme.typography.bodySmall)
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(vertical = 12.dp)) {
+            if (sections.isEmpty()) item { EmptyCard("No books yet", "Create a book or keep your notes unfiled.") }
+            sections.forEach { section ->
+                item(key = "section:${section.node.id}") {
+                    Column(Modifier.fillMaxWidth().padding(start = (section.depth * 12).dp)) {
+                        if (section.orphan) Text("Other section · parent unavailable", color = muted, style = MaterialTheme.typography.labelSmall)
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
+                            Text(section.node.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                            TextButton(onClick = { onNew(section.node.id) }) { Text("+ Note") }
+                            if (section.node.type == "BOOK" || section.node.type == "CHAPTER") TextButton(onClick = {
+                                status = ""; parent = section.node.id
+                                createType = if (section.node.type == "BOOK") "CHAPTER" else "SUBTOPIC"
+                            }) { Text(if (section.node.type == "BOOK") "+ Chapter" else "+ Topic") }
                         }
                     }
                 }
+                bySection[section.node.id].orEmpty().forEach { note ->
+                    item(key = "note:${note.id}") { NoteCard(note, onOpen = { onOpen(note) }, onMove = { onMove(note) }, onDelete = { onDelete(note) }) }
+                }
             }
-            if (books.isEmpty()) item { EmptyCard("Your library starts here.", "Add a book, then organize it into chapters and subtopics.") }
+            if (unfiled.isNotEmpty()) {
+                item { Text("UNFILED OR SECTION UNAVAILABLE", color = muted, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold) }
+                unfiled.forEach { note -> item(key = "note:${note.id}") { NoteCard(note, onOpen = { onOpen(note) }, onMove = { onMove(note) }, onDelete = { onDelete(note) }) } }
+            }
+            if (allNotes.isNotEmpty() && filtered.isEmpty()) item { EmptyCard("No matching notes.", "Try another search.") }
         }
     }
-    if (createType != null) LibraryItemDialog(createType!!, parent, onDismiss = { createType = null }, onSave = { name ->
-        val type = createType ?: return@LibraryItemDialog
-        val parentId = parent
-        scope.launch { dao.put(LibraryItem(name = name, type = type, parentId = parentId)) }
-        createType = null
-    })
+    createType?.let { type ->
+        LibraryItemDialog(type, saving, status, onDismiss = { if (!saving) createType = null }, onSave = { name ->
+            val parentId = parent
+            saving = true; status = ""
+            scope.launch {
+                try {
+                    if (parentId != null) check(dao.get(parentId) != null) { "The parent section no longer exists." }
+                    dao.put(LibraryItem(name = name, type = type, parentId = parentId))
+                    createType = null
+                } catch (e: CancellationException) { throw e }
+                catch (e: Exception) { status = e.message ?: "Could not create section." }
+                finally { saving = false }
+            }
+        })
+    }
 }
 
-@Composable private fun LibraryItemDialog(type: String, parent: String?, onDismiss: () -> Unit, onSave: (String) -> Unit) {
-    var name by remember { mutableStateOf("") }
-    val label = when (type) { "BOOK" -> "Book"; "CHAPTER" -> "Chapter"; else -> "Subtopic" }
-    AlertDialog(onDismissRequest = onDismiss, title = { Text("Add $label") }, text = { OutlinedTextField(name, { name = it }, label = { Text("$label name") }, singleLine = true) }, confirmButton = { TextButton(onClick = { if (name.isNotBlank()) onSave(name.trim()) }, enabled = name.isNotBlank()) { Text("Save") } }, dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } })
+@Composable private fun LibraryItemDialog(type: String, busy: Boolean, status: String, onDismiss: () -> Unit, onSave: (String) -> Unit) {
+    var name by remember(type) { mutableStateOf("") }
+    val label = when (type) { "BOOK" -> "Book"; "CHAPTER" -> "Chapter"; else -> "Topic" }
+    AlertDialog(onDismissRequest = onDismiss, title = { Text("Add $label") }, text = {
+        Column { OutlinedTextField(name, { name = it }, label = { Text("$label name") }, singleLine = true, enabled = !busy); if (status.isNotBlank()) Text(status) }
+    }, confirmButton = { TextButton(onClick = { if (name.isNotBlank()) onSave(name.trim()) }, enabled = !busy && name.isNotBlank()) { Text(if (busy) "Saving…" else "Save") } },
+        dismissButton = { TextButton(onClick = onDismiss, enabled = !busy) { Text("Cancel") } })
 }
