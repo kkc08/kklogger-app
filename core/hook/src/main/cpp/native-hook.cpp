@@ -1867,6 +1867,17 @@ static int install_hooks_callback(struct dl_phdr_info* info, size_t /*size*/, vo
     if (name[0] == '\0') return 0;
     if (strstr(name, "libnextvm") != nullptr) return 0;
 
+    // Platform/vendor libraries have linker namespaces of their own. Routing
+    // their dlopen calls through our app library changes the linker caller and
+    // can make graphics drivers (among others) fail to load. Do not patch the
+    // operating system; guest/app libraries can still receive the hooks.
+    const char* platform_prefixes[] = {
+        "/system/", "/system_ext/", "/vendor/", "/odm/", "/product/", "/apex/"
+    };
+    for (const char* prefix : platform_prefixes) {
+        if (strncmp(name, prefix, strlen(prefix)) == 0) return 0;
+    }
+
     // v87: open the mmap-probe window when a shell loader lib first
     // appears in the link map. Set before every early return below so
     // even the v57-exempt CM libDexHelper.so opens the window.
