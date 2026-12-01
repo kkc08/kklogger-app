@@ -51,19 +51,24 @@ private suspend fun readCapturedPhonePhoto(context: android.content.Context, uri
     val options = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
     var bitmap = resolver.openInputStream(uri)?.use { android.graphics.BitmapFactory.decodeStream(it, null, options) } ?: error("Could not decode the captured photo.")
     try {
-        while (true) {
+        var attachment: PhoneAiAttachment? = null
+        while (attachment == null) {
             var bytes: ByteArray? = null
             for (quality in listOf(82, 72, 62, 52, 42)) {
                 val output = java.io.ByteArrayOutputStream()
                 bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, quality, output)
                 if (output.size() <= 3 * 1024 * 1024) { bytes = output.toByteArray(); break }
             }
-            bytes?.let { compressed -> return@withContext PhoneAiAttachment("photo.jpg", "image/jpeg", base64 = android.util.Base64.encodeToString(compressed, android.util.Base64.NO_WRAP)) }
-            val scaled = android.graphics.Bitmap.createScaledBitmap(bitmap, (bitmap.width / 2).coerceAtLeast(1), (bitmap.height / 2).coerceAtLeast(1), true)
-            if (scaled !== bitmap) bitmap.recycle()
-            bitmap = scaled
-            require(bitmap.width > 1 && bitmap.height > 1) { "Could not compress the photo to a supported size." }
+            if (bytes != null) {
+                attachment = PhoneAiAttachment("photo.jpg", "image/jpeg", base64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP))
+            } else {
+                val scaled = android.graphics.Bitmap.createScaledBitmap(bitmap, (bitmap.width / 2).coerceAtLeast(1), (bitmap.height / 2).coerceAtLeast(1), true)
+                if (scaled !== bitmap) bitmap.recycle()
+                bitmap = scaled
+                require(bitmap.width > 1 && bitmap.height > 1) { "Could not compress the photo to a supported size." }
+            }
         }
+        attachment ?: error("Could not process the captured photo.")
     } finally { bitmap.recycle() }
 }
 
@@ -197,6 +202,13 @@ private fun messagesForRequest(lines: List<ChatLine>, question: String): JSONArr
                 finally { state.loadingAttachment = false; cameraUri = null }
             }
         } else cameraUri = null
+    }
+    val cameraPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        val uri = cameraUri
+        if (granted && uri != null) {
+            try { cameraCapture.launch(uri) }
+            catch (_: Exception) { cameraUri = null; state.status = "Could not start a camera app. Check that a camera app is installed and enabled." }
+        } else { cameraUri = null; state.status = "Camera permission is required to take a photo. Allow it in Android Settings and try again." }
     }
     fun loadKeys() {
         if (state.loadingKeys || state.busy) return
@@ -357,7 +369,9 @@ private fun messagesForRequest(lines: List<ChatLine>, question: String): JSONArr
                                 val captureDir = java.io.File(context.cacheDir, "ai-chat").apply { mkdirs() }
                                 val photo = java.io.File(captureDir, "${java.util.UUID.randomUUID()}.jpg")
                                 cameraUri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", photo)
-                                cameraCapture.launch(requireNotNull(cameraUri))
+                                if (androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.CAMERA) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                                    cameraCapture.launch(requireNotNull(cameraUri))
+                                } else cameraPermission.launch(android.Manifest.permission.CAMERA)
                             } catch (e: Exception) { state.status = "Could not open the camera. Check that a camera app is available." }
                         },
                         contentPadding = PaddingValues(horizontal = 6.dp),

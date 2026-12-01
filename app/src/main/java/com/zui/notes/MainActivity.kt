@@ -385,6 +385,12 @@ private val accent = AppPalette.Accent
             draft.imageUri = Uri.fromFile(file).toString()
         } catch (_: Exception) { draft.status = "Could not save captured photo" }
     }
+    val cameraPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) {
+            try { camera.launch(null) }
+            catch (_: Exception) { draft.status = "Could not start a camera app. Check that a camera app is installed and enabled." }
+        } else draft.status = "Camera permission is required. Allow camera access in Android Settings and try again."
+    }
     AlertDialog(onDismissRequest = close, title = { Text(if (draft.original == null) "New note" else "Edit note") }, text = {
         Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             OutlinedTextField(draft.title, { draft.title = it }, label = { Text("Title") }, singleLine = true, enabled = !draft.saving)
@@ -392,7 +398,12 @@ private val accent = AppPalette.Accent
             OutlinedTextField(draft.tags, { draft.tags = it }, label = { Text("Tags · comma separated") }, singleLine = true, enabled = !draft.saving)
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(enabled = !draft.saving, onClick = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }) { Icon(Icons.Default.Image, null); Text(" Add image") }
-                OutlinedButton(enabled = !draft.saving, onClick = { camera.launch(null) }) { Icon(Icons.Default.CameraAlt, null); Text(" Camera") }
+                OutlinedButton(enabled = !draft.saving, onClick = {
+                    if (androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.CAMERA) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                        try { camera.launch(null) }
+                        catch (_: Exception) { draft.status = "Could not start a camera app. Check that a camera app is installed and enabled." }
+                    } else cameraPermission.launch(android.Manifest.permission.CAMERA)
+                }) { Icon(Icons.Default.CameraAlt, null); Text(" Camera") }
                 OutlinedButton(enabled = !draft.saving, onClick = { draft.showDrawing = true }) { Icon(Icons.Default.Draw, null); Text(" Draw") }
                 if (draft.imageUri != null) OutlinedButton(enabled = !draft.saving && !draft.reading, onClick = {
                     val uri = draft.imageUri
@@ -548,6 +559,21 @@ private fun deleteManagedStudyVideo(context: Context, uriText: String, accountId
         }
         study.pendingVideo = null; study.pendingVideoPath = null
     }
+    val cameraPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        val pending = study.pendingVideo
+        if (granted && pending != null) {
+            try { videoCapture.launch(buildStudyVideoCaptureIntent(Uri.parse(pending))) }
+            catch (_: Exception) {
+                study.pendingVideoPath?.let { File(it).delete() }
+                study.pendingVideo = null; study.pendingVideoPath = null
+                status = "Could not open the camera app. Check that a video-capable camera app is installed."
+            }
+        } else {
+            study.pendingVideoPath?.let { File(it).delete() }
+            study.pendingVideo = null; study.pendingVideoPath = null
+            status = "Camera permission is required. Allow camera access in Android Settings and try again."
+        }
+    }
     LaunchedEffect(start, breakUntil) { while (start != 0L) { tick = System.currentTimeMillis(); kotlinx.coroutines.delay(1000) } }
     val active = start != 0L
     val elapsed = if (active) (((tick - start) / 1000) - study.completedBreakSeconds - elapsedBreakSeconds(study.breakStartedAt, breakUntil, tick)).coerceAtLeast(0) else 0
@@ -570,7 +596,9 @@ private fun deleteManagedStudyVideo(context: Context, uriText: String, accountId
                         check(file.createNewFile()) { "Could not prepare a video file." }
                         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
                         study.pendingVideo = uri.toString(); study.pendingVideoPath = file.absolutePath
-                        videoCapture.launch(buildStudyVideoCaptureIntent(uri))
+                        if (androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.CAMERA) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                            videoCapture.launch(buildStudyVideoCaptureIntent(uri))
+                        } else cameraPermission.launch(android.Manifest.permission.CAMERA)
                     } catch (_: Exception) {
                         study.pendingVideoPath?.let { File(it).delete() }
                         study.pendingVideo = null; study.pendingVideoPath = null; status = "Could not open a camera app or prepare private video storage."

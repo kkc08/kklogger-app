@@ -1,5 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
     <uses-sdk tools:overrideLibrary="com.nextvm.core.virtualization,com.nextvm.core.model,com.nextvm.core.hook,com.nextvm.core.binder,com.nextvm.core.apk,com.nextvm.core.sandbox,com.nextvm.core.designsystem,com.nextvm.core.common,com.nextvm.core.framework,com.nextvm.core.services,com.nextvm.feature.launcher,com.nextvm.feature.appmanager,com.nextvm.feature.settings,com.nextvm.feature.filemanager" />
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera.any" android:required="false" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
