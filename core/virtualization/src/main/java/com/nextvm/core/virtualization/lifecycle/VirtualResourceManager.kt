@@ -152,9 +152,11 @@ class VirtualResourceManager @Inject constructor() {
         classLoader: ClassLoader,
         instanceId: String
     ): Resources? {
-        // Check cache first
+        // Asset sets with different splits are not interchangeable. A base-only
+        // cache entry must not hide a subsequently discovered resource split.
+        val splits = splitApkPaths?.toList() ?: emptyList()
         val cached = resourceCache[instanceId]
-        if (cached != null && cached.apkPath == apkPath) {
+        if (cached != null && cached.apkPath == apkPath && cached.splitApkPaths == splits) {
             Timber.tag(TAG).d("Returning cached Resources for $instanceId")
             return cached.resources
         }
@@ -165,7 +167,7 @@ class VirtualResourceManager @Inject constructor() {
             // Step 1: Create AssetManager with the guest APK + system framework
             val assetManager = createAssetManagerForApp(
                 apkPath = apkPath,
-                splitApkPaths = splitApkPaths ?: emptyList()
+                splitApkPaths = splits
             ) ?: run {
                 Timber.tag(TAG).e("Failed to create AssetManager for $apkPath")
                 return null
@@ -199,7 +201,6 @@ class VirtualResourceManager @Inject constructor() {
             )
 
             // Step 6: Cache
-            val splits = splitApkPaths ?: emptyList()
             resourceCache[instanceId] = ResourceEntry(
                 instanceId = instanceId,
                 apkPath = apkPath,
