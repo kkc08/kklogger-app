@@ -27,5 +27,19 @@ if [ "$status" -eq 0 ]; then
   adb shell am force-stop com.zui.notes
   run_test vm-installed-clone -e class com.zui.notes.VmLaunchSmokeTest -e cloneInstalled true || status=$?
 fi
-adb logcat -d -t 5000 > vm-logcat.log || true
+if [ "$status" -eq 0 ]; then
+  # Replace the standalone fixture with a real bundletool-generated APK set.
+  adb uninstall com.zui.vmguest || status=$?
+fi
+if [ "$status" -eq 0 ]; then
+  java -jar bundletool.jar build-apks --bundle=vm-smoke-guest/build/outputs/bundle/debug/vm-smoke-guest-debug.aab --output=vm-split.apks --connected-device --overwrite || status=$?
+fi
+if [ "$status" -eq 0 ]; then
+  java -jar bundletool.jar install-apks --apks=vm-split.apks || status=$?
+fi
+if [ "$status" -eq 0 ]; then
+  adb shell am force-stop com.zui.notes
+  run_test vm-split-clone -e class com.zui.notes.VmLaunchSmokeTest -e cloneInstalled true -e requireSplit true || status=$?
+fi
+adb logcat -d -t 10000 > vm-logcat.log || true
 exit "$status"

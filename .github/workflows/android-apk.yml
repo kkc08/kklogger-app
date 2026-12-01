@@ -36,7 +36,11 @@ jobs:
       - name: Run unit tests and assemble debug APK
         run: |
           set -o pipefail
-          ./gradlew testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest --stacktrace --console=plain 2>&1 | tee build.log
+          ./gradlew testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest :vm-smoke-guest:bundleDebug --stacktrace --console=plain 2>&1 | tee build.log
+      - name: Download bundletool for split APK fixture
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download 1.18.3 --repo google/bundletool --pattern bundletool-all-1.18.3.jar --output bundletool.jar
       - name: Enable KVM for the Android emulator
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules

@@ -40,12 +40,24 @@ class VmLaunchSmokeTest {
             @Suppress("DEPRECATION")
             val installed = app.packageManager.getInstalledApplications(0)
                 .first { it.packageName == "com.zui.vmguest" }
-            engine.installApp(installed.sourceDir, installed.splitSourceDirs?.toList() ?: emptyList(), installed.splitNames?.toList() ?: emptyList())
+            val paths = installed.splitSourceDirs?.toList() ?: emptyList()
+            val names = installed.splitNames?.toList() ?: emptyList()
+            if (InstrumentationRegistry.getArguments().getString("requireSplit") == "true") {
+                assertTrue("Fixture must be installed with a real language split: $names", names.any { it == "config.en" })
+                assertEquals("Installed split paths and names must align", paths.size, names.size)
+            }
+            engine.installApp(installed.sourceDir, paths, names)
         } else {
             engine.installApp(apk.absolutePath)
         }
         assertTrue("Guest installation failed: $install", install is VmResult.Success<*>)
-        val instance = (install as VmResult.Success<com.nextvm.core.model.VirtualApp>).data.instanceId
+        val guest = (install as VmResult.Success<com.nextvm.core.model.VirtualApp>).data
+        if (InstrumentationRegistry.getArguments().getString("requireSplit") == "true") {
+            assertTrue("Clone did not retain the language split", guest.splitNames.contains("config.en"))
+            assertEquals(guest.splitNames.size, guest.splitApkPaths.size)
+            assertTrue("Clone must use copied split APKs", guest.splitApkPaths.all { File(it).isFile && it.startsWith(app.filesDir.absolutePath) })
+        }
+        val instance = guest.instanceId
         try {
             var launch: VmResult<Unit>? = null
             instrumentation.runOnMainSync { launch = engine.launchApp(instance) }
