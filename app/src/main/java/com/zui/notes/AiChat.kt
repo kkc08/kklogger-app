@@ -493,7 +493,7 @@ private fun ChatSettingsDialog(
                     }
                     Switch(checked = state.webSearch, onCheckedChange = { state.webSearch = it })
                 }
-                Text("Search is optional and off by default. When enabled, this phone tries SearXNG in Termux; if it is unavailable, chat still continues without search results. Search questions go to external search engines. AI provider usage may cost money.", style = MaterialTheme.typography.bodySmall, color = chatMuted)
+                Text("Search is optional and off by default. When enabled, this phone queries public DuckDuckGo/Bing search endpoints and adds the results as untrusted context for the AI. Your search terms go to those services; AI provider usage may cost money.", style = MaterialTheme.typography.bodySmall, color = chatMuted)
             }
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } },

@@ -52,10 +52,23 @@ internal data class ZenithTopic(
     val nextReviewAt: String? = null,
 )
 
+internal data class ZenithPlanChapter(
+    val topicId: String,
+    val durationDays: Int,
+)
+
+internal data class ZenithStudyPlan(
+    val id: String,
+    val name: String,
+    val startDate: String,
+    val chapters: List<ZenithPlanChapter>,
+)
+
 internal data class ZenithData(
     val topics: List<ZenithTopic>,
     val attendance: Set<String>,
     val tracks: List<ZenithTrackDefinition>,
+    val plans: List<ZenithStudyPlan> = emptyList(),
     val intervalsDays: List<Int> = listOf(1, 3, 7, 15, 30),
     val dailyClasses: Int = 5,
     val revisionEnabled: Boolean = true,
@@ -102,8 +115,18 @@ internal fun encodeZenithData(value: ZenithData): String {
     }
     val classesByDate = dailyCounts(value.classesByDate)
     val questionsByDate = dailyCounts(value.questionsByDate)
+    val plans = JSONArray().apply {
+        value.plans.take(200).forEach { plan ->
+            put(JSONObject().put("id", plan.id).put("name", plan.name).put("startDate", plan.startDate)
+                .put("chapters", JSONArray().apply {
+                    plan.chapters.take(100).forEach { chapter ->
+                        put(JSONObject().put("topicId", chapter.topicId).put("durationDays", chapter.durationDays))
+                    }
+                }))
+        }
+    }
     return JSONObject().put("version", 1).put("topics", topics).put("attendance", JSONArray(value.attendance.filter(::validZenithDate).sortedDescending().take(4000)))
-        .put("classesByDate", classesByDate).put("questionsByDate", questionsByDate).put("tracks", tracks).put("intervalsDays", JSONArray(value.intervalsDays))
+        .put("classesByDate", classesByDate).put("questionsByDate", questionsByDate).put("plans", plans).put("tracks", tracks).put("intervalsDays", JSONArray(value.intervalsDays))
         .put("dailyClasses", value.dailyClasses).put("revisionEnabled", value.revisionEnabled).toString()
 }
 
@@ -153,7 +176,26 @@ internal fun decodeZenithData(json: String): ZenithData {
     val classCounts = decodeCounts("classesByDate").mapValues { (_, count) -> count.coerceAtMost(100) }
     val questionCounts = decodeCounts("questionsByDate")
     val intervals = root.optJSONArray("intervalsDays")?.let { a -> (0 until minOf(a.length(), 12)).map { a.optInt(it).coerceIn(1, 365) }.distinct().sorted() }.orEmpty().ifEmpty { listOf(1, 3, 7, 15, 30) }
-    return ZenithData(topics, attendance, definitions, intervals, root.optInt("dailyClasses", 5).coerceIn(1, 20), root.optBoolean("revisionEnabled", true), classCounts, questionCounts)
+    val planArray = root.optJSONArray("plans") ?: JSONArray()
+    val plans = (0 until minOf(planArray.length(), 200)).mapNotNull planLoop@ { i ->
+        val obj = planArray.optJSONObject(i) ?: return@planLoop null
+        val id = obj.optString("id").takeIf { it.matches(Regex("[A-Za-z0-9_-]{1,64}")) } ?: return@planLoop null
+        val name = obj.optString("name").trim().take(80).ifBlank { return@planLoop null }
+        val startDate = obj.optString("startDate").takeIf(::validZenithDate) ?: return@planLoop null
+        val rawChapters = obj.optJSONArray("chapters") ?: return@planLoop null
+        if (rawChapters.length() !in 1..100) return@planLoop null
+        val chapters = (0 until rawChapters.length()).mapNotNull chapterLoop@ { chapterIndex ->
+            val chapter = rawChapters.optJSONObject(chapterIndex) ?: return@chapterLoop null
+            val topicId = chapter.optString("topicId").takeIf { it.matches(Regex("[A-Za-z0-9_-]{1,64}")) } ?: return@chapterLoop null
+            val duration = chapter.optInt("durationDays")
+            if (duration !in 1..365) return@chapterLoop null
+            ZenithPlanChapter(topicId, duration)
+        }
+        val totalDays = chapters.sumOf { it.durationDays }.toLong()
+        if (chapters.size != rawChapters.length() || runCatching { LocalDate.parse(startDate).plusDays(totalDays) }.isFailure) return@planLoop null
+        ZenithStudyPlan(id, name, startDate, chapters)
+    }.distinctBy { it.id }
+    return ZenithData(topics, attendance, definitions, plans, intervals, root.optInt("dailyClasses", 5).coerceIn(1, 20), root.optBoolean("revisionEnabled", true), classCounts, questionCounts)
 }
 
 internal fun validZenithDate(value: String): Boolean = try {

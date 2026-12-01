@@ -29,6 +29,20 @@ class PhoneAiPolicyTest {
         assertFalse(validAiModel("https://evil.example\n"))
         assertFalse(validAiModel("a".repeat(161)))
     }
+    @Test fun parsesPublicSearchHtmlAndRssAndRejectsUnsafeLinks() {
+        val html = """<div class="result"><a class="result__a" href="https://example.org/a?x=1&amp;y=2">First &amp; Best</a><a class="result__snippet">Helpful &amp; relevant</a></div><a class="result__a" href="http://127.0.0.1/private">Local</a>"""
+        val fromHtml = parseDuckDuckGoResults(html)
+        assertEquals(1, fromHtml.size)
+        assertEquals("First & Best", fromHtml.single().title)
+        assertEquals("https://example.org/a?x=1&y=2", fromHtml.single().url)
+        assertEquals("Helpful & relevant", fromHtml.single().snippet)
+
+        val rss = """<rss><channel><item><title>Second &amp; Useful</title><link>https://example.net/story</link><description><![CDATA[Fresh detail &amp; context]]></description></item></channel></rss>"""
+        val fromRss = parseBingRssResults(rss)
+        assertEquals("Second & Useful", fromRss.single().title)
+        assertEquals("Fresh detail & context", fromRss.single().snippet)
+    }
+
     @Test fun rejectsLocalAndUnsafeResultUrls() {
         assertTrue(isSafeSourceUrl("https://example.org/article"))
         for (url in listOf("file:///etc/passwd", "http://127.0.0.1/", "http://192.168.1.1/", "http://localhost/", "http://machine.local/", "https://user:pass@example.com/", "http://[::1]/")) assertFalse(isSafeSourceUrl(url))

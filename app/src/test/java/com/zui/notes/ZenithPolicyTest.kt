@@ -65,6 +65,13 @@ class ZenithPolicyTest {
         assertTrue(isZenithReviewDue(first, LocalDate.parse("2026-12-03"), tracks))
     }
 
+    @Test fun chapterPlanDeadlinesAreChainedAndDurationsValidated() {
+        val chapters = listOf(ZenithPlanChapter("topic-a", 7), ZenithPlanChapter("topic-b", 3), ZenithPlanChapter("topic-c", 14))
+        assertEquals(listOf(LocalDate.parse("2026-12-08"), LocalDate.parse("2026-12-11"), LocalDate.parse("2026-12-25")), zenithPlanDueDates("2026-12-01", chapters))
+        try { zenithPlanDueDates("2026-12-01", listOf(ZenithPlanChapter("topic-a", 0))); throw AssertionError("Accepted zero duration") }
+        catch (_: IllegalArgumentException) { }
+    }
+
     @Test fun dateValidationRejectsMalformedOrImpossibleDates() {
         assertTrue(validZenithDate("2026-12-01"))
         assertFalse(validZenithDate("2026-02-30"))
@@ -79,6 +86,7 @@ class ZenithPolicyTest {
             tracks = initial.tracks + custom,
             classesByDate = mapOf("2026-12-01" to 7, "bad-date" to 9, "2026-12-02" to 500),
             questionsByDate = mapOf("2026-12-01" to 81, "bad-date" to 3),
+            plans = listOf(ZenithStudyPlan("plan-a", "Final revision", "2026-12-01", listOf(ZenithPlanChapter("starter-1", 7), ZenithPlanChapter("starter-2", 3)))),
         )
         val restored = decodeZenithData(encodeZenithData(updated))
         assertEquals(76, restored.topics.size)
@@ -87,6 +95,7 @@ class ZenithPolicyTest {
         assertEquals(mapOf("2026-12-01" to 81), restored.questionsByDate)
         assertEquals("Mock tests", restored.tracks.last().label)
         assertEquals("sessions", restored.tracks.last().mode)
+        assertEquals(updated.plans, restored.plans)
     }
 
     @Test fun streakAllowsTodayOrYesterdayAndBreaksAtGaps() {

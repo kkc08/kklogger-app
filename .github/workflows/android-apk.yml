@@ -15,6 +15,12 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.50.0'
+      - name: Prepare Inklus Flutter module
+        run: bash scripts/prepare-inklus-module.sh
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'

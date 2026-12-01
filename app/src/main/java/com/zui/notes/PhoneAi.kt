@@ -3,7 +3,6 @@ package com.zui.notes
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
-import android.text.Html
 import android.util.Base64
 import java.io.ByteArrayOutputStream
 import androidx.security.crypto.EncryptedSharedPreferences
@@ -15,9 +14,10 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
-import java.net.Proxy
 import java.net.URL
+import java.net.URI
 import java.net.URLEncoder
+import java.net.URLDecoder
 import java.util.UUID
 
 /** AI secrets never leave the device except in the Authorization header to their provider. */
@@ -106,11 +106,94 @@ internal suspend fun readPhoneAiAttachment(context: Context, uri: Uri): PhoneAiA
 internal data class PhoneSearchSource(val title: String, val url: String, val snippet: String)
 internal data class PhoneAnswer(val text: String, val sources: List<PhoneSearchSource>, val truncated: Boolean)
 
+private fun decodeSearchEntities(raw: String): String {
+    val numericDecoded = Regex("&#(x[0-9a-fA-F]+|[0-9]+);").replace(raw) { match ->
+        val value = match.groupValues[1]
+        runCatching {
+            val codePoint = if (value.startsWith("x", true)) value.substring(1).toInt(16) else value.toInt()
+            String(Character.toChars(codePoint.coerceIn(0, 0x10FFFF)))
+        }.getOrDefault(" ")
+    }
+    return numericDecoded
+        .replace("&nbsp;", " ", ignoreCase = true)
+        .replace("&quot;", "\"", ignoreCase = true)
+        .replace("&#39;", "'", ignoreCase = true)
+        .replace("&apos;", "'", ignoreCase = true)
+        .replace("&lt;", "<", ignoreCase = true)
+        .replace("&gt;", ">", ignoreCase = true)
+        .replace("&amp;", "&", ignoreCase = true)
+}
+
 private fun cleanSearchText(raw: String, max: Int): String =
-    Html.fromHtml(raw.take(max * 4), Html.FROM_HTML_MODE_LEGACY).toString().replace(Regex("\\s+"), " ").trim().take(max)
+    decodeSearchEntities(raw.take(max * 8).replace(Regex("(?is)<!\\[CDATA\\[(.*?)]]>")) { it.groupValues[1] }.replace(Regex("(?is)<(script|style)\\b.*?</\\1>"), " ").replace(Regex("(?s)<[^>]*>"), " "))
+        .replace(Regex("\\s+"), " ").trim().take(max)
+
+private fun htmlAttributes(raw: String): Map<String, String> = Regex("([a-zA-Z_:][-a-zA-Z0-9_:.]*)\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)')")
+    .findAll(raw).associate { it.groupValues[1].lowercase() to (it.groupValues[2].ifEmpty { it.groupValues[3] }) }
+
+internal fun parseDuckDuckGoResults(html: String): List<PhoneSearchSource> {
+    val snippets = Regex("(?is)<(div|span|a)\\b([^>]*)>(.*?)</\\1\\s*>").findAll(html).mapNotNull { match ->
+        val classes = htmlAttributes(match.groupValues[2])["class"].orEmpty()
+        if (classes.split(Regex("\\s+")).any { it in setOf("result__snippet", "result-snippet") }) cleanSearchText(match.groupValues[3], 1000).takeIf { it.isNotBlank() } else null
+    }.toList()
+    val seen = mutableSetOf<String>()
+    var resultIndex = 0
+    return Regex("(?is)<a\\b([^>]*)>(.*?)</a\\s*>").findAll(html).mapNotNull { match ->
+        val attrs = htmlAttributes(match.groupValues[1])
+        val classes = attrs["class"].orEmpty().split(Regex("\\s+"))
+        if (classes.none { it in setOf("result__a", "result-link") }) return@mapNotNull null
+        val currentResultIndex = resultIndex++
+        val href = decodeSearchEntities(attrs["href"].orEmpty())
+        val destination = runCatching {
+            val query = URI(href).rawQuery.orEmpty()
+            val redirect = query.split('&').firstNotNullOfOrNull { parameter ->
+                val parts = parameter.split('=', limit = 2)
+                if (parts.size == 2 && parts[0] in setOf("uddg", "url")) URLDecoder.decode(parts[1], "UTF-8") else null
+            }
+            redirect ?: href
+        }.getOrDefault(href)
+        if (!isSafeSourceUrl(destination) || !seen.add(destination)) return@mapNotNull null
+        val title = cleanSearchText(match.groupValues[2], 250).ifBlank { "Untitled" }
+        PhoneSearchSource(title, destination, snippets.getOrNull(currentResultIndex).orEmpty())
+    }.take(5).toList()
+}
+
+internal fun parseBingRssResults(xml: String): List<PhoneSearchSource> {
+    val seen = mutableSetOf<String>()
+    return Regex("(?is)<item\\b[^>]*>(.*?)</item>").findAll(xml).mapNotNull { item ->
+        fun field(tag: String): String = Regex("(?is)<$tag\\b[^>]*>(.*?)</$tag\\s*>").find(item.groupValues[1])?.groupValues?.get(1).orEmpty()
+        val url = cleanSearchText(field("link"), 2000)
+        if (!isSafeSourceUrl(url) || !seen.add(url)) return@mapNotNull null
+        val title = cleanSearchText(field("title"), 250).ifBlank { "Untitled" }
+        val snippet = cleanSearchText(field("description"), 1000)
+        PhoneSearchSource(title, url, snippet)
+    }.take(5).toList()
+}
+
+private suspend fun getSearchText(url: String, accept: String): String = withContext(Dispatchers.IO) {
+    val connection = (URL(url).openConnection() as HttpURLConnection).apply {
+        requestMethod = "GET"; instanceFollowRedirects = true; connectTimeout = 8000; readTimeout = 10000
+        setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36 Notepad/1.0")
+        setRequestProperty("Accept", accept)
+    }
+    try {
+        check(connection.responseCode in 200..299) { "Search engine returned HTTP ${connection.responseCode}" }
+        connection.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
+            val out = StringBuilder(); val buffer = CharArray(8192)
+            while (true) {
+                ensureActive()
+                val n = reader.read(buffer)
+                if (n < 0) break
+                check(out.length + n <= 1_500_000) { "Search response too large" }
+                out.append(buffer, 0, n)
+            }
+            out.toString()
+        }
+    } finally { connection.disconnect() }
+}
 
 private suspend fun postJson(url: String, payload: ByteArray, headers: Map<String, String>, timeout: Int): JSONObject = withContext(Dispatchers.IO) {
-    val connection = (URL(url).openConnection(Proxy.NO_PROXY) as HttpURLConnection).apply {
+    val connection = (URL(url).openConnection() as HttpURLConnection).apply {
         requestMethod = "POST"; instanceFollowRedirects = false; connectTimeout = 12000; readTimeout = timeout; doOutput = true
         headers.forEach { (name, value) -> setRequestProperty(name, value) }
     }
@@ -134,22 +217,20 @@ private suspend fun postJson(url: String, payload: ByteArray, headers: Map<Strin
 }
 
 private suspend fun phoneSearch(query: String): List<PhoneSearchSource> {
-    try {
-        val form = "q=${URLEncoder.encode(query.take(1000), "UTF-8")}&format=json&categories=general"
-        val result = postJson("http://127.0.0.1:8888/search", form.toByteArray(Charsets.UTF_8), mapOf("Content-Type" to "application/x-www-form-urlencoded", "Accept" to "application/json"), 20000)
-        val items = result.getJSONArray("results")
-        val seen = mutableSetOf<String>(); val sources = mutableListOf<PhoneSearchSource>()
-        for (i in 0 until minOf(items.length(), 50)) {
-            val item = items.optJSONObject(i) ?: continue
-            val url = item.optString("url")
-            if (!isSafeSourceUrl(url) || !seen.add(url)) continue
-            sources.add(PhoneSearchSource(cleanSearchText(item.optString("title"), 250).ifBlank { "Untitled" }, url, cleanSearchText(item.optString("content"), 1000)))
-            if (sources.size == 5) break
-        }
-        check(sources.isNotEmpty())
-        return sources
-    } catch (e: CancellationException) { throw e }
-    catch (_: Exception) { throw IllegalStateException("Phone search unavailable or returned no results. Start SearXNG in Termux with JSON enabled, or turn off web search.") }
+    val encodedQuery = URLEncoder.encode(query.take(1000), "UTF-8")
+    val attempts: List<suspend () -> List<PhoneSearchSource>> = listOf(
+        { parseDuckDuckGoResults(getSearchText("https://html.duckduckgo.com/html/?q=$encodedQuery", "text/html")) },
+        { parseDuckDuckGoResults(getSearchText("https://lite.duckduckgo.com/lite/?q=$encodedQuery", "text/html")) },
+        { parseBingRssResults(getSearchText("https://www.bing.com/search?format=rss&q=$encodedQuery", "application/rss+xml, application/xml, text/xml")) },
+    )
+    for (attempt in attempts) {
+        try {
+            val sources = attempt()
+            if (sources.isNotEmpty()) return sources
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) { /* Try another public search endpoint. */ }
+    }
+    throw IllegalStateException("Web search could not reach a search engine or returned no usable results. Check this phone's internet connection, or turn off Web Search and retry.")
 }
 
 internal suspend fun phoneAiChat(

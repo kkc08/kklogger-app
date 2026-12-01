@@ -13,12 +13,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.FileProvider
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.Canvas
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.geometry.Offset
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
@@ -180,13 +175,13 @@ class MainActivity : ComponentActivity() {
 class NoteDraftViewModel : ViewModel() {
     var visible by mutableStateOf(false)
     var original by mutableStateOf<Note?>(null)
+    var noteId by mutableStateOf("")
     var title by mutableStateOf("")
     var body by mutableStateOf("")
     var tags by mutableStateOf("")
     var imageUri by mutableStateOf<String?>(null)
     var drawingData by mutableStateOf<String?>(null)
     var libraryId by mutableStateOf<String?>(null)
-    var showDrawing by mutableStateOf(false)
     var status by mutableStateOf("")
     var saving by mutableStateOf(false)
     var reading by mutableStateOf(false)
@@ -194,9 +189,10 @@ class NoteDraftViewModel : ViewModel() {
 
     fun open(note: Note?, newLibraryId: String? = null) {
         original = note
+        noteId = note?.id ?: UUID.randomUUID().toString()
         title = note?.title.orEmpty(); body = note?.body.orEmpty(); tags = note?.tags.orEmpty()
         imageUri = note?.imageUri; drawingData = note?.drawingData; libraryId = note?.libraryId ?: newLibraryId
-        status = ""; saving = false; reading = false; showDrawing = false
+        status = ""; saving = false; reading = false
         generation = UUID.randomUUID().toString()
         visible = true
     }
@@ -385,7 +381,18 @@ private val accent = AppPalette.Accent
                     cameraOutputFile = File(context.filesDir, "note-${UUID.randomUUID()}.jpg")
                     showInAppCamera = true
                 }) { Icon(Icons.Default.CameraAlt, null); Text(" Camera") }
-                OutlinedButton(enabled = !draft.saving, onClick = { draft.showDrawing = true }) { Icon(Icons.Default.Draw, null); Text(" Draw") }
+                OutlinedButton(enabled = !draft.saving, onClick = {
+                    val previousDrawing = draft.drawingData
+                    val oldDrawing = previousDrawing?.takeUnless { it.startsWith("inklus://") }
+                    try {
+                        draft.drawingData = "inklus://${draft.noteId}"
+                        context.startActivity(InklusDrawingActivity.createIntent(context, draft.noteId, oldDrawing))
+                        draft.status = "Inklus editor opened. Drawing changes save automatically."
+                    } catch (e: Exception) {
+                        draft.drawingData = previousDrawing
+                        draft.status = e.localizedMessage ?: "Could not start the Inklus drawing editor."
+                    }
+                }) { Icon(Icons.Default.Draw, null); Text(if (draft.drawingData?.startsWith("inklus://") == true) " Open drawing" else " Draw") }
                 if (draft.imageUri != null) OutlinedButton(enabled = !draft.saving && !draft.reading, onClick = {
                     val uri = draft.imageUri
                     if (uri != null) {
@@ -415,9 +422,8 @@ private val accent = AppPalette.Accent
             if (draft.status.isNotBlank()) Text(draft.status, color = accent, style = MaterialTheme.typography.bodySmall)
         }
     }, confirmButton = { TextButton(enabled = !draft.saving && !draft.reading, onClick = {
-        save(Note(draft.original?.id ?: UUID.randomUUID().toString(), draft.title, draft.body, draft.tags, imageUri = draft.imageUri, drawingData = draft.drawingData, libraryId = draft.libraryId))
+        save(Note(draft.noteId, draft.title, draft.body, draft.tags, imageUri = draft.imageUri, drawingData = draft.drawingData, libraryId = draft.libraryId))
     }) { Text(if (draft.saving) "Saving…" else "Save") } }, dismissButton = { TextButton(enabled = !draft.saving, onClick = close) { Text("Cancel") } })
-    if (draft.showDrawing) DrawingDialog(draft.drawingData, onClose = { draft.showDrawing = false }, onSave = { draft.drawingData = it; draft.showDrawing = false })
     if (showInAppCamera) {
         val output = cameraOutputFile ?: File(context.filesDir, "note-${UUID.randomUUID()}.jpg").also { cameraOutputFile = it }
         InAppCameraDialog(
@@ -427,32 +433,6 @@ private val accent = AppPalette.Accent
             onDismiss = { output.delete(); showInAppCamera = false; cameraOutputFile = null },
         )
     }
-}
-
-private fun decodeStrokes(data: String?): List<MutableList<Offset>> = data.orEmpty().split('|').mapNotNull { stroke ->
-    val pts = stroke.split(';').mapNotNull { pair -> val v = pair.split(','); if (v.size != 2) null else try { Offset(v[0].toFloat(), v[1].toFloat()) } catch (_: Exception) { null } }.toMutableList()
-    pts.takeIf { it.isNotEmpty() }
-}
-private fun encodeStrokes(strokes: List<List<Offset>>): String = strokes.joinToString("|") { s -> s.joinToString(";") { "${it.x},${it.y}" } }
-
-@Composable private fun DrawingDialog(initial: String?, onClose: () -> Unit, onSave: (String?) -> Unit) {
-    val strokes = remember { mutableStateListOf<MutableList<Offset>>().apply { addAll(decodeStrokes(initial)) } }
-    var revision by remember { mutableIntStateOf(0) }
-    AlertDialog(onDismissRequest = onClose, title = { Text("Note drawing") }, text = {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Draw with your finger. The sketch is stored with this note.", color = muted, style = MaterialTheme.typography.bodySmall)
-            Canvas(Modifier.fillMaxWidth().height(280.dp).background(AppPalette.Surface, RoundedCornerShape(12.dp)).pointerInput(Unit) {
-                detectDragGestures(onDragStart = { p -> strokes.add(mutableListOf(Offset(p.x / size.width, p.y / size.height))); revision++ }, onDrag = { change, _ -> change.consume(); strokes.lastOrNull()?.add(Offset((change.position.x / size.width).coerceIn(0f, 1f), (change.position.y / size.height).coerceIn(0f, 1f))); revision++ })
-            }) {
-                revision
-                strokes.forEach { pts ->
-                    if (pts.size == 1) drawCircle(accent, radius = 3.dp.toPx(), center = Offset(pts[0].x * size.width, pts[0].y * size.height))
-                    else for (i in 1 until pts.size) drawLine(accent, Offset(pts[i-1].x * size.width, pts[i-1].y * size.height), Offset(pts[i].x * size.width, pts[i].y * size.height), strokeWidth = 3.dp.toPx())
-                }
-            }
-            TextButton(onClick = { strokes.clear(); revision++ }) { Text("Clear drawing") }
-        }
-    }, confirmButton = { TextButton(onClick = { onSave(encodeStrokes(strokes).ifBlank { null }) }) { Text("Save sketch") } }, dismissButton = { TextButton(onClick = onClose) { Text("Cancel") } })
 }
 
 @Composable private fun CalendarScreen(db: NotesDb, onEditingChange: (Boolean) -> Unit) {

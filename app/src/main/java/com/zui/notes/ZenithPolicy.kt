@@ -111,3 +111,15 @@ internal fun zenithStudyStreak(attendance: Set<String>, today: LocalDate): Int {
 
 internal fun zenithDaysAway(date: String, today: LocalDate): Long? =
     if (!validZenithDate(date)) null else ChronoUnit.DAYS.between(today, LocalDate.parse(date))
+
+/** Returns the cumulative deadline for each chapter in its planned sequence. */
+internal fun zenithPlanDueDates(startDate: String, chapters: List<ZenithPlanChapter>): List<LocalDate> {
+    require(validZenithDate(startDate)) { "Enter a valid plan start date." }
+    require(chapters.isNotEmpty() && chapters.size <= 100) { "A plan needs between one and one hundred chapters." }
+    var date = LocalDate.parse(startDate)
+    return chapters.map { chapter ->
+        require(chapter.topicId.isNotBlank() && chapter.durationDays in 1..365) { "Chapter durations must be from 1 to 365 days." }
+        date = date.plusDays(chapter.durationDays.toLong())
+        date
+    }
+}

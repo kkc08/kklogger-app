@@ -1,6 +1,8 @@
-# Experimental phone-local SearXNG setup
+# Legacy experimental phone-local SearXNG setup
 
-AI Chat uses a SearXNG JSON endpoint **on the same Android phone** at `http://127.0.0.1:8888/search`. It does not use SearXNG on the Notepad server. SearXNG is a metasearch engine, not an offline copy of the web: it sends queries to outside search engines, which can see the query and phone IP, block or rate-limit it. The phone also sends chat context and result snippets directly to the selected AI provider; provider/model charges can apply. If search is unavailable, the app shows an error; turn off Search web to chat without it.
+> **Obsolete:** Current AI Chat does not use this Termux/SearXNG setup or a localhost endpoint. Web search now queries public DuckDuckGo/Bing endpoints directly from the phone. Keep this file only as historical setup documentation; do not install it to enable the current feature.
+
+This guide describes a previous experimental SearXNG JSON endpoint **on the same Android phone** at `http://127.0.0.1:8888/search`. It does not describe the current AI Chat search implementation. SearXNG is a metasearch engine, not an offline copy of the web: it sends queries to outside search engines, which can see the query and phone IP, block or rate-limit it. The phone also sends chat context and result snippets directly to the selected AI provider; provider/model charges can apply.
 
 **This installation procedure has not been tested on an Android device.** SearXNG and its native Python dependencies can be difficult to compile in Termux, consume substantial storage/CPU, and may be incompatible with some Android/Termux versions (especially `curl_cffi`, `lxml`, or `msgspec`). SearXNG versions and package repositories change. This is a manual, advanced setup, not something bundled in the APK. Do not claim it works until an actual phone test succeeds. The app itself and Termux can be paused or killed by Android; start SearXNG again before searching. Force-stop, reboot, battery restrictions and lack of connectivity can prevent it running.
 

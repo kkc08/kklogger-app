@@ -44,7 +44,7 @@ import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.UUID
 
-private val zenithPages = listOf("Dashboard", "All Topics", "Emergency", "Revision", "Settings")
+private val zenithPages = listOf("Dashboard", "All Topics", "Emergency", "Revision", "Planner", "Settings")
 private val zenithSubjects = listOf("Physics", "Chemistry", "Maths", "Other")
 
 @Composable
@@ -170,6 +170,11 @@ internal fun ZenithScreen(dao: ZenithStateDao, ownerScope: CoroutineScope) {
                     save(current.copy(questionsByDate = counts, attendance = attendance))
                 }, onOpenRevision = { page = "Revision" }, onOpenTopics = { page = "All Topics" })
                 "Settings" -> ZenithSettings(current, onChange = ::save)
+                "Planner" -> ZenithPlanner(
+                    data = current,
+                    onSavePlan = { plan -> save(current.copy(plans = (current.plans + plan).takeLast(200))) },
+                    onDeletePlan = { plan -> save(current.copy(plans = current.plans.filterNot { it.id == plan.id })) },
+                )
                 else -> {
             val visibleTopics = when (page) {
                 "Emergency" -> current.topics.filter { it.emergency }
