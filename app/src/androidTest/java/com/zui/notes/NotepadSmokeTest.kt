@@ -24,6 +24,13 @@ class NotepadSmokeTest {
 
     private fun find(selector: BySelector, name: String): UiObject2 {
         val result = device.wait(Until.findObject(selector), 15_000)
+        if (result == null) {
+            val dump = java.io.File(instrumentation.targetContext.cacheDir, "notepad-ui.xml")
+            try {
+                device.dumpWindowHierarchy(dump)
+                android.util.Log.e("NotepadSmoke", "UI when missing $name: ${dump.readText()}")
+            } catch (e: Exception) { android.util.Log.e("NotepadSmoke", "UI dump failed", e) }
+        }
         assertNotNull("Could not find $name", result)
         return result!!
     }

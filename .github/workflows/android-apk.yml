@@ -140,6 +140,9 @@ jobs:
                   chunk = '\n'.join(lines[max(0, i-35):i+4])[-3800:]
                   chunk = chunk.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
                   print('::warning title=Detailed test context::' + chunk)
+          relevant = [line for line in lines if 'VmWindowTrace' in line or 'NotepadSmoke:' in line]
+          for line in relevant[-10:]:
+              print('::warning title=Fixture diagnostics::' + line[:3800].replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A'))
           for report in Path('logs').rglob('*VmLaunchSmokeTest.html'):
               report_text = html.unescape(re.sub('<[^>]*>', '', report.read_text(errors='replace')))
               report_text = report_text.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')

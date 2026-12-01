@@ -46,5 +46,5 @@ if [ "$split_status" -eq 0 ]; then
   run_test vm-split-clone -e class com.zui.notes.VmLaunchSmokeTest -e cloneInstalled true -e requireSplit true || split_status=$?
 fi
 if [ "$split_status" -ne 0 ]; then status=1; fi
-adb logcat -d -t 10000 > vm-logcat.log || true
+adb logcat -d -t 50000 > vm-logcat.log || true
 exit "$status"
