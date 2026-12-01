@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.camera.camera2.interop.Camera2CameraInfo
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
@@ -70,6 +71,7 @@ internal fun InAppCameraDialog(
     var recording by remember { mutableStateOf(false) }
     var recordingSeconds by remember { mutableIntStateOf(0) }
     var lensFacing by remember { mutableIntStateOf(CameraSelector.LENS_FACING_BACK) }
+    var activeLensFacing by remember { mutableIntStateOf(CameraSelector.LENS_FACING_BACK) }
 
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         hasCameraPermission = granted
@@ -86,39 +88,71 @@ internal fun InAppCameraDialog(
     }
     LaunchedEffect(hasCameraPermission, mode, lensFacing, lifecycleOwner, previewView) {
         if (!hasCameraPermission) return@LaunchedEffect
+        cameraStatus = "Starting camera…"
+        imageCapture = null
+        videoCapture = null
         try {
-            cameraStatus = "Starting camera…"
             val provider = context.awaitCameraProvider()
             cameraProvider = provider
-            provider.unbindAll()
-            val selector = CameraSelector.Builder().requireLensFacing(lensFacing).build()
-            if (!provider.hasCamera(selector)) {
-                val other = if (lensFacing == CameraSelector.LENS_FACING_BACK) CameraSelector.LENS_FACING_FRONT else CameraSelector.LENS_FACING_BACK
-                if (!provider.hasCamera(CameraSelector.Builder().requireLensFacing(other).build())) error("No usable camera was found on this device.")
-                lensFacing = other
-                return@LaunchedEffect
+            val requestedFacing = lensFacing
+            val alternateFacing = if (requestedFacing == CameraSelector.LENS_FACING_BACK) CameraSelector.LENS_FACING_FRONT else CameraSelector.LENS_FACING_BACK
+            val requestedSelector = CameraSelector.Builder().requireLensFacing(requestedFacing).build()
+            val alternateSelector = CameraSelector.Builder().requireLensFacing(alternateFacing).build()
+            val cameraCandidates = requestedSelector.filter(provider.availableCameraInfos).map { it to requestedFacing } +
+                alternateSelector.filter(provider.availableCameraInfos).map { it to alternateFacing }
+            val attempts = cameraCandidates.flatMap { (info, facing) ->
+                val qualities = if (mode == InAppCameraMode.VIDEO) listOf(Quality.HD, Quality.SD) else listOf(Quality.HD)
+                qualities.map { Triple(info, facing, it) }
             }
-            val preview = Preview.Builder().build().also { it.setSurfaceProvider(previewView.surfaceProvider) }
-            when (mode) {
-                InAppCameraMode.PHOTO -> {
-                    val capture = ImageCapture.Builder().setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY).build()
-                    provider.bindToLifecycle(lifecycleOwner, selector, preview, capture)
-                    imageCapture = capture
+            var lastError: Exception? = null
+            var bound = false
+            for ((cameraInfo, attemptFacing, quality) in attempts) {
+                try {
+                    provider.unbindAll()
+                    if (lastError != null) kotlinx.coroutines.delay(200)
+                    val cameraId = Camera2CameraInfo.from(cameraInfo).cameraId
+                    val selector = CameraSelector.Builder().addCameraFilter { infos ->
+                        infos.filter { Camera2CameraInfo.from(it).cameraId == cameraId }
+                    }.build()
+                    check(provider.hasCamera(selector)) { "${if (attemptFacing == CameraSelector.LENS_FACING_BACK) "Back" else "Front"} camera is not available." }
+                    val preview = Preview.Builder().build().also { it.setSurfaceProvider(previewView.surfaceProvider) }
+                    when (mode) {
+                        InAppCameraMode.PHOTO -> {
+                            val capture = ImageCapture.Builder().setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY).build()
+                            provider.bindToLifecycle(lifecycleOwner, selector, preview, capture)
+                            imageCapture = capture
+                            videoCapture = null
+                        }
+                        InAppCameraMode.VIDEO -> {
+                            val recorder = Recorder.Builder()
+                                .setQualitySelector(QualitySelector.from(quality, FallbackStrategy.lowerQualityOrHigherThan(Quality.SD)))
+                                .build()
+                            val capture = VideoCapture.withOutput(recorder)
+                            provider.bindToLifecycle(lifecycleOwner, selector, preview, capture)
+                            videoCapture = capture
+                            imageCapture = null
+                        }
+                    }
+                    bound = true
+                    activeLensFacing = attemptFacing
+                    cameraStatus = if (attemptFacing == requestedFacing) "" else {
+                        val reason = lastError?.localizedMessage?.takeIf { it.isNotBlank() } ?: "camera initialization failed"
+                        "Could not start the requested ${if (requestedFacing == CameraSelector.LENS_FACING_BACK) "back" else "front"} camera ($reason); using the ${if (attemptFacing == CameraSelector.LENS_FACING_BACK) "back" else "front"} camera instead."
+                    }
+                    break
+                } catch (e: Exception) {
+                    lastError = e
+                    provider.unbindAll()
+                    imageCapture = null
                     videoCapture = null
                 }
-                InAppCameraMode.VIDEO -> {
-                    val recorder = Recorder.Builder()
-                        .setQualitySelector(QualitySelector.from(Quality.HD, FallbackStrategy.lowerQualityOrHigherThan(Quality.SD)))
-                        .build()
-                    val capture = VideoCapture.withOutput(recorder)
-                    provider.bindToLifecycle(lifecycleOwner, selector, preview, capture)
-                    videoCapture = capture
-                    imageCapture = null
-                }
             }
-            cameraStatus = ""
+            if (!bound) {
+                val reason = lastError?.localizedMessage?.takeIf { it.isNotBlank() } ?: lastError?.javaClass?.simpleName ?: "unknown camera error"
+                cameraStatus = "Could not start either camera ($reason). Check that the camera is available to other apps, then close and reopen this camera."
+            }
         } catch (e: Exception) {
-            cameraStatus = e.message?.take(160) ?: "Could not initialize the camera."
+            cameraStatus = e.localizedMessage?.takeIf { it.isNotBlank() }?.take(160) ?: "Could not initialize the camera (${e.javaClass.simpleName})."
         }
     }
     DisposableEffect(cameraProvider) {
@@ -138,7 +172,7 @@ internal fun InAppCameraDialog(
                     IconButton(onClick = { if (activeRecording == null) onDismiss() }, enabled = activeRecording == null) { Icon(Icons.Default.Close, "Close camera", tint = Color.White) }
                     Text(if (mode == InAppCameraMode.PHOTO) "Take photo" else "Record study video", Modifier.weight(1f), color = Color.White, style = MaterialTheme.typography.titleMedium)
                     IconButton(onClick = {
-                        lensFacing = if (lensFacing == CameraSelector.LENS_FACING_BACK) CameraSelector.LENS_FACING_FRONT else CameraSelector.LENS_FACING_BACK
+                        lensFacing = if (activeLensFacing == CameraSelector.LENS_FACING_BACK) CameraSelector.LENS_FACING_FRONT else CameraSelector.LENS_FACING_BACK
                     }, enabled = hasCameraPermission && !recording) { Icon(Icons.Default.Cameraswitch, "Switch camera", tint = Color.White) }
                 }
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
