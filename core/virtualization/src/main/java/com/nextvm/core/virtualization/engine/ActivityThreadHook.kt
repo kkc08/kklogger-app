@@ -1482,6 +1482,7 @@ class ActivityThreadHook(
                 guestResources = resMgr.createResourcesForApp(
                     context = context,
                     apkPath = apkPath,
+                    splitApkPaths = engine.findApp(instanceId)?.splitApkPaths,
                     classLoader = guestClassLoader,
                     instanceId = instanceId
                 )
