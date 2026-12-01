@@ -343,7 +343,7 @@ class VirtualEngine @Inject constructor(
     /**
      * Install an APK into the virtual environment.
      */
-    fun installApp(apkPath: String): VmResult<VirtualApp> {
+    fun installApp(apkPath: String, installedSplitPaths: List<String>? = null): VmResult<VirtualApp> {
         ensureInitialized()
 
         Timber.tag(TAG).i("Installing APK: $apkPath")
@@ -373,7 +373,7 @@ class VirtualEngine @Inject constructor(
             // 3.5. Discover and COPY split APKs (critical for Unity/native apps)
             // Split APKs contain native libs (libmain.so, libil2cpp.so, etc.)
             // that Play Store app bundles separate into split_config.{abi}.apk
-            val discoveredSplits = discoverSplitApks(apkPath, packageName)
+            val discoveredSplits = installedSplitPaths ?: discoverSplitApks(apkPath, packageName)
             val virtualSplitPaths = mutableListOf<String>()
             if (discoveredSplits.isNotEmpty()) {
                 Timber.tag(TAG).d("Discovered ${discoveredSplits.size} split APKs for $packageName")
@@ -390,8 +390,7 @@ class VirtualEngine @Inject constructor(
                         Timber.tag(TAG).d("Copied split APK: $splitName")
                     } catch (e: Exception) {
                         Timber.tag(TAG).w("Failed to copy split $splitPath: ${e.message}")
-                        // Try using original path as fallback
-                        virtualSplitPaths.add(splitPath)
+                        throw IllegalStateException("Could not copy required split APK ${File(splitPath).name}", e)
                     }
                 }
             }
@@ -460,7 +459,7 @@ class VirtualEngine @Inject constructor(
                     parseResult.packageLite?.splitApkPaths ?: emptyList()
                 },
                 splitNames = parseResult.packageLite?.splitNames ?: emptyList(),
-                hasSplitApks = (parseResult.packageLite?.splitApkPaths?.isNotEmpty()) == true,
+                hasSplitApks = virtualSplitPaths.isNotEmpty(),
                 isolatedSplits = parseResult.apkLite?.isolatedSplits ?: false,
                 applicationClassName = parseResult.applicationClassName,
                 requestedPermissions = parseResult.permissions,
@@ -556,7 +555,8 @@ class VirtualEngine @Inject constructor(
             } ?: return VmResult.Error("No available stub for process slot ${app.processSlot}")
 
             // 4. Build the swapped intent
-            val intent = Intent().apply {
+            val intent = Intent(Intent.ACTION_MAIN).apply {
+                addCategory(Intent.CATEGORY_LAUNCHER)
                 setClassName(context.packageName, stubClass)
                 putExtra(VirtualIntentExtras.TARGET_PACKAGE, app.packageName)
                 putExtra(VirtualIntentExtras.TARGET_ACTIVITY, mainActivity)

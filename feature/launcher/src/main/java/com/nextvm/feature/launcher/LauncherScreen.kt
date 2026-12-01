@@ -56,7 +56,7 @@ fun LauncherScreen(
         viewModel.effects.collect { effect ->
             when (effect) {
                 is LauncherEffect.ShowError -> snackbarHostState.showSnackbar(effect.message)
-                is LauncherEffect.AppLaunched -> snackbarHostState.showSnackbar("Launched ${effect.appName}")
+                is LauncherEffect.AppLaunched -> snackbarHostState.showSnackbar("Launch requested for ${effect.appName}. If nothing opens, the guest may have failed.")
                 is LauncherEffect.AppUninstalled -> snackbarHostState.showSnackbar("Uninstalled ${effect.appName}")
                 is LauncherEffect.NavigateToRoute -> onNavigateToRoute(effect.route)
             }

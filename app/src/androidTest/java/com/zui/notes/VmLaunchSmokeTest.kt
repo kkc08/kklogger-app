@@ -35,7 +35,15 @@ class VmLaunchSmokeTest {
         instrumentation.context.assets.open("vm-smoke-guest.apk").use { input ->
             apk.outputStream().use { output -> input.copyTo(output) }
         }
-        val install = engine.installApp(apk.absolutePath)
+        val cloneInstalled = InstrumentationRegistry.getArguments().getString("cloneInstalled") == "true"
+        val install = if (cloneInstalled) {
+            @Suppress("DEPRECATION")
+            val installed = app.packageManager.getInstalledApplications(0)
+                .first { it.packageName == "com.zui.vmguest" }
+            engine.installApp(installed.sourceDir, installed.splitSourceDirs?.toList() ?: emptyList())
+        } else {
+            engine.installApp(apk.absolutePath)
+        }
         assertTrue("Guest installation failed: $install", install is VmResult.Success<*>)
         val instance = (install as VmResult.Success<com.nextvm.core.model.VirtualApp>).data.instanceId
         try {

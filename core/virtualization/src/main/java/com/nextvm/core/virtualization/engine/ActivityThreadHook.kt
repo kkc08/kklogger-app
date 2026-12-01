@@ -1035,8 +1035,13 @@ class ActivityThreadHook(
                 // loading fails with SIGABRT.
                 val loadedApkAppInfoField = findField(loadedApkClass, "mApplicationInfo")
                 loadedApkAppInfoField?.isAccessible = true
-                val loadedApkAppInfo = loadedApkAppInfoField?.get(targetLoadedApk) as? android.content.pm.ApplicationInfo
-                if (loadedApkAppInfo != null) {
+                // The shallow LoadedApk copy still shares its ApplicationInfo with
+                // the host. Mutating it corrupts the host identity and can break
+                // window creation and later package manager calls.
+                val originalAppInfo = loadedApkAppInfoField?.get(targetLoadedApk) as? android.content.pm.ApplicationInfo
+                val loadedApkAppInfo = originalAppInfo?.let { android.content.pm.ApplicationInfo(it) }
+                if (loadedApkAppInfo != null && guestLoadedApk != null) {
+                    loadedApkAppInfoField?.set(targetLoadedApk, loadedApkAppInfo)
                     loadedApkAppInfo.sourceDir = apkPath
                     loadedApkAppInfo.publicSourceDir = apkPath
                     val nativeLibDir = engine.getNativeLibDir(instanceId)

@@ -21,8 +21,11 @@ if [ "$status" -eq 0 ]; then
   run_test notepad-verify -e class com.zui.notes.NotepadSmokeTest -e stage verify || status=$?
 fi
 if [ "$status" -eq 0 ]; then
+  adb install -r vm-smoke-guest/build/outputs/apk/debug/vm-smoke-guest-debug.apk || status=$?
+fi
+if [ "$status" -eq 0 ]; then
   adb shell am force-stop com.zui.notes
-  run_test vm-guest -e class com.zui.notes.VmLaunchSmokeTest || status=$?
+  run_test vm-installed-clone -e class com.zui.notes.VmLaunchSmokeTest -e cloneInstalled true || status=$?
 fi
 adb logcat -d -t 5000 > vm-logcat.log || true
 exit "$status"

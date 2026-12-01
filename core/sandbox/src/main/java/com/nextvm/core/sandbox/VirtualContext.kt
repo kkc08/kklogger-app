@@ -237,7 +237,7 @@ class VirtualContext(
     override fun getOpPackageName(): String = VirtualConstants.HOST_PACKAGE
 
     override fun getApplicationInfo(): ApplicationInfo {
-        return super.getApplicationInfo().apply {
+        return ApplicationInfo(super.getApplicationInfo()).apply {
             packageName = guestPackageName
             dataDir = appDir.absolutePath
             nativeLibraryDir = sandboxManager.getLibDir(instanceId).absolutePath
