@@ -24,7 +24,7 @@ The server package, source and working plan are in `server set up details/`. The
 
 ## Build APK
 
-Requirements: JDK 17, Android SDK platform 35/build tools 35, Flutter 3.50 (Dart 3.13), and the Flutter SDK on `PATH`. The first build generates the Flutter Android module wrapper and resolves its plugins:
+Requirements: JDK 17, Android SDK platform 36/build tools 36.0.0, Flutter 3.50.1 (Dart 3.14), and the Flutter SDK on `PATH`. The module pins Android storage plugins to their platform-channel builds to avoid a `libdartjni.so` load failure in the embedded engine. The first build generates the Flutter Android module wrapper and checks that the JNI loader dependency is absent:
 
 ```sh
 bash scripts/prepare-inklus-module.sh
