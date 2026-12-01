@@ -1,5 +1,9 @@
 package com.zui.notes
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.rememberScrollState
@@ -196,35 +200,45 @@ class ModeViewModel : ViewModel() {
     var status by remember(notice) { mutableStateOf(notice) }; var busy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     NotepadTheme {
-        Column(Modifier.fillMaxSize().background(AppPalette.Background).verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            TextButton(onClick = onBack, enabled = !busy) { Icon(Icons.Default.ArrowBack, null); Spacer(Modifier.width(8.dp)); Text("Choose mode") }
-            Text("WELCOME BACK", color = AppPalette.Accent, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-            Text("Your online space.", color = AppPalette.TextPrimary, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-            SettingsBody("Sign in to your account, or request a new account below.")
-            SettingsSection(Icons.Default.Lock, "Online account", "Your account is separate from offline data") {
-                OutlinedTextField(name, { name = it }, label = { Text("Username") }, singleLine = true, enabled = !busy, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(password, { password = it }, label = { Text("Password") }, singleLine = true, enabled = !busy, visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password), modifier = Modifier.fillMaxWidth())
-                SettingsPrimaryButton(if (busy) "Please wait…" else "Sign in", Icons.Default.Login, enabled = !busy && name.isNotBlank() && password.isNotBlank()) {
-                    busy = true
-                    scope.launch {
-                        try {
-                            val r = request("/auth/login", "POST", body = JSONObject().put("username", name).put("password", password))
-                            val id = UUID.fromString(r.getString("id")).toString()
-                            onLogin(OnlineSession(r.getString("token"), id, r.getString("username"), r.getBoolean("is_admin")))
-                            password = ""
-                        } catch (e: CancellationException) { throw e } catch (e: Exception) { status = e.message ?: "Sign in failed" } finally { busy = false }
+        AppAtmosphere {
+            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 20.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = onBack, enabled = !busy) { Icon(Icons.Default.ArrowBack, null); Spacer(Modifier.width(8.dp)); Text("Choose mode") }
+                    Spacer(Modifier.weight(1f))
+                    AppBrandMark(diameter = 46.dp)
+                }
+                AnimatedVisibility(visible = true, enter = fadeIn(tween(520)) + slideInVertically(tween(520)) { it / 14 }) {
+                    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                        Text("YOUR SPACE  /  SIGN IN", color = AppPalette.Accent, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                        Text("A warm welcome\nback to your notes.", color = AppPalette.TextPrimary, style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
+                        SettingsBody("Sign in to sync your account, or request access below.")
+                        SettingsSection(Icons.Default.Lock, "Online account", "Your account is separate from offline data") {
+                            OutlinedTextField(name, { name = it }, label = { Text("Username") }, singleLine = true, enabled = !busy, modifier = Modifier.fillMaxWidth())
+                            OutlinedTextField(password, { password = it }, label = { Text("Password") }, singleLine = true, enabled = !busy, visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password), modifier = Modifier.fillMaxWidth())
+                            SettingsPrimaryButton(if (busy) "Please wait…" else "Sign in", Icons.Default.Login, enabled = !busy && name.isNotBlank() && password.isNotBlank()) {
+                                busy = true
+                                scope.launch {
+                                    try {
+                                        val r = request("/auth/login", "POST", body = JSONObject().put("username", name).put("password", password))
+                                        val id = UUID.fromString(r.getString("id")).toString()
+                                        onLogin(OnlineSession(r.getString("token"), id, r.getString("username"), r.getBoolean("is_admin")))
+                                        password = ""
+                                    } catch (e: CancellationException) { throw e } catch (e: Exception) { status = e.message ?: "Sign in failed" } finally { busy = false }
+                                }
+                            }
+                            SettingsSecondaryButton("Request an account", Icons.Default.PersonAdd, enabled = !busy && name.isNotBlank() && password.length >= 12) {
+                                busy = true
+                                scope.launch {
+                                    try { status = request("/auth/register", "POST", body = JSONObject().put("username", name).put("password", password)).getString("message"); password = "" }
+                                    catch (e: CancellationException) { throw e } catch (e: Exception) { status = e.message ?: "Registration failed" } finally { busy = false }
+                                }
+                            }
+                            SettingsBody("Account requests require administrator approval. Passwords must have at least 12 characters.")
+                        }
+                        if (status.isNotBlank()) SettingsStatus(status, prominent = true)
                     }
                 }
-                SettingsSecondaryButton("Sign up", Icons.Default.PersonAdd, enabled = !busy && name.isNotBlank() && password.length >= 12) {
-                    busy = true
-                    scope.launch {
-                        try { status = request("/auth/register", "POST", body = JSONObject().put("username", name).put("password", password)).getString("message"); password = "" }
-                        catch (e: CancellationException) { throw e } catch (e: Exception) { status = e.message ?: "Registration failed" } finally { busy = false }
-                    }
-                }
-                SettingsBody("Sign up requires administrator approval. Passwords must have at least 12 characters.")
             }
-            if (status.isNotBlank()) SettingsStatus(status, prominent = true)
         }
     }
 }

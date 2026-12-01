@@ -1,7 +1,12 @@
 package com.zui.notes
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -9,10 +14,10 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -26,6 +31,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.delay
 
 internal class AppLockViewModel : ViewModel() {
     var unlocked by mutableStateOf(false)
@@ -40,9 +46,25 @@ internal class AppLockViewModel : ViewModel() {
 
 @Composable
 internal fun AppLockGate(openDb: (String) -> NotesDb, lock: AppLockViewModel = viewModel()) {
+    var launchFinished by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        delay(1_450)
+        launchFinished = true
+    }
     NotepadTheme {
-        if (lock.unlocked) ModeApp(openDb = openDb)
-        else AppLockScreen(onUnlock = lock::unlock)
+        AnimatedContent(
+            targetState = launchFinished to lock.unlocked,
+            transitionSpec = {
+                (fadeIn(tween(430)) + scaleIn(initialScale = 0.97f, animationSpec = tween(430))) togetherWith fadeOut(tween(190))
+            },
+            label = "launch-to-app-gate",
+        ) { (launched, unlocked) ->
+            when {
+                !launched -> AppLaunchScreen(onSkip = { launchFinished = true })
+                unlocked -> ModeApp(openDb = openDb)
+                else -> AppLockScreen(onUnlock = lock::unlock)
+            }
+        }
     }
 }
 
@@ -56,14 +78,13 @@ private fun AppLockScreen(onUnlock: (String) -> Boolean) {
         if (onUnlock(pin)) keyboard?.hide() else error = true
         pin = ""
     }
-    Column(
-            Modifier.fillMaxSize().background(AppPalette.Background).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 36.dp),
+    AppAtmosphere {
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 36.dp),
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Surface(shape = RoundedCornerShape(22.dp), color = AppPalette.AccentContainer, border = BorderStroke(1.dp, AppPalette.Border)) {
-                Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.padding(18.dp).size(28.dp), tint = AppPalette.Accent)
-            }
+            AppBrandMark(diameter = 92.dp)
             Spacer(Modifier.height(20.dp))
             Text("NOTEPAD  /  PRIVATE SPACE", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = AppPalette.Accent)
             Spacer(Modifier.height(8.dp))
@@ -87,4 +108,5 @@ private fun AppLockScreen(onUnlock: (String) -> Boolean) {
                 }
             }
         }
+    }
 }

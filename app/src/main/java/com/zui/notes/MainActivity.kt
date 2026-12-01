@@ -22,6 +22,14 @@ import java.time.format.DateTimeFormatter
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.core.view.WindowCompat
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -256,8 +264,15 @@ private val accent = AppPalette.Accent
     NotepadTheme {
         Scaffold(containerColor = AppPalette.Background, topBar = {
             Column(Modifier.fillMaxWidth().background(AppPalette.Background).padding(horizontal = 22.dp, vertical = if (tab == "AI Chat") 8.dp else 18.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) { Text("ZUI / NOTEBOOK", color = muted, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold); Text(if (tab == "Zenith") "Zenith" else "Notepad", style = if (tab in setOf("AI Chat", "Zenith")) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = ink); if (sync != null && tab !in setOf("AI Chat", "Zenith")) Text(if (sync.busy) "Syncing…" else if (sync.conflicts.isNotEmpty()) "Sync needs review in Settings" else sync.status, maxLines = 2, color = muted, style = MaterialTheme.typography.labelSmall) }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    AppBrandMark(diameter = 42.dp)
+                    Column(Modifier.weight(1f)) {
+                        Text("ZUI  /  YOUR NOTEBOOK", color = muted, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                        AnimatedContent(targetState = tab, label = "active-section-title") { activeSection ->
+                            Text(if (activeSection == "Zenith") "Zenith" else "Notepad", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = ink)
+                        }
+                        if (sync != null && tab !in setOf("AI Chat", "Zenith")) Text(if (sync.busy) "Syncing…" else if (sync.conflicts.isNotEmpty()) "Sync needs review in Settings" else sync.status, maxLines = 1, color = muted, style = MaterialTheme.typography.labelSmall)
+                    }
                     TextButton(onClick = onExit) { Text(if (online == null) "Offline · Exit" else "${online.username} · Exit") }
                 }
                 Spacer(Modifier.height(if (tab == "AI Chat") 4.dp else 16.dp))
@@ -265,9 +280,24 @@ private val accent = AppPalette.Accent
                     listOf("Notes", "Calendar", "Study", "Zenith", "AI Chat", "Settings").forEach { name -> FilterChip(selected = tab == name, onClick = { tab = name }, label = { Text(name) }, leadingIcon = when (name) { "Notes" -> ({ Icon(Icons.Default.EditNote, null, Modifier.size(18.dp)) }); "Zenith" -> ({ Icon(Icons.Default.School, null, Modifier.size(18.dp)) }); else -> null }) }
                 }
             }
-        }, floatingActionButton = { if (tab == "Notes") FloatingActionButton(onClick = { draft.open(null) }, containerColor = accent, contentColor = Color.White) { Icon(Icons.Default.Add, "New note") } }) { pad ->
+        }, floatingActionButton = { if (tab == "Notes") ExtendedFloatingActionButton(
+            onClick = { draft.open(null) },
+            containerColor = accent,
+            contentColor = AppPalette.OnAccent,
+            icon = { Icon(Icons.Default.Add, contentDescription = null) },
+            text = { Text("New note", fontWeight = FontWeight.Bold) },
+        ) }) { pad ->
             Column(Modifier.padding(pad).fillMaxSize().padding(horizontal = 20.dp)) {
-                when (tab) {
+                AnimatedContent(
+                    targetState = tab,
+                    modifier = Modifier.fillMaxSize(),
+                    transitionSpec = {
+                        (fadeIn(tween(260, delayMillis = 25)) + slideInVertically(tween(320)) { it / 18 }) togetherWith
+                            (fadeOut(tween(140)) + slideOutVertically(tween(170)) { -it / 28 })
+                    },
+                    label = "notepad-section-transition",
+                ) { activeTab ->
+                when (activeTab) {
                     "Notes" -> {
                         OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), placeholder = { Text("Search notes or tags") }, leadingIcon = { Icon(Icons.Default.Search, null) }, shape = RoundedCornerShape(18.dp), singleLine = true)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -295,6 +325,7 @@ private val accent = AppPalette.Accent
                     "Zenith" -> ZenithScreen(db.zenith(), scope)
                     "AI Chat" -> if (online == null) EmptyCard("AI Chat is online only", "Choose online mode and sign in to use your AI keys and web search.") else AiChatScreen(online, chat, scope, secretRestore?.revision ?: 0, onOpenSettings = { tab = "Settings" })
                     else -> if (online == null || sync == null || secretRestore == null) OfflineSettings() else OnlineSettings(online, sync, secretRestore, db, onExit)
+                }
                 }
             }
         }
@@ -703,17 +734,27 @@ private fun deleteManagedStudyVideo(context: Context, uriText: String, accountId
 }
 
 @Composable private fun NoteCard(note: Note, onOpen: () -> Unit, onMove: () -> Unit, onDelete: () -> Unit) {
-    Card(shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = AppPalette.Surface), modifier = Modifier.fillMaxWidth().clickable(onClick = onOpen)) {
-        Column(Modifier.padding(18.dp)) {
+    Card(
+        shape = RoundedCornerShape(25.dp),
+        colors = CardDefaults.cardColors(containerColor = AppPalette.Surface.copy(alpha = 0.96f)),
+        border = BorderStroke(1.dp, AppPalette.Border.copy(alpha = 0.8f)),
+        modifier = Modifier.fillMaxWidth().animateContentSize(tween(240)).clickable(onClick = onOpen),
+    ) {
+        Column(Modifier.padding(start = 18.dp, top = 14.dp, end = 12.dp, bottom = 17.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(note.title.ifBlank { "Untitled" }, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Surface(shape = RoundedCornerShape(50), color = AppPalette.AccentContainer.copy(alpha = 0.8f)) {
+                    Text(if (!note.drawingData.isNullOrBlank()) "SKETCH + NOTE" else "NOTE", Modifier.padding(horizontal = 10.dp, vertical = 5.dp), color = accent, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                }
+                Spacer(Modifier.weight(1f))
                 IconButton(onClick = onMove) { Icon(Icons.Default.Folder, "Move note", tint = muted) }
                 IconButton(onClick = onDelete) { Icon(Icons.Default.DeleteOutline, "Delete note", tint = muted) }
             }
+            Text(note.title.ifBlank { "Untitled" }, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = ink, maxLines = 2)
+            Spacer(Modifier.height(8.dp))
             if (!note.imageUri.isNullOrBlank()) AsyncImage(model = Uri.parse(note.imageUri), contentDescription = "Note attachment", modifier = Modifier.fillMaxWidth().height(150.dp))
-            Text(note.body.ifBlank { "No content yet" }, color = muted, maxLines = 3, style = MaterialTheme.typography.bodyMedium)
+            Text(note.body.ifBlank { "No content yet — tap to start writing." }, color = muted, maxLines = 3, style = MaterialTheme.typography.bodyMedium)
             if (note.tags.isNotBlank()) { Spacer(Modifier.height(12.dp)); Text(note.tags.split(",").joinToString("   ·   ") { "#${it.trim()}" }, color = accent, style = MaterialTheme.typography.labelMedium) }
-            if (!note.drawingData.isNullOrBlank()) Text("✎  Drawing attached", color = accent, style = MaterialTheme.typography.labelSmall)
+            if (!note.drawingData.isNullOrBlank()) { Spacer(Modifier.height(8.dp)); Text("✎  Drawing saved", color = accent, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold) }
         }
     }
 }
