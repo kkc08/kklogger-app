@@ -47,3 +47,7 @@
 ## Tag-based Book view
 - Book view defaults to an automatic, display-only tag hierarchy using comma-separated paths and `/` between levels, e.g. `Biology / Cells / Membranes, Revision`. Untagged notes stay accessible; multi-tag notes appear under each path; case-insensitive groups deduplicate counts. Existing manually filed books and library assignments remain accessible through Manual books, with no database or sync migration.
 - Commit `6f213ed`: [46592627971](https://github.com/kkc08/kklogger-app/actions/runs/46592627971) passed debug build, JVM tests, and emulator checks including creating a note and browsing both its nested and second tag paths. Earlier VM and Notepad intermittency remains a known limitation.
+
+## Windows build paths and Gradle JDK
+- `core/hook/src/main/cpp/CMakeLists.txt` removes the NDK's `-no-canonical-prefixes` from C and C++ flags on Windows after toolchain initialization. This addresses the reported 8.3 short-path / static libc++ link failure when the project path contains spaces; it does not affect non-Windows builds.
+- [46597523542](https://github.com/kkc08/kklogger-app/actions/runs/46597523542) passed the full Windows debug app assembly from `project with spaces` using JDK 21, and the Linux JDK 17 debug/unit/emulator suite. The exact local short-path environment remains to be verified by the user. Gradle 8.9 must run on a supported JDK (17 or 21 recommended), not Java 8 or 25; select Gradle JDK separately from Android Studio's own runtime.
