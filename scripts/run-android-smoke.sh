@@ -32,7 +32,11 @@ if [ "$vm_status" -ne 0 ]; then status=1; fi
 split_status=0
 adb uninstall com.zui.vmguest || split_status=$?
 if [ "$split_status" -eq 0 ]; then
-  java -jar bundletool.jar build-apks --bundle=vm-smoke-guest/build/outputs/bundle/debug/vm-smoke-guest-debug.aab --output=vm-split.apks --connected-device --overwrite --ks="$HOME/.android/debug.keystore" --ks-pass=pass:android --ks-key-alias=androiddebugkey --key-pass=pass:android || split_status=$?
+  # Ephemeral test-only signing key; never used to sign the Notepad app.
+  keytool -genkeypair -keystore vm-test.keystore -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 30 -dname "CN=VM smoke fixture" -noprompt || split_status=$?
+fi
+if [ "$split_status" -eq 0 ]; then
+  java -jar bundletool.jar build-apks --bundle=vm-smoke-guest/build/outputs/bundle/debug/vm-smoke-guest-debug.aab --output=vm-split.apks --connected-device --overwrite --ks=vm-test.keystore --ks-pass=pass:android --ks-key-alias=androiddebugkey --key-pass=pass:android || split_status=$?
 fi
 if [ "$split_status" -eq 0 ]; then
   java -jar bundletool.jar install-apks --apks=vm-split.apks || split_status=$?
