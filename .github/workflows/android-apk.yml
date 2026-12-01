@@ -58,30 +58,36 @@ jobs:
             done
             python3 - <<'PY'
           import glob
+          import os
           import xml.etree.ElementTree as ET
-          reports = glob.glob('app/build/test-results/testDebugUnitTest/*.xml')
+          reports = glob.glob('app/build/test-results/**/*.xml', recursive=True)
           failures = []
+          report_stats = []
           for report in reports:
               try:
                   root = ET.parse(report).getroot()
               except (ET.ParseError, OSError):
                   continue
+              report_stats.append((report, root.attrib))
               for case in root.iter('testcase'):
                   for failure in list(case.findall('failure')) + list(case.findall('error')):
                       label = f"{case.get('classname', '')}.{case.get('name', '')}"
                       detail = (failure.get('message') or (failure.text or '')).strip()
                       failures.append((label, detail))
+          print(f"JUnit XML reports: {len(report_stats)}; failing testcases: {len(failures)}")
+          for report, attrs in report_stats:
+              print(f"::error title=JUnit report::{report}: {attrs}")
           if failures:
-              print(f"Found {len(failures)} failing Android unit test(s).")
-              with open(__import__('os').environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
+              with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
                   summary.write(f"\n### Failing Android unit tests ({len(failures)})\n")
                   for label, detail in failures:
                       summary.write(f"- `{label}`: {detail[:1200]}\n")
-              for label, detail in failures[:20]:
+              for label, detail in failures[:25]:
                   safe = (f"{label}: {detail[:1200]}").replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
                   print(f"::error title=Android unit test::{safe}")
-          else:
-              print('No JUnit XML failure details found.')
+          elif not report_stats:
+              for path in glob.glob('app/build/test-results/**/*', recursive=True):
+                  print(f"::error title=Test result file::{path}")
           PY
           else
             echo 'Build log was not created.' >> "$GITHUB_STEP_SUMMARY"
