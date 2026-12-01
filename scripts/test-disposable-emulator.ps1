@@ -20,14 +20,14 @@ function Invoke-Adb {
 }
 function Invoke-Test {
     param([string] $Class, [string[]] $Options = @())
-    $output = Invoke-Adb shell am instrument -w -r -e class $Class @Options 'com.zui.notes.test/androidx.test.runner.AndroidJUnitRunner'
+    $output = Invoke-Adb -AdbArgs (@('shell', 'am', 'instrument', '-w', '-r', '-e', 'class', $Class) + $Options + @('com.zui.notes.test/androidx.test.runner.AndroidJUnitRunner'))
     if ($output -notmatch 'OK \(1 test\)') { throw "Instrumentation failed: $Class" }
 }
 $root = Split-Path -Parent $PSScriptRoot
 Push-Location $root
 $tempDir = $null
 try {
-    if ((Invoke-Adb shell getprop ro.kernel.qemu).Trim() -ne '1') { throw 'The selected device did not identify itself as an Android emulator.' }
+    if ((Invoke-Adb -AdbArgs @('shell', 'getprop', 'ro.kernel.qemu')).Trim() -ne '1') { throw 'The selected device did not identify itself as an Android emulator.' }
     if ($BundletoolJar) {
         $BundletoolJar = (Resolve-Path -LiteralPath $BundletoolJar).Path
         if (-not (Test-Path -LiteralPath $BundletoolJar -PathType Leaf)) { throw 'Bundletool JAR not found.' }
@@ -39,20 +39,20 @@ try {
         & ./gradlew verifyLocalBuild --console=plain
     }
     if ($LASTEXITCODE -ne 0) { throw 'Gradle build or JVM tests failed.' }
-    Invoke-Adb install -r 'app/build/outputs/apk/debug/app-debug.apk' | Out-Null
-    Invoke-Adb install -r 'app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk' | Out-Null
-    $clearResult = Invoke-Adb shell pm clear com.zui.notes
+    Invoke-Adb -AdbArgs @('install', '-r', 'app/build/outputs/apk/debug/app-debug.apk') | Out-Null
+    Invoke-Adb -AdbArgs @('install', '-r', 'app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk') | Out-Null
+    $clearResult = Invoke-Adb -AdbArgs @('shell', 'pm', 'clear', 'com.zui.notes')
     if ($clearResult.Trim() -ne 'Success') { throw "Could not clear test app data: $clearResult" }
     Invoke-Test 'com.zui.notes.NotepadSmokeTest' @('-e', 'stage', 'create')
-    Invoke-Adb shell am force-stop com.zui.notes | Out-Null
+    Invoke-Adb -AdbArgs @('shell', 'am', 'force-stop', 'com.zui.notes') | Out-Null
     Invoke-Test 'com.zui.notes.NotepadSmokeTest' @('-e', 'stage', 'verify')
-    Invoke-Adb shell am force-stop com.zui.notes | Out-Null
+    Invoke-Adb -AdbArgs @('shell', 'am', 'force-stop', 'com.zui.notes') | Out-Null
     Invoke-Test 'com.zui.notes.TagBookSmokeTest'
-    Invoke-Adb install -r 'vm-smoke-guest/build/outputs/apk/debug/vm-smoke-guest-debug.apk' | Out-Null
-    Invoke-Adb shell am force-stop com.zui.notes | Out-Null
+    Invoke-Adb -AdbArgs @('install', '-r', 'vm-smoke-guest/build/outputs/apk/debug/vm-smoke-guest-debug.apk') | Out-Null
+    Invoke-Adb -AdbArgs @('shell', 'am', 'force-stop', 'com.zui.notes') | Out-Null
     Invoke-Test 'com.zui.notes.VmLaunchSmokeTest' @('-e', 'cloneInstalled', 'true')
     if ($BundletoolJar) {
-        Invoke-Adb uninstall com.zui.vmguest | Out-Null
+        Invoke-Adb -AdbArgs @('uninstall', 'com.zui.vmguest') | Out-Null
         $tempDir = Join-Path ([System.IO.Path]::GetTempPath()) ("notepad-vm-test-" + [guid]::NewGuid().ToString())
         New-Item -ItemType Directory -Path $tempDir | Out-Null
         $key = Join-Path $tempDir 'fixture.keystore'
@@ -63,7 +63,7 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'Could not build split fixture APKs.' }
         & java -jar $BundletoolJar install-apks "--apks=$apks" "--device-id=$Serial"
         if ($LASTEXITCODE -ne 0) { throw 'Could not install split fixture APKs.' }
-        Invoke-Adb shell am force-stop com.zui.notes | Out-Null
+        Invoke-Adb -AdbArgs @('shell', 'am', 'force-stop', 'com.zui.notes') | Out-Null
         Invoke-Test 'com.zui.notes.VmLaunchSmokeTest' @('-e', 'cloneInstalled', 'true', '-e', 'requireSplit', 'true')
     } else {
         Write-Warning 'Split-APK test skipped: supply -BundletoolJar to run it.'
