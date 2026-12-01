@@ -137,7 +137,7 @@ jobs:
           lines = log.splitlines()
           for i, line in enumerate(lines):
               if 'FATAL EXCEPTION' in line or 'Continue offline' in line:
-                  chunk = '\n'.join(lines[max(0, i-5):i+45])[-10000:]
+                  chunk = '\n'.join(lines[max(0, i-100):i+4])[-15000:]
                   chunk = chunk.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
                   print('::warning title=Detailed test context::' + chunk)
           for report in Path('logs').rglob('*VmLaunchSmokeTest.html'):
