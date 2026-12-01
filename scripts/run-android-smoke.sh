@@ -20,26 +20,27 @@ if [ "$status" -eq 0 ]; then
   adb shell am force-stop com.zui.notes
   run_test notepad-verify -e class com.zui.notes.NotepadSmokeTest -e stage verify || status=$?
 fi
-if [ "$status" -eq 0 ]; then
-  adb install -r vm-smoke-guest/build/outputs/apk/debug/vm-smoke-guest-debug.apk || status=$?
-fi
-if [ "$status" -eq 0 ]; then
+# VM checks run independently of the Notepad outcome so a flaky UI check does
+# not hide split regressions. Preserve every failure in the final exit status.
+vm_status=0
+adb install -r vm-smoke-guest/build/outputs/apk/debug/vm-smoke-guest-debug.apk || vm_status=$?
+if [ "$vm_status" -eq 0 ]; then
   adb shell am force-stop com.zui.notes
-  run_test vm-installed-clone -e class com.zui.notes.VmLaunchSmokeTest -e cloneInstalled true || status=$?
+  run_test vm-installed-clone -e class com.zui.notes.VmLaunchSmokeTest -e cloneInstalled true || status=1
 fi
-if [ "$status" -eq 0 ]; then
-  # Replace the standalone fixture with a real bundletool-generated APK set.
-  adb uninstall com.zui.vmguest || status=$?
+if [ "$vm_status" -ne 0 ]; then status=1; fi
+split_status=0
+adb uninstall com.zui.vmguest || split_status=$?
+if [ "$split_status" -eq 0 ]; then
+  java -jar bundletool.jar build-apks --bundle=vm-smoke-guest/build/outputs/bundle/debug/vm-smoke-guest-debug.aab --output=vm-split.apks --connected-device --overwrite || split_status=$?
 fi
-if [ "$status" -eq 0 ]; then
-  java -jar bundletool.jar build-apks --bundle=vm-smoke-guest/build/outputs/bundle/debug/vm-smoke-guest-debug.aab --output=vm-split.apks --connected-device --overwrite || status=$?
+if [ "$split_status" -eq 0 ]; then
+  java -jar bundletool.jar install-apks --apks=vm-split.apks || split_status=$?
 fi
-if [ "$status" -eq 0 ]; then
-  java -jar bundletool.jar install-apks --apks=vm-split.apks || status=$?
-fi
-if [ "$status" -eq 0 ]; then
+if [ "$split_status" -eq 0 ]; then
   adb shell am force-stop com.zui.notes
-  run_test vm-split-clone -e class com.zui.notes.VmLaunchSmokeTest -e cloneInstalled true -e requireSplit true || status=$?
+  run_test vm-split-clone -e class com.zui.notes.VmLaunchSmokeTest -e cloneInstalled true -e requireSplit true || split_status=$?
 fi
+if [ "$split_status" -ne 0 ]; then status=1; fi
 adb logcat -d -t 10000 > vm-logcat.log || true
 exit "$status"
