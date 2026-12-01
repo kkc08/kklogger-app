@@ -35,6 +35,24 @@ class ZenithPolicyTest {
         assertEquals("Zenith", zenithLevel(3200))
     }
 
+    @Test fun manualRevisionEnrollmentSchedulesIncompleteChaptersToo() {
+        val today = LocalDate.parse("2026-12-01")
+        val topic = ZenithTopic(subject = "Physics", name = "Vectors")
+        val scheduled = scheduleZenithReview(topic, today, listOf(2, 5, 10), enabled = true)
+        assertEquals("2026-12-03", scheduled.nextReviewAt)
+        assertEquals(0, scheduled.revisionStage)
+        assertFalse(isZenithReviewDue(scheduled, today, tracks))
+        assertTrue(isZenithReviewDue(scheduled, LocalDate.parse("2026-12-03"), tracks))
+    }
+
+    @Test fun searchMatchesNameSubjectNotesAndCustomFieldLabels() {
+        val topic = ZenithTopic(subject = "Physics", name = "Kinematics", notes = "revise graphs", tracks = mapOf("practice" to ZenithTrackProgress(value = 60)))
+        assertTrue(zenithTopicMatches(topic, "kin", tracks))
+        assertTrue(zenithTopicMatches(topic, "graphs", tracks))
+        assertTrue(zenithTopicMatches(topic, "practice", tracks))
+        assertFalse(zenithTopicMatches(topic, "organic", tracks))
+    }
+
     @Test fun reviewScheduleAdvancesAndFinishes() {
         val today = LocalDate.parse("2026-12-01")
         val complete = setZenithTopicStatus(ZenithTopic(subject = "Chemistry", name = "Atoms"), "done", tracks)
@@ -55,14 +73,20 @@ class ZenithPolicyTest {
 
     @Test fun localDataCodecRoundTripsClassCountsAndBoundsBadDates() {
         val initial = defaultZenithData()
+        val custom = ZenithTrackDefinition("Mock", "Mock tests", "sessions", 3, "#123456")
         val updated = initial.copy(
             attendance = setOf("2026-12-01", "not-a-date"),
+            tracks = initial.tracks + custom,
             classesByDate = mapOf("2026-12-01" to 7, "bad-date" to 9, "2026-12-02" to 500),
+            questionsByDate = mapOf("2026-12-01" to 81, "bad-date" to 3),
         )
         val restored = decodeZenithData(encodeZenithData(updated))
         assertEquals(76, restored.topics.size)
         assertEquals(setOf("2026-12-01"), restored.attendance)
         assertEquals(mapOf("2026-12-01" to 7, "2026-12-02" to 100), restored.classesByDate)
+        assertEquals(mapOf("2026-12-01" to 81), restored.questionsByDate)
+        assertEquals("Mock tests", restored.tracks.last().label)
+        assertEquals("sessions", restored.tracks.last().mode)
     }
 
     @Test fun streakAllowsTodayOrYesterdayAndBreaksAtGaps() {

@@ -226,7 +226,8 @@ private val accent = AppPalette.Accent
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable fun Notepad(db: NotesDb, online: OnlineSession?, onExit: () -> Unit) {
     val dao = db.notes(); val calendarDao = db.calendar(); val libraryDao = db.library(); val sessionDao = db.sessions()
-    var tab by remember { mutableStateOf("Notes") }
+    val context = LocalContext.current
+    var tab by remember { mutableStateOf(if ((context as? Activity)?.intent?.getBooleanExtra("openZenithRevision", false) == true) "Zenith" else "Notes") }
     val notes by dao.observe().collectAsState(initial = emptyList())
     val libraryItems by libraryDao.observe().collectAsState(initial = emptyList())
     val scope = rememberCoroutineScope()
@@ -241,7 +242,6 @@ private val accent = AppPalette.Accent
     var moving by remember { mutableStateOf(false) }
     var moveError by remember { mutableStateOf("") }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val context = LocalContext.current
     val sync = remember(db, online?.id) { online?.let { SyncCoordinator(context.applicationContext, db, it) } }
     val secretRestore = remember(online?.id) { online?.let { SecretRestoreCoordinator(context.applicationContext, it) } }
     val chat = remember(online?.id) { ChatState() }

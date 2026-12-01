@@ -60,6 +60,7 @@ internal data class ZenithData(
     val dailyClasses: Int = 5,
     val revisionEnabled: Boolean = true,
     val classesByDate: Map<String, Int> = emptyMap(),
+    val questionsByDate: Map<String, Int> = emptyMap(),
 )
 
 private const val STARTER_TOPICS_JSON = """{"Physics":["Units and Measurements","Kinematics","Laws of Motion","Work, Energy and Power","System of Particles and Rotational Motion","Gravitation","Mechanical Properties of Solids","Mechanical Properties of Fluids","Thermal Properties of Matter","Thermodynamics","Kinetic Theory of Gases","Oscillations","Waves","Electrostatics","Current Electricity","Moving Charges and Magnetism","Magnetism and Matter","Electromagnetic Induction","Alternating Current","Electromagnetic Waves","Ray Optics and Optical Instruments","Wave Optics","Dual Nature of Radiation and Matter","Atoms","Nuclei","Semiconductor Electronics"],"Chemistry":["Some Basic Concepts of Chemistry","Structure of Atom","Classification of Elements and Periodicity","Chemical Bonding and Molecular Structure","States of Matter","Chemical Thermodynamics","Equilibrium","Redox Reactions","Hydrogen","The s-Block Elements","The p-Block Elements (Groups 13 & 14)","Organic Chemistry — Basic Principles","Hydrocarbons","Solid State","Solutions","Electrochemistry","Chemical Kinetics","Surface Chemistry","General Principles of Isolation of Elements","The p-Block Elements (Groups 15-18)","The d and f Block Elements","Coordination Compounds","Haloalkanes and Haloarenes","Alcohols, Phenols and Ethers","Aldehydes, Ketones and Carboxylic Acids","Amines","Biomolecules","Polymers","Chemistry in Everyday Life"],"Maths":["Sets, Relations and Functions","Complex Numbers and Quadratic Equations","Sequences and Series","Permutations and Combinations","Binomial Theorem","Matrices and Determinants","Straight Lines","Circles","Conic Sections","Limits, Continuity and Differentiability","Differentiation","Application of Derivatives","Integrals","Application of Integrals","Differential Equations","Vector Algebra","Three Dimensional Geometry","Probability","Statistics","Trigonometric Functions","Inverse Trigonometric Functions"]}"""
@@ -67,7 +68,7 @@ private const val STARTER_TOPICS_JSON = """{"Physics":["Units and Measurements",
 internal fun defaultZenithData(): ZenithData {
     val definitions = listOf(
         ZenithTrackDefinition("Classes", "Classes", "sessions", 1, "#7BA5F0"),
-        ZenithTrackDefinition("OneShot", "One Shot", "progress", 2, "#6ECB94"),
+        ZenithTrackDefinition("OneShot", "OneShot", "progress", 2, "#6ECB94"),
         ZenithTrackDefinition("WB", "WB", "progress", 4, "#E0B558"),
         ZenithTrackDefinition("Keam", "KEAM", "progress", 6, "#E387B0"),
         ZenithTrackDefinition("JEE", "JEE", "progress", 6, "#A98FE8"),
@@ -95,12 +96,14 @@ internal fun encodeZenithData(value: ZenithData): String {
                 .put("lastReviewedAt", topic.lastReviewedAt).put("nextReviewAt", topic.nextReviewAt))
         }
     }
-    val classesByDate = JSONObject().apply {
-        value.classesByDate.filterKeys(::validZenithDate).toSortedMap().entries.toList().takeLast(4000)
-            .forEach { (date, count) -> put(date, count.coerceIn(0, 100)) }
+    fun dailyCounts(source: Map<String, Int>) = JSONObject().apply {
+        source.filterKeys(::validZenithDate).toSortedMap().entries.toList().takeLast(4000)
+            .forEach { (date, count) -> put(date, count.coerceIn(0, 100_000)) }
     }
+    val classesByDate = dailyCounts(value.classesByDate)
+    val questionsByDate = dailyCounts(value.questionsByDate)
     return JSONObject().put("version", 1).put("topics", topics).put("attendance", JSONArray(value.attendance.filter(::validZenithDate).sortedDescending().take(4000)))
-        .put("classesByDate", classesByDate).put("tracks", tracks).put("intervalsDays", JSONArray(value.intervalsDays))
+        .put("classesByDate", classesByDate).put("questionsByDate", questionsByDate).put("tracks", tracks).put("intervalsDays", JSONArray(value.intervalsDays))
         .put("dailyClasses", value.dailyClasses).put("revisionEnabled", value.revisionEnabled).toString()
 }
 
@@ -137,16 +140,20 @@ internal fun decodeZenithData(json: String): ZenithData {
     }.distinctBy { it.id }
     val attendanceArray = root.optJSONArray("attendance") ?: JSONArray()
     val attendance = (0 until minOf(attendanceArray.length(), 10000)).mapNotNull { attendanceArray.optString(it).takeIf(::validZenithDate) }.distinct().sortedDescending().take(4000).toSet()
-    val rawClassCounts = root.optJSONObject("classesByDate") ?: JSONObject()
-    val countKeys = rawClassCounts.keys()
-    val parsedCounts = mutableMapOf<String, Int>()
-    while (countKeys.hasNext()) {
-        val date = countKeys.next()
-        if (validZenithDate(date)) parsedCounts[date] = rawClassCounts.optInt(date).coerceIn(0, 100)
+    fun decodeCounts(key: String): Map<String, Int> {
+        val raw = root.optJSONObject(key) ?: JSONObject()
+        val keys = raw.keys()
+        val parsed = mutableMapOf<String, Int>()
+        while (keys.hasNext()) {
+            val date = keys.next()
+            if (validZenithDate(date)) parsed[date] = raw.optInt(date).coerceIn(0, 100_000)
+        }
+        return parsed.toSortedMap().entries.toList().takeLast(4000).associate { it.toPair() }
     }
-    val classCounts = parsedCounts.toSortedMap().entries.toList().takeLast(4000).associate { it.toPair() }
+    val classCounts = decodeCounts("classesByDate").mapValues { (_, count) -> count.coerceAtMost(100) }
+    val questionCounts = decodeCounts("questionsByDate")
     val intervals = root.optJSONArray("intervalsDays")?.let { a -> (0 until minOf(a.length(), 12)).map { a.optInt(it).coerceIn(1, 365) }.distinct().sorted() }.orEmpty().ifEmpty { listOf(1, 3, 7, 15, 30) }
-    return ZenithData(topics, attendance, definitions, intervals, root.optInt("dailyClasses", 5).coerceIn(1, 20), root.optBoolean("revisionEnabled", true), classCounts)
+    return ZenithData(topics, attendance, definitions, intervals, root.optInt("dailyClasses", 5).coerceIn(1, 20), root.optBoolean("revisionEnabled", true), classCounts, questionCounts)
 }
 
 internal fun validZenithDate(value: String): Boolean = try {

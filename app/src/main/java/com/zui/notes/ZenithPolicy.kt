@@ -3,6 +3,20 @@ package com.zui.notes
 import java.time.LocalDate
 import java.time.temporal.ChronoUnit
 
+internal fun zenithTopicMatches(topic: ZenithTopic, query: String, definitions: List<ZenithTrackDefinition>): Boolean {
+    val needle = query.trim().lowercase()
+    if (needle.isBlank()) return true
+    val searchable = buildString {
+        append(topic.name).append(' ').append(topic.subject).append(' ').append(topic.notes)
+        definitions.forEach { field ->
+            append(' ').append(field.label)
+            topic.tracks[field.key]?.let { append(' ').append(it.value).append(' ').append(it.done).append(' ').append(it.total) }
+        }
+        if (topic.emergency) append(" emergency urgent")
+    }
+    return searchable.contains(needle, ignoreCase = true)
+}
+
 internal fun zenithTrackPercent(track: ZenithTrackProgress, mode: String): Int = if (mode == "sessions") {
     if (track.total <= 0) 0 else ((track.done.coerceIn(0, track.total) * 100.0) / track.total).toInt().coerceIn(0, 100)
 } else track.value.coerceIn(0, 100)
@@ -64,6 +78,12 @@ internal fun firstZenithReview(topic: ZenithTopic, today: LocalDate, intervalsDa
     return topic.copy(revisionStage = 0, lastReviewedAt = today.toString(), nextReviewAt = today.plusDays(intervalsDays.first().coerceIn(1, 365).toLong()).toString())
 }
 
+internal fun scheduleZenithReview(topic: ZenithTopic, today: LocalDate, intervalsDays: List<Int>, enabled: Boolean): ZenithTopic {
+    if (!enabled || intervalsDays.isEmpty()) return topic
+    val interval = intervalsDays.first().coerceIn(1, 365)
+    return topic.copy(revisionStage = 0, lastReviewedAt = today.toString(), nextReviewAt = today.plusDays(interval.toLong()).toString())
+}
+
 internal fun advanceZenithReview(topic: ZenithTopic, today: LocalDate, intervalsDays: List<Int>): ZenithTopic {
     if (intervalsDays.isEmpty()) return topic
     val stage = topic.revisionStage + 1
@@ -72,7 +92,7 @@ internal fun advanceZenithReview(topic: ZenithTopic, today: LocalDate, intervals
 }
 
 internal fun isZenithReviewDue(topic: ZenithTopic, today: LocalDate, definitions: List<ZenithTrackDefinition>): Boolean =
-    topic.nextReviewAt?.let { validZenithDate(it) && LocalDate.parse(it) <= today } == true && zenithTopicStatus(topic, definitions) == "done"
+    definitions.isNotEmpty() && topic.nextReviewAt?.let { validZenithDate(it) && LocalDate.parse(it) <= today } == true
 
 internal fun zenithStudyStreak(attendance: Set<String>, today: LocalDate): Int {
     val dates = attendance.filter(::validZenithDate).map { LocalDate.parse(it) }.toSet()
