@@ -56,6 +56,33 @@ jobs:
               safe=$(printf '%s' "$line" | sed 's/%/%25/g; s/\r/%0D/g; s/\n/%0A/g')
               echo "::error title=Android build diagnostic::$safe"
             done
+            python3 - <<'PY'
+          import glob
+          import xml.etree.ElementTree as ET
+          reports = glob.glob('app/build/test-results/testDebugUnitTest/*.xml')
+          failures = []
+          for report in reports:
+              try:
+                  root = ET.parse(report).getroot()
+              except (ET.ParseError, OSError):
+                  continue
+              for case in root.iter('testcase'):
+                  for failure in list(case.findall('failure')) + list(case.findall('error')):
+                      label = f"{case.get('classname', '')}.{case.get('name', '')}"
+                      detail = (failure.get('message') or (failure.text or '')).strip()
+                      failures.append((label, detail))
+          if failures:
+              print(f"Found {len(failures)} failing Android unit test(s).")
+              with open(__import__('os').environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
+                  summary.write(f"\n### Failing Android unit tests ({len(failures)})\n")
+                  for label, detail in failures:
+                      summary.write(f"- `{label}`: {detail[:1200]}\n")
+              for label, detail in failures[:20]:
+                  safe = (f"{label}: {detail[:1200]}").replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
+                  print(f"::error title=Android unit test::{safe}")
+          else:
+              print('No JUnit XML failure details found.')
+          PY
           else
             echo 'Build log was not created.' >> "$GITHUB_STEP_SUMMARY"
           fi
