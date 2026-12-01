@@ -12,6 +12,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.ui.Alignment
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -34,7 +38,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 internal data class ChatSource(val title: String, val url: String)
-internal data class ChatLine(val role: String, val text: String, val sources: List<ChatSource> = emptyList(), val searched: Boolean = false, val truncated: Boolean = false)
+internal data class ChatLine(val role: String, val text: String, val sources: List<ChatSource> = emptyList(), val searched: Boolean = false, val truncated: Boolean = false, val attachmentName: String? = null)
 
 internal class ChatState {
     val messages = mutableStateListOf<ChatLine>()
@@ -42,6 +46,8 @@ internal class ChatState {
     var selectedId by mutableStateOf("")
     var model by mutableStateOf("")
     var prompt by mutableStateOf("")
+    var attachment by mutableStateOf<PhoneAiAttachment?>(null)
+    var loadingAttachment by mutableStateOf(false)
     var webSearch by mutableStateOf(true)
     var busy by mutableStateOf(false)
     var loadingKeys by mutableStateOf(false)
@@ -76,6 +82,20 @@ private fun messagesForRequest(lines: List<ChatLine>, question: String): JSONArr
     var showChatSettings by remember { mutableStateOf(false) }
     val configured = remember(state.selectedId, keyVersion, restoreRevision) { try { state.selectedId.isNotBlank() && phoneKeys?.get(session.id, state.selectedId) != null } catch (_: Exception) { false } }
     val listState = rememberLazyListState()
+    val attachmentPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            state.loadingAttachment = true
+            state.status = "Reading selected file…"
+            scope.launch {
+                try {
+                    state.attachment = readPhoneAiAttachment(context, uri)
+                    state.status = "File attached. It will be sent to the selected AI provider with your next message."
+                } catch (e: CancellationException) { throw e }
+                catch (e: Exception) { state.status = e.message ?: "Could not attach this file." }
+                finally { state.loadingAttachment = false }
+            }
+        }
+    }
     fun loadKeys() {
         if (state.loadingKeys || state.busy) return
         state.loadingKeys = true
@@ -106,7 +126,7 @@ private fun messagesForRequest(lines: List<ChatLine>, question: String): JSONArr
         }
     }
     val selectedKey = state.keys.firstOrNull { it.optString("id") == state.selectedId }
-    val canSend = !state.busy && !state.loadingKeys && configured && selectedKey != null && state.model.isNotBlank() && state.prompt.isNotBlank()
+    val canSend = !state.busy && !state.loadingKeys && !state.loadingAttachment && configured && selectedKey != null && state.model.isNotBlank() && state.prompt.isNotBlank()
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(
@@ -152,7 +172,7 @@ private fun messagesForRequest(lines: List<ChatLine>, question: String): JSONArr
                 ChatBubble(line) { source -> try { uriHandler.openUri(source.url) } catch (_: Exception) { state.status = "Could not open link." } }
             }
             if (state.busy) {
-                item { ChatBubble(ChatLine("user", state.prompt.trim())) { } }
+                item { ChatBubble(ChatLine("user", state.prompt.trim(), attachmentName = state.attachment?.name)) { } }
                 item {
                     Row(Modifier.padding(start = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = chatGreen)
@@ -171,6 +191,7 @@ private fun messagesForRequest(lines: List<ChatLine>, question: String): JSONArr
                     )
                     FilledIconButton(enabled = canSend, onClick = {
                         val question = state.prompt.trim()
+                        val attachment = state.attachment
                         val messages = messagesForRequest(state.messages.toList(), question)
                         val selectedId = state.selectedId
                         val provider = state.keys.firstOrNull { it.optString("id") == selectedId }?.optString("provider").orEmpty()
@@ -179,16 +200,34 @@ private fun messagesForRequest(lines: List<ChatLine>, question: String): JSONArr
                         scope.launch {
                             try {
                                 val secret = phoneKeys?.get(session.id, selectedId) ?: error("Set this key on the phone first.")
-                                val result = phoneAiChat(provider, secret, model, messages, search)
-                                state.messages.add(ChatLine("user", question))
+                                val result = phoneAiChat(provider, secret, model, messages, search, attachment)
+                                state.messages.add(ChatLine("user", question, attachmentName = attachment?.name))
                                 state.messages.add(ChatLine("assistant", result.text, result.sources.map { ChatSource(it.title, it.url) }, search, result.truncated))
                                 state.prompt = ""
+                                state.attachment = null
                             } catch (e: CancellationException) { throw e }
                             catch (e: Exception) { state.status = e.message ?: "Could not get a reply. Your message is still in the input box." }
                             finally { state.busy = false }
                         }
                     }, modifier = Modifier.padding(bottom = 6.dp).size(48.dp), colors = IconButtonDefaults.filledIconButtonColors(containerColor = chatGreen)) {
                         Icon(Icons.Default.Send, contentDescription = "Send message")
+                    }
+                }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(
+                        enabled = !state.busy && !state.loadingAttachment,
+                        onClick = { attachmentPicker.launch(arrayOf("image/jpeg", "image/png", "image/webp", "text/*", "application/json", "application/xml")) },
+                    ) {
+                        Icon(Icons.Default.AttachFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Text(if (state.loadingAttachment) "Reading…" else "Attach file")
+                    }
+                    if (state.attachment == null) {
+                        Text("Images ≤3 MiB or text ≤128 KiB; sent to the selected AI provider.", Modifier.weight(1f), maxLines = 2, style = MaterialTheme.typography.labelSmall, color = chatMuted)
+                    } else {
+                        Text(state.attachment!!.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall, color = chatMuted)
+                        IconButton(onClick = { state.attachment = null }, enabled = !state.busy) {
+                            Icon(Icons.Default.Close, contentDescription = "Remove attached file")
+                        }
                     }
                 }
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -210,7 +249,7 @@ private fun messagesForRequest(lines: List<ChatLine>, question: String): JSONArr
     if (showClearConfirmation) AlertDialog(
         onDismissRequest = { showClearConfirmation = false }, title = { Text("Clear conversation?") },
         text = { Text("This removes the current conversation from this session.") },
-        confirmButton = { TextButton(onClick = { state.messages.clear(); state.status = "Chat cleared."; showClearConfirmation = false }) { Text("Clear") } },
+        confirmButton = { TextButton(onClick = { state.messages.clear(); state.attachment = null; state.status = "Chat cleared."; showClearConfirmation = false }) { Text("Clear") } },
         dismissButton = { TextButton(onClick = { showClearConfirmation = false }) { Text("Cancel") } },
     )
     phoneKeyTarget?.let { target ->

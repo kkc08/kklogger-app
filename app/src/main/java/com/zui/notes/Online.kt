@@ -534,13 +534,16 @@ internal class SyncCoordinator(context: android.content.Context, private val db:
     }
 }
 
-@Composable internal fun OnlineSettings(session: OnlineSession, sync: SyncCoordinator, secretRestore: SecretRestoreCoordinator, onExit: () -> Unit) {
+@Composable internal fun OnlineSettings(session: OnlineSession, sync: SyncCoordinator, secretRestore: SecretRestoreCoordinator, db: NotesDb, onExit: () -> Unit) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val phoneStore = remember(context) { try { PhoneReportStore(context) } catch (_: Exception) { null } }
     val phoneAiKeys = remember(context) { try { PhoneAiKeys(context) } catch (_: Exception) { null } }
     var phoneRevision by remember { mutableIntStateOf(0) }
     var configurePhoneBot by remember { mutableStateOf<JSONObject?>(null) }
+    var sendVideoBotId by remember { mutableStateOf<String?>(null) }
+    var studyVideos by remember { mutableStateOf<List<StudySession>>(emptyList()) }
+    var loadingStudyVideos by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }; var status by remember { mutableStateOf("") }
     var keys by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
     var bots by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
@@ -573,6 +576,16 @@ internal class SyncCoordinator(context: android.content.Context, private val db:
         refresh()
     } }
     val localBots = remember(phoneRevision, secretRestore.revision, session.id) { phoneStore?.bots(session.id).orEmpty() }
+    LaunchedEffect(sendVideoBotId) {
+        val botId = sendVideoBotId
+        if (botId == null) studyVideos = emptyList()
+        else {
+            loadingStudyVideos = true
+            try { studyVideos = db.sessions().all().filter { !it.videoUri.isNullOrBlank() }.sortedByDescending { it.endedAt } }
+            catch (_: Exception) { studyVideos = emptyList(); status = "Could not load saved study videos." }
+            finally { loadingStudyVideos = false }
+        }
+    }
     val phoneEnabled = remember(phoneRevision, secretRestore.revision, session.id) { phoneStore?.isActive(session.id) == true }
     val exactAllowed = remember(phoneRevision) { PhoneReportScheduler.exactAllowed(context) }
     val snackbarHost = remember { SnackbarHostState() }
@@ -613,6 +626,7 @@ internal class SyncCoordinator(context: android.content.Context, private val db:
         }
 
         SettingsSection(Icons.Default.SmartToy, "Telegram bots", "Manage the bots linked to your account") {
+            SettingsBody("Send a saved study video to one of this bot's configured chats. Uploads go directly from this phone to Telegram; videos must be 50 MiB or smaller.")
             if (bots.isEmpty()) SettingsBody("No bots added yet.")
             bots.forEach { b ->
                 val associatedKey = keys.find { it.optString("id") == b.optString("key_id") }
@@ -623,6 +637,7 @@ internal class SyncCoordinator(context: android.content.Context, private val db:
                     SettingsBody("API key: ${associatedKey?.optString("name") ?: "Unknown"} · Chats: $chatList")
                     SettingsBadge(if (localBots.any { it.id == b.optString("id") }) "Phone token configured" else "Phone token not configured")
                     SettingsSecondaryButton("Set phone token", Icons.Default.PhoneAndroid, enabled = !busy && !secretRestore.busy && phoneStore != null) { configurePhoneBot = b }
+                    SettingsSecondaryButton("Send study video", Icons.Default.VideoLibrary, enabled = !busy && !secretRestore.busy && localBots.any { it.id == b.optString("id") }) { sendVideoBotId = b.optString("id") }
                     SettingsDangerButton("Remove bot", Icons.Default.DeleteOutline, enabled = !busy && !secretRestore.busy) { removeBot = b }
                 }
             }
@@ -739,6 +754,29 @@ internal class SyncCoordinator(context: android.content.Context, private val db:
             status = if (saved) "Bot added. Phone token saved securely." else "Bot added on server, but its phone token was not saved. Set phone token before enabling reports."
         }
     })
+    sendVideoBotId?.let { botId ->
+        val phoneBot = localBots.firstOrNull { it.id == botId }
+        if (phoneBot == null) {
+            AlertDialog(onDismissRequest = { sendVideoBotId = null }, title = { Text("Bot token unavailable") },
+                text = { Text("Set this bot's phone token before sending a video.") },
+                confirmButton = { TextButton(onClick = { sendVideoBotId = null }) { Text("OK") } })
+        } else SendStudyVideoDialog(
+            botName = phoneBot.name,
+            chats = phoneBot.chats,
+            videos = studyVideos,
+            loading = loadingStudyVideos,
+            onDismiss = { sendVideoBotId = null },
+            onSend = { selected, chat ->
+                sendVideoBotId = null
+                runAction {
+                    val current = db.sessions().get(selected.id)
+                    check(current != null && current.videoUri == selected.videoUri && !current.videoUri.isNullOrBlank()) { "Study video changed. Refresh and try again." }
+                    sendTelegramVideo(context, phoneBot, chat, Uri.parse(current.videoUri!!))
+                    status = "Video sent to ${phoneBot.name}'s Telegram chat. A network timeout can make Telegram delivery uncertain; check the destination before retrying."
+                }
+            },
+        )
+    }
     if (showPassword) PasswordDialog(onDismiss = { showPassword = false }, onSave = { old, new ->
         showPassword = false; runAction { request("/auth/change-password", "POST", session.token, JSONObject().put("current_password", old).put("new_password", new)); onExit() }
     })
@@ -804,6 +842,56 @@ private fun describeConflictValue(key: String, value: String?): String {
         Text("Associated API key")
         keys.forEach { k -> FilterChip(selected = key == k.getString("id"), onClick = { key = k.getString("id") }, label = { Text("${k.optString("name")} · ${k.optString("provider")}") }) }
     } }, confirmButton = { TextButton(enabled = name.isNotBlank() && token.isNotBlank() && chats.isNotBlank() && key.isNotBlank(), onClick = { onSave(name.trim(), token.trim(), key, chats.split(',').map { it.trim() }.filter { it.isNotEmpty() }) }) { Text("Save") } }, dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } })
+}
+
+@Composable private fun SendStudyVideoDialog(
+    botName: String,
+    chats: List<String>,
+    videos: List<StudySession>,
+    loading: Boolean,
+    onDismiss: () -> Unit,
+    onSend: (StudySession, String) -> Unit,
+) {
+    var selectedVideoId by remember(botName) { mutableStateOf("") }
+    var selectedChat by remember(chats) { mutableStateOf(chats.firstOrNull().orEmpty()) }
+    var chatMenu by remember { mutableStateOf(false) }
+    LaunchedEffect(videos) { if (videos.none { it.id == selectedVideoId }) selectedVideoId = videos.firstOrNull()?.id.orEmpty() }
+    val selectedVideo = videos.firstOrNull { it.id == selectedVideoId }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Send study video with $botName") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Choose a saved Study video and one configured Telegram chat. The bot token stays on this phone. Telegram upload limit: 50 MiB.")
+                when {
+                    loading -> CircularProgressIndicator()
+                    videos.isEmpty() -> Text("No saved study videos found. Record a video during a Study session and save the session first.")
+                    else -> videos.forEach { video ->
+                        FilterChip(
+                            selected = selectedVideoId == video.id,
+                            onClick = { selectedVideoId = video.id },
+                            label = { Text("${video.title} · ${java.text.SimpleDateFormat("MMM d, h:mm a", java.util.Locale.getDefault()).format(java.util.Date(video.endedAt))}", maxLines = 1) },
+                            leadingIcon = if (selectedVideoId == video.id) ({ Icon(Icons.Default.Check, null) }) else ({ Icon(Icons.Default.Videocam, null) }),
+                        )
+                    }
+                }
+                if (chats.isEmpty()) Text("This bot has no configured destination chats.")
+                else {
+                    Box {
+                        OutlinedButton(onClick = { chatMenu = true }, modifier = Modifier.fillMaxWidth(), enabled = !loading) {
+                            Text("Telegram chat: $selectedChat", Modifier.weight(1f), maxLines = 1)
+                            Icon(Icons.Default.ExpandMore, null)
+                        }
+                        DropdownMenu(expanded = chatMenu, onDismissRequest = { chatMenu = false }) {
+                            chats.forEach { chat -> DropdownMenuItem(text = { Text(chat) }, onClick = { selectedChat = chat; chatMenu = false }) }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(enabled = !loading && selectedVideo != null && selectedChat in chats, onClick = { selectedVideo?.let { onSend(it, selectedChat) } }) { Text("Send video") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
 }
 
 @Composable private fun PasswordDialog(onDismiss: () -> Unit, onSave: (String, String) -> Unit) {

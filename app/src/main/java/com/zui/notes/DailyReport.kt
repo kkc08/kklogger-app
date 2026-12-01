@@ -5,6 +5,7 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
@@ -16,14 +17,20 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.currentCoroutineContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.security.MessageDigest
+import java.util.UUID
 import java.time.Instant
 import java.time.LocalDate
 
@@ -33,6 +40,78 @@ private val BOT_TOKEN_PATTERN = Regex("^[0-9]{5,20}:[A-Za-z0-9_-]{20,200}$")
 private val CHAT_PATTERN = Regex("^-?[0-9]{1,25}$")
 
 internal data class PhoneBot(val id: String, val name: String, val token: String, val chats: List<String>)
+
+/** Upload a user-selected, locally stored study video directly from this phone to the chosen bot chat. */
+internal suspend fun sendTelegramVideo(context: Context, bot: PhoneBot, chatId: String, videoUri: Uri) = withContext(Dispatchers.IO) {
+    require(BOT_TOKEN_PATTERN.matches(bot.token)) { "This bot has no valid phone token configured." }
+    require(chatId in bot.chats && CHAT_PATTERN.matches(chatId)) { "Choose one of this bot's configured chats." }
+    val temp = File.createTempFile("telegram-video-", ".mp4", context.cacheDir)
+    try {
+        val input = context.contentResolver.openInputStream(videoUri) ?: error("Video is unavailable on this phone.")
+        input.use { source -> FileOutputStream(temp).use { output ->
+            val buffer = ByteArray(64 * 1024)
+            var total = 0L
+            while (true) {
+                currentCoroutineContext().ensureActive()
+                val count = source.read(buffer)
+                if (count < 0) break
+                if (count == 0) continue
+                total += count
+                require(total <= TELEGRAM_VIDEO_MAX_BYTES) { "Telegram video uploads are limited to 50 MiB." }
+                output.write(buffer, 0, count)
+            }
+            output.fd.sync()
+        } }
+        require(validTelegramVideoSize(temp.length())) { "Telegram video uploads are limited to 50 MiB and cannot be empty." }
+        val boundary = "Notepad-${UUID.randomUUID()}"
+        val chatPart = "--$boundary\r\nContent-Disposition: form-data; name=\"chat_id\"\r\n\r\n$chatId\r\n".toByteArray(Charsets.UTF_8)
+        val videoHeader = "--$boundary\r\nContent-Disposition: form-data; name=\"video\"; filename=\"study-video.mp4\"\r\nContent-Type: video/mp4\r\n\r\n".toByteArray(Charsets.UTF_8)
+        val footer = "\r\n--$boundary--\r\n".toByteArray(Charsets.UTF_8)
+        val conn = (URL("https://api.telegram.org/bot${bot.token}/sendVideo").openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            instanceFollowRedirects = false
+            connectTimeout = 15000
+            readTimeout = 120000
+            doOutput = true
+            setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+            setRequestProperty("Accept", "application/json")
+            setFixedLengthStreamingMode(chatPart.size.toLong() + videoHeader.size + temp.length() + footer.size)
+        }
+        try {
+            conn.outputStream.use { output ->
+                output.write(chatPart)
+                output.write(videoHeader)
+                FileInputStream(temp).use { source ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        val count = source.read(buffer)
+                        if (count < 0) break
+                        output.write(buffer, 0, count)
+                    }
+                }
+                output.write(footer)
+            }
+            val status = conn.responseCode
+            val response = (if (status in 200..299) conn.inputStream else conn.errorStream)?.bufferedReader(Charsets.UTF_8)?.use { reader ->
+                val text = StringBuilder()
+                val buffer = CharArray(4096)
+                while (true) {
+                    val count = reader.read(buffer)
+                    if (count < 0) break
+                    check(text.length + count <= 64 * 1024) { "Telegram returned an oversized response." }
+                    text.append(buffer, 0, count)
+                }
+                text.toString()
+            }.orEmpty()
+            val json = try { JSONObject(response) } catch (_: Exception) { JSONObject() }
+            check(status in 200..299 && json.optBoolean("ok")) { "Telegram did not accept this video (HTTP $status)." }
+        } finally { conn.disconnect() }
+    } catch (e: CancellationException) { throw e }
+    catch (e: IllegalArgumentException) { throw e }
+    catch (_: Exception) { throw IllegalStateException("Could not send the video. Check the phone connection, bot token, and Telegram chat, then retry.") }
+    finally { temp.delete() }
+}
 
 /** Bot secrets and delivery receipts are encrypted using a Keystore-backed key. */
 internal class PhoneReportStore(context: Context) {

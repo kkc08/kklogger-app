@@ -102,6 +102,7 @@ data class SyncBaseline(@PrimaryKey val key: String, val version: Long, val cano
 data class MediaBinding(@PrimaryKey val key: String, val localUri: String, val mediaId: String, val size: Long, val sha256: String, val mediaType: String, val uploaded: Boolean)
 @Dao interface MediaBindingDao {
     @Query("SELECT * FROM media_bindings WHERE `key`=:key") suspend fun get(key: String): MediaBinding?
+    @Query("SELECT * FROM media_bindings") suspend fun all(): List<MediaBinding>
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun put(value: MediaBinding)
     @Query("DELETE FROM media_bindings WHERE `key`=:key") suspend fun delete(key: String)
 }
@@ -284,9 +285,9 @@ private val accent = Color(0xFF286A54)
                         }
                     }
                     "Calendar" -> CalendarScreen(db) { calendarEditing = it }
-                    "Study" -> StudyScreen(sessionDao, viewModel(key = "study-${online?.id ?: "offline"}"))
+                    "Study" -> StudyScreen(db, online?.id, viewModel(key = "study-${online?.id ?: "offline"}"))
                     "AI Chat" -> if (online == null) EmptyCard("AI Chat is online only", "Choose online mode and sign in to use your AI keys and web search.") else AiChatScreen(online, chat, scope, secretRestore?.revision ?: 0, onOpenSettings = { tab = "Settings" })
-                    else -> if (online == null || sync == null || secretRestore == null) OfflineSettings() else OnlineSettings(online, sync, secretRestore, onExit)
+                    else -> if (online == null || sync == null || secretRestore == null) OfflineSettings() else OnlineSettings(online, sync, secretRestore, db, onExit)
                 }
             }
         }
@@ -478,12 +479,36 @@ private fun encodeStrokes(strokes: List<List<Offset>>): String = strokes.joinToS
     )
 }
 
-@Composable private fun StudyScreen(dao: SessionDao, study: StudyViewModel) {
+private fun managedStudyVideoFile(context: Context, uriText: String, accountId: String?): File? {
+    return try {
+        val uri = Uri.parse(uriText)
+        if (uri.scheme != "content" || uri.authority != "${context.packageName}.fileprovider") return null
+        val parts = uri.pathSegments
+        val filesRoot = context.filesDir.canonicalFile
+        val file = when {
+            parts.size == 2 && parts[0] == "recordings" && parts[1].matches(Regex("study-[A-Za-z0-9._-]+\\.mp4")) ->
+                File(filesRoot, "recordings/${parts[1]}")
+            parts.size == 3 && parts[0] == "account-media" && accountId != null && parts[1] == accountId && parts[2].matches(Regex("[A-Za-z0-9._-]+")) ->
+                File(filesRoot, "account-media/$accountId/${parts[2]}")
+            else -> return null
+        }.canonicalFile
+        if (!file.path.startsWith(filesRoot.path + File.separator)) null else file
+    } catch (_: Exception) { null }
+}
+
+private fun deleteManagedStudyVideo(context: Context, uriText: String, accountId: String?): Boolean? {
+    val file = managedStudyVideoFile(context, uriText, accountId) ?: return null
+    return !file.exists() || file.delete()
+}
+
+@Composable private fun StudyScreen(db: NotesDb, accountId: String?, study: StudyViewModel) {
     val context = LocalContext.current
+    val dao = db.sessions()
     val sessions by dao.observe().collectAsState(initial = emptyList())
     val scope = rememberCoroutineScope()
     var title by study::title; var start by study::start; var breakUntil by study::breakUntil
     var recordedVideo by study::recordedVideo; var status by study::status
+    var removeVideoSession by remember { mutableStateOf<StudySession?>(null) }
     var tick by remember { mutableLongStateOf(System.currentTimeMillis()) }; var showBreak by remember { mutableStateOf(false) }
     val videoCapture = rememberLauncherForActivityResult(ActivityResultContracts.CaptureVideo()) { success ->
         val path = study.pendingVideoPath
@@ -503,7 +528,7 @@ private fun encodeStrokes(strokes: List<List<Offset>>): String = strokes.joinToS
     Column(verticalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
         Text("STUDY RECORDER", color = muted, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
         Text("Make focus time count.", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-        Text("Offline focus sessions, break timer and session history are saved on this device. This session timer does not record video/audio.", color = muted)
+        Text("Focus sessions and break history are saved on this device. During a session, you can optionally record a video clip and keep or remove it before saving.", color = muted)
         OutlinedTextField(title, { title = it }, Modifier.fillMaxWidth(), label = { Text("Session title") }, singleLine = true, enabled = !active)
         Text("Video quality is controlled by your camera app.", color = muted, style = MaterialTheme.typography.bodySmall)
         if (active) {
@@ -538,10 +563,67 @@ private fun encodeStrokes(strokes: List<List<Offset>>): String = strokes.joinToS
                     }
                 }, modifier = Modifier.weight(1f)) { Icon(Icons.Default.Stop, null); Text(if (study.saving) " Saving…" else " End session") }
             }
+            recordedVideo?.let { video ->
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Video ready to save with this session.", Modifier.weight(1f), color = accent, style = MaterialTheme.typography.bodySmall)
+                    TextButton(enabled = !study.saving, onClick = {
+                        deleteManagedStudyVideo(context, video, accountId)
+                        recordedVideo = null
+                        status = "Recorded video removed."
+                    }) { Icon(Icons.Default.DeleteOutline, null); Text("Remove") }
+                }
+            }
         } else Button(onClick = { start = System.currentTimeMillis(); study.completedBreakSeconds = 0; study.breakStartedAt = 0; breakUntil = 0 }, modifier = Modifier.fillMaxWidth()) { Icon(Icons.Default.PlayArrow, null); Text(" Start study session") }
         if (status.isNotBlank()) Text(status, color = accent, style = MaterialTheme.typography.bodySmall)
         Text("SESSION HISTORY · ${sessions.size}", color = muted, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 8.dp))
-        sessions.take(12).forEach { s -> Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(16.dp)) { Column(Modifier.fillMaxWidth().padding(14.dp)) { Text(s.title, fontWeight = FontWeight.Bold); Text("${((s.endedAt - s.startedAt).coerceAtLeast(0) / 60000)} min · ${java.text.SimpleDateFormat("MMM d, h:mm a", java.util.Locale.getDefault()).format(java.util.Date(s.startedAt))} · ${s.breakSeconds / 60} min breaks", color = muted, style = MaterialTheme.typography.bodySmall); if (s.videoUri != null) TextButton(onClick = { try { context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse(s.videoUri), "video/mp4").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)) } catch (_: Exception) { status = "No video player available" } }) { Text("Play saved video") } } } }
+        sessions.take(12).forEach { s ->
+            Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(16.dp)) {
+                Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Text(s.title, fontWeight = FontWeight.Bold)
+                    Text("${((s.endedAt - s.startedAt).coerceAtLeast(0) / 60000)} min · ${java.text.SimpleDateFormat("MMM d, h:mm a", java.util.Locale.getDefault()).format(java.util.Date(s.startedAt))} · ${s.breakSeconds / 60} min breaks", color = muted, style = MaterialTheme.typography.bodySmall)
+                    if (s.videoUri != null) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(onClick = { try { context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse(s.videoUri), "video/mp4").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)) } catch (_: Exception) { status = "No video player available" } }) { Icon(Icons.Default.PlayArrow, null); Text("Play video") }
+                        TextButton(onClick = { removeVideoSession = s }) { Icon(Icons.Default.DeleteOutline, null); Text("Delete video") }
+                    }
+                }
+            }
+        }
+    }
+    if (removeVideoSession != null) {
+        val target = requireNotNull(removeVideoSession)
+        AlertDialog(
+            onDismissRequest = { removeVideoSession = null },
+            title = { Text("Delete this study video?") },
+            text = { Text("This removes the video from this study session and this phone. The session itself stays. Sync online mode to update other devices; the server may retain an unreferenced media copy.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    removeVideoSession = null
+                    scope.launch {
+                        try {
+                            val current = dao.get(target.id)
+                            check(current != null && current.videoUri == target.videoUri) { "Study session changed. Refresh and try again." }
+                            val bindingKey = "study:${target.id}"
+                            val binding = db.mediaBindings().get(bindingKey)
+                            val bindings = db.mediaBindings().all()
+                            val reused = dao.all().any { it.id != target.id && it.videoUri == target.videoUri } ||
+                                bindings.any { it.key != bindingKey && (it.localUri == target.videoUri || (binding != null && it.mediaId == binding.mediaId)) }
+                            db.withTransaction {
+                                dao.put(current.copy(videoUri = null))
+                                db.mediaBindings().delete(bindingKey)
+                            }
+                            val deleted = if (reused) true else deleteManagedStudyVideo(context, target.videoUri.orEmpty(), accountId)
+                            status = when (deleted) {
+                                false -> "Video link removed, but its local file could not be deleted."
+                                null -> "Video link removed. The original external file was left untouched."
+                                else -> "Video removed from this session. Sync online mode to update other devices."
+                            }
+                        } catch (e: CancellationException) { throw e }
+                        catch (_: Exception) { status = "Could not remove this study video. Try again." }
+                    }
+                }) { Text("Delete video") }
+            },
+            dismissButton = { TextButton(onClick = { removeVideoSession = null }) { Text("Cancel") } },
+        )
     }
     if (showBreak) AlertDialog(onDismissRequest = { showBreak = false }, title = { Text("Take a break") }, text = { Column { Text("Choose a break duration.", color = muted); Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) { listOf(5, 10, 15, 30).forEach { mins -> TextButton(onClick = {
         val now = System.currentTimeMillis()

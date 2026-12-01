@@ -56,6 +56,11 @@ internal fun ChatBubble(line: ChatLine, onSource: (ChatSource) -> Unit) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(if (user) "YOU" else "ASSISTANT", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = chatGreen)
                 Text(line.text, style = MaterialTheme.typography.bodyLarge, color = chatInk)
+                line.attachmentName?.let { name ->
+                    Surface(color = Color(0xFFD8EBDD), shape = RoundedCornerShape(10.dp)) {
+                        Text("Attached: $name", Modifier.padding(horizontal = 9.dp, vertical = 5.dp), style = MaterialTheme.typography.labelSmall, color = chatInk, maxLines = 1)
+                    }
+                }
                 if (line.truncated) Text("Response may be truncated.", style = MaterialTheme.typography.bodySmall, color = chatMuted)
                 if (line.searched) Text("Search results provided to the model", style = MaterialTheme.typography.labelMedium, color = chatMuted)
                 line.sources.forEach { source ->
