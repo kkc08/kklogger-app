@@ -222,6 +222,7 @@ private val accent = Color(0xFF286A54)
     var calendarEditing by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var bookView by remember { mutableStateOf(false) }
+    var manualBooks by remember { mutableStateOf(false) }
     var moveNote by remember { mutableStateOf<Note?>(null) }
     var moving by remember { mutableStateOf(false) }
     var moveError by remember { mutableStateOf("") }
@@ -270,9 +271,18 @@ private val accent = Color(0xFF286A54)
                         }
                         val filtered = notes.filter { (it.title + it.body + it.tags).contains(query, true) }
                         if (bookView) {
-                            BooksScreen(libraryDao, libraryItems, notes, filtered,
-                                onOpen = { draft.open(it) }, onNew = { draft.open(null, it) },
-                                onMove = { moveError = ""; moveNote = it }, onDelete = { deleteError = ""; deleteNote = it })
+                            Column(Modifier.fillMaxSize()) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    FilterChip(selected = !manualBooks, onClick = { manualBooks = false }, label = { Text("By tags") })
+                                    FilterChip(selected = manualBooks, onClick = { manualBooks = true }, label = { Text("Manual books") })
+                                }
+                                if (manualBooks) BooksScreen(libraryDao, libraryItems, notes, filtered,
+                                    onOpen = { draft.open(it) }, onNew = { draft.open(null, it) },
+                                    onMove = { moveError = ""; moveNote = it }, onDelete = { deleteError = ""; deleteNote = it })
+                                else TagBooksScreen(filtered, notes.isNotEmpty(),
+                                    onOpen = { draft.open(it) }, onNew = { tag -> draft.open(null); draft.tags = tag },
+                                    onMove = { moveError = ""; moveNote = it }, onDelete = { deleteError = ""; deleteNote = it })
+                            }
                         } else {
                             Text("YOUR SPACE     ·     ${notes.size} NOTES", style = MaterialTheme.typography.labelSmall, color = muted, fontWeight = FontWeight.Bold)
                             LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(vertical = 12.dp)) {
@@ -373,7 +383,7 @@ private val accent = Color(0xFF286A54)
         Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             OutlinedTextField(draft.title, { draft.title = it }, label = { Text("Title") }, singleLine = true, enabled = !draft.saving)
             OutlinedTextField(draft.body, { draft.body = it }, label = { Text("Write something…") }, minLines = 4, enabled = !draft.saving)
-            OutlinedTextField(draft.tags, { draft.tags = it }, label = { Text("Tags · comma separated") }, singleLine = true, enabled = !draft.saving)
+            OutlinedTextField(draft.tags, { draft.tags = it }, label = { Text("Tags · comma separated") }, supportingText = { Text("Use / for levels: Biology / Cells / Membranes") }, singleLine = true, enabled = !draft.saving)
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(enabled = !draft.saving, onClick = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }) { Icon(Icons.Default.Image, null); Text(" Add image") }
                 OutlinedButton(enabled = !draft.saving, onClick = { camera.launch(null) }) { Icon(Icons.Default.CameraAlt, null); Text(" Camera") }
@@ -584,6 +594,77 @@ private fun encodeStrokes(strokes: List<List<Offset>>): String = strokes.joinToS
             if (status.isNotBlank()) Text(status, color = accent)
         }
     }, confirmButton = { TextButton(onClick = onDismiss, enabled = !busy) { Text("Cancel") } })
+}
+
+@Composable private fun TagBooksScreen(
+    filtered: List<Note>, hasNotes: Boolean,
+    onOpen: (Note) -> Unit, onNew: (String) -> Unit, onMove: (Note) -> Unit, onDelete: (Note) -> Unit,
+) {
+    val tree = remember(filtered) { buildTagBookTree(filtered.map { TaggedNote(it.id, it.tags) }) }
+    val notesById = remember(filtered) { filtered.associateBy { it.id } }
+    var selected by remember { mutableStateOf<List<String>>(emptyList()) }
+    var showUntagged by remember { mutableStateOf(false) }
+    // A tag may disappear after an edit or search; fall back safely to the root.
+    var current: TagBookNode? = null
+    var siblings = tree.roots
+    val validPath = mutableListOf<String>()
+    for (key in selected) {
+        val next = siblings.firstOrNull { it.key == key } ?: break
+        current = next
+        validPath.add(key)
+        siblings = next.children
+    }
+    val folder = current
+    val displayedIds = if (showUntagged) tree.untaggedNoteIds else folder?.directNoteIds.orEmpty()
+    Column(Modifier.fillMaxSize()) {
+        Text("YOUR TAG LIBRARY", color = muted, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+        Text("Notes by tag", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        Text("Separate tags with commas. Use / for sublevels, such as Biology / Cells / Membranes.", color = muted, style = MaterialTheme.typography.bodySmall)
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = { selected = emptyList(); showUntagged = false }) { Text("All tags") }
+            val labels = folder?.path.orEmpty()
+            labels.forEachIndexed { index, label ->
+                Text("/")
+                TextButton(onClick = { selected = validPath.take(index + 1); showUntagged = false }) { Text(label) }
+            }
+            if (showUntagged) { Text("/"); Text("Untagged", color = accent) }
+        }
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 16.dp)) {
+            if (!showUntagged) {
+                items(siblings, key = { "tag:" + it.path.joinToString("/").lowercase(java.util.Locale.ROOT) }) { child ->
+                    Card(onClick = { selected = validPath + child.key; showUntagged = false },
+                        shape = RoundedCornerShape(18.dp), colors = CardDefaults.cardColors(containerColor = Color.White)) {
+                        Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.Folder, null, tint = accent)
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(child.name, fontWeight = FontWeight.SemiBold)
+                                Text("${child.noteCount} ${if (child.noteCount == 1) "note" else "notes"}", color = muted, style = MaterialTheme.typography.bodySmall)
+                            }
+                            Icon(Icons.Default.ChevronRight, contentDescription = "Open ${child.name}", tint = muted)
+                        }
+                    }
+                }
+                if (folder == null && tree.untaggedNoteIds.isNotEmpty()) item(key = "untagged") {
+                    OutlinedButton(onClick = { showUntagged = true }, modifier = Modifier.fillMaxWidth()) {
+                        Text("Untagged · ${tree.untaggedNoteIds.size}")
+                    }
+                }
+                if (folder != null) item(key = "new-tagged-note") {
+                    TextButton(onClick = { onNew(folder.path.joinToString(" / ")) }) { Text("+ Note in ${folder.name}") }
+                }
+            }
+            if (displayedIds.isNotEmpty()) item(key = "notes-heading") {
+                Text(if (showUntagged) "UNTAGGED NOTES" else "NOTES AT THIS LEVEL", color = muted, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+            }
+            items(displayedIds, key = { "note:$it" }) { id ->
+                notesById[id]?.let { note -> NoteCard(note, onOpen = { onOpen(note) }, onMove = { onMove(note) }, onDelete = { onDelete(note) }) }
+            }
+            if (filtered.isEmpty()) item(key = "empty") {
+                EmptyCard(if (hasNotes) "No matching notes" else "No notes yet", if (hasNotes) "Try another search." else "Add a note and give it a tag to build your library.")
+            }
+        }
+    }
 }
 
 @Composable private fun BooksScreen(

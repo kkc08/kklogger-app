@@ -33,4 +33,36 @@ class BookViewPolicyTest {
         assertEquals(2, orderedBookSections(nodes).size)
         assertEquals("B / A", bookNodePath(nodes[0], nodes))
     }
+
+    @Test fun buildsNestedTagsAndCountsEachNoteOncePerBranch() {
+        val tree = buildTagBookTree(listOf(
+            TaggedNote("a", " Biology / Cells / Membranes, biology/cells, Chemistry "),
+            TaggedNote("b", "BIOLOGY / cells / membranes, Biology/Cells/Membranes"),
+            TaggedNote("c", "biology"),
+            TaggedNote("d", "  , , / "),
+        ))
+        assertEquals(listOf("Biology", "Chemistry"), tree.roots.map { it.name })
+        val biology = tree.roots[0]
+        assertEquals(3, biology.noteCount)
+        assertEquals(listOf("c"), biology.directNoteIds)
+        val cells = biology.children.single()
+        assertEquals(2, cells.noteCount)
+        assertEquals(listOf("a"), cells.directNoteIds)
+        assertEquals(listOf("a", "b"), cells.children.single().directNoteIds)
+        assertEquals(listOf("Biology", "Cells", "Membranes"), cells.children.single().path)
+        assertEquals(listOf("a"), tree.roots[1].directNoteIds)
+        assertEquals(listOf("d"), tree.untaggedNoteIds)
+    }
+
+    @Test fun parsesTrimmedIndependentPathsAndKeepsDeepPaths() {
+        assertEquals(listOf(listOf("Science", "Plants", "Leaves", "Veins"), listOf("Other")),
+            parseTagPaths(" #Science / Plants / Leaves / Veins, Other, science/plants/leaves/veins "))
+        assertTrue(parseTagPaths(" , / ").isEmpty())
+    }
+
+    @Test fun categoryOrderIsAlphabeticalRegardlessOfInputOrder() {
+        val tree = buildTagBookTree(listOf(TaggedNote("1", "Zebra / two, apple / Z, apple / A")))
+        assertEquals(listOf("apple", "Zebra"), tree.roots.map { it.name })
+        assertEquals(listOf("A", "Z"), tree.roots.first().children.map { it.name })
+    }
 }

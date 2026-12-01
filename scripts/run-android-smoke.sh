@@ -20,6 +20,9 @@ if [ "$status" -eq 0 ]; then
   adb shell am force-stop com.zui.notes
   run_test notepad-verify -e class com.zui.notes.NotepadSmokeTest -e stage verify || status=$?
 fi
+# Exercise the automatic tag hierarchy independently of the persistence stages.
+adb shell am force-stop com.zui.notes
+run_test tag-book-view -e class com.zui.notes.TagBookSmokeTest || status=1
 # VM checks run independently of the Notepad outcome so a flaky UI check does
 # not hide split regressions. Preserve every failure in the final exit status.
 vm_status=0
