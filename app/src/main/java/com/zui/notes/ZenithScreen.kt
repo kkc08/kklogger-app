@@ -634,7 +634,7 @@ private fun ZenithTopicDialog(
 }
 
 @Composable
-private fun ZenithEmptyState(title: String, detail: String) {
+internal fun ZenithEmptyState(title: String, detail: String) {
     Surface(Modifier.fillMaxWidth(), color = AppPalette.Surface, shape = RoundedCornerShape(18.dp), border = BorderStroke(1.dp, AppPalette.Border)) {
         Column(Modifier.padding(22.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
