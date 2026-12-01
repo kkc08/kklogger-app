@@ -28,7 +28,7 @@ The app/server connection is an account-scoped HTTPS JSON API, not a general-pur
 
 The word “adaptor” here means the Android HTTP/request and synchronization layer that adapts local Room records and phone-held secrets/media to the server API. The new AI file attachment and manual Telegram video upload intentionally bypass the Notepad server and use the phone’s selected provider key or locally encrypted bot token, respectively. The server does not host AI chat, web search, or the daily Telegram scheduler in this revision. AI calls go directly from the phone to OpenRouter/NVIDIA; optional SearXNG is a separate phone/Termux process; the configured phone sends Telegram summaries from its local online calendar.
 
-This is still an **initial, work-in-progress integration**, not evidence of a production-ready or fully verified system. The feature additions in this working tree have not been compiled or tested: `./gradlew testDebugUnitTest assembleDebug --stacktrace --console=plain` exited 1 immediately because neither `JAVA_HOME` nor a `java` executable is available in this sandbox. The added tests for AI attachment type/size and Telegram upload size remain unrun until a JDK-equipped Android build environment is available. The repository includes useful server and Android policy tests, but no real phone, public-route, multi-device, power-loss, AI-provider, SearXNG, or Telegram-delivery test is evidenced as complete. The server test command was attempted during this review but could not import because `cryptography` is not installed in the environment. Several historical plan entries are stale or contradictory; rely on the current implementation snapshot reproduced below and verify the actual deployment rather than treating a previous Hermes report as ground truth.
+This is still an **initial, work-in-progress integration**, not evidence of a production-ready or fully verified system. The feature additions in this working tree have not been compiled or tested: `./gradlew testDebugUnitTest assembleDebug --stacktrace --console=plain` exited 1 immediately because neither `JAVA_HOME` nor a `java` executable is available in this sandbox. The added tests for AI attachment type/size, Telegram upload size, and Zenith tracking/revision policy remain unrun until a JDK-equipped Android build environment is available. The repository includes useful server and Android policy tests, but no real phone, public-route, multi-device, power-loss, AI-provider, SearXNG, or Telegram-delivery test is evidenced as complete. The server test command was attempted during this review but could not import because `cryptography` is not installed in the environment. Several historical plan entries are stale or contradictory; rely on the current implementation snapshot reproduced below and verify the actual deployment rather than treating a previous Hermes report as ground truth.
 
 ## 1. Components and ownership
 
@@ -64,7 +64,7 @@ Automatic record sync runs only while the online activity lifecycle is RESUMED. 
 
 ### Android persisted data contract
 
-The Room DB is separate per mode/account; the online database name is `notepad-online-<canonical account UUID>.db`, and offline data is not uploaded automatically. Schema version is 9. Notes carry title/body/tags/updated, nullable image URI, nullable drawing JSON, nullable `libraryId`. Calendar uses date/hour/text. Library rows have ID/name/type/nullable parent ID. Study rows have ID/title/start/end/break seconds and nullable local video URI. Sync baselines store `<kind>:<record-id>`, acknowledged version and canonical JSON (null for deletion baseline). Media bindings store record key, local URI, media UUID, size, digest, type and uploaded flag. Database migrations 1→9 add calendar, note images, drawings, library/study, study video, baselines, media bindings, and note placement in order. No destructive migration is acceptable. Existing unplaced notes remain unfiled/visible. Room uses TRUNCATE journal and FULL synchronous for local commits. Private media snapshots/downloads are fsynced and only published after size/digest validation. Exact entities, DAOs and migrations are included in the code appendix.
+The Room DB is separate per mode/account; the online database name is `notepad-online-<canonical account UUID>.db`, and offline data is not uploaded automatically. Schema version is 10. Notes carry title/body/tags/updated, nullable image URI, nullable drawing JSON, nullable `libraryId`. Calendar uses date/hour/text. Library rows have ID/name/type/nullable parent ID. Study rows have ID/title/start/end/break seconds and nullable local video URI. Sync baselines store `<kind>:<record-id>`, acknowledged version and canonical JSON (null for deletion baseline). Media bindings store record key, local URI, media UUID, size, digest, type and uploaded flag. Database migrations 1→10 add calendar, note images, drawings, library/study, study video, baselines, media bindings, note placement, and a local Zenith state row in order. No destructive migration is acceptable. Zenith progress remains local to its selected Room database and is not part of the sync contract. Existing unplaced notes remain unfiled/visible. Room uses TRUNCATE journal and FULL synchronous for local commits. Private media snapshots/downloads are fsynced and only published after size/digest validation. Exact entities, DAOs and migrations are included in the code appendix.
 
 ### Server package and runtime
 
@@ -153,11 +153,29 @@ The AI composer has an **Attach file** control. It reads one selected file into 
 
 ### New Study video behavior
 
-The Study tab launches the Android camera with an app-private FileProvider destination during an active focus session. On successful capture it shows that a video is ready to be saved with the session; the user may remove the unsaved clip before ending the session. Saved history rows provide playback and a **Delete video** action that preserves the study record but clears its video reference. The app removes a managed local recording/account-media file only when it is safe and private to this app; it leaves arbitrary external URI files untouched. It removes that study's local media binding and syncs a null media reference through the existing optimistic record protocol, so other devices lose the association after sync. The current server has no completed-object garbage-collection route: deleting the association does not guarantee erasure of an already uploaded unreferenced SQLite media BLOB. The UI discloses this limitation. The recording and playback behavior still needs physical-camera/provider testing.
+The Study tab launches the Android camera with an app-private FileProvider destination during an active focus session. The capture intent carries the output URI in both `EXTRA_OUTPUT` and `ClipData`, with explicit read/write URI grants, so external camera apps can write the private file. The activity result is accepted only when the camera reports success and the output file is non-empty; otherwise the temporary file is discarded and the UI reports failure/cancellation. On successful capture it shows that a video is ready to be saved with the session; the user may remove the unsaved clip before ending the session. Saved history rows provide playback, a **Delete video** action that preserves the study record but clears its video reference, and a confirmed **Delete session** action. Full session deletion removes the Room session row and its media binding transactionally, then removes its app-managed local recording only when no other session/binding references the same media; arbitrary external files remain untouched. Online deletion is propagated by the existing tombstone sync, while a completed remote media object may remain unreferenced. The app removes a managed local recording/account-media file only when it is safe and private to this app; it leaves arbitrary external URI files untouched. It removes that study's local media binding and syncs a null media reference through the existing optimistic record protocol, so other devices lose the association after sync. The current server has no completed-object garbage-collection route: deleting the association does not guarantee erasure of an already uploaded unreferenced SQLite media BLOB. The UI discloses this limitation. Android intent-grant behavior has an instrumentation regression test; actual recording still needs physical-camera/provider testing.
 
 ### New manual Telegram video behavior
 
 Each bot entry in online Settings offers **Send study video** when that bot's token is present in Keystore-backed phone storage. The dialog lists saved study sessions with videos and lets the user choose only one chat ID already configured for that bot. The app rechecks that the session/video still exists, snapshots the content to a temporary private cache file, and directly uploads multipart `video` plus `chat_id` to Telegram's fixed HTTPS Bot API `sendVideo` endpoint. The token is never sent to the Notepad server in this action or written to logs. Maximum upload is 50 MiB; the app streams/caps the local copy and uses bounded network timeouts and response parsing. The temporary copy is deleted afterward. This is a one-time user action, not part of the midnight calendar report and not retried automatically. If a network timeout occurs after Telegram accepted the video, manual retry may duplicate it; verify the destination before retrying. Android/Telegram delivery remains unverified on a real device.
+
+### Native Zenith feature and app-wide dark theme
+
+The supplied `zenith.zip` was reviewed as design/source reference only; no JavaScript, shell installer, npm dependency tree, or SQLite database was executed or bundled into Android. Its `zenith2.0` UI informed the native study-preparation experience: dashboard, 76 starter Physics/Chemistry/Maths topics, topic notes and per-track progress, emergency priorities, spaced revision intervals, streak check-ins, points/levels, and local settings. The Android implementation uses the current Notepad identity flow with no Zenith login and no API URL or background Node server. Data is stored in a new Room `zenith_state` row inside the already-selected offline or online per-account database; migration 9→10 is additive. Zenith data is intentionally local-only and is not included in existing server sync. The VM project archive `ShitJumpingVM-main.zip` remains untouched. VM is now integrated from the VM-bearing reference branch into this worktree as local Gradle modules and a Notepad tab; it does not replace the app entry activity or online/offline sign-in flow.
+
+The app now uses a shared dark Material 3 palette across the app-lock screen, mode chooser, online login, main Notepad screens, chat, settings, dialogs and Zenith, including dark Android status/navigation bars and the dark platform window theme. Zenith changes include policy tests for progress, points, revision scheduling, strict dates and streak calculation. A debug build/test attempt in this environment exited before Gradle startup because Java is missing (`JAVA_HOME` unset and no `java` executable). No device or visual-layout test has been performed.
+
+### VM integration and branch-reference review
+
+The VM is embedded as local Android Gradle modules (core virtualization, model, hook, binder, APK, sandbox, framework, services, shared UI, and launcher/app/file/settings features). A VM tab composes the embedded app inside Notepad; API levels below Android 8 show a compatibility notice rather than opening the VM. The existing `MainActivity`, mode chooser, app lock and online/offline data selection remain the host app. A Hilt application initializes the engine and installs its early ActivityThread hooks on Android 8+; the VM package’s original ZIP is retained unchanged and its Apache-2.0 license is included. The guest smoke APK is built only as an instrumentation-test asset, not packaged into the release app. CI now installs the matching NDK/CMake and compiles the app, instrumentation APK and VM unit tests.
+
+Reference comparison used fetched remote branches `origin/main`, `origin/arena/1b64e13a-kklogger-app`, `origin/arena/bd17a1f2-kklogger-app`, `origin/arena/852cfca1-kklogger-app`, and `origin/arena/dd0907df-kklogger-app` (reference tip `c51e266637378b54691e1011999d15d70ef1ac63`). Only the last branch contained the VM modules and Notepad VM-tab integration. Its tab/dependency/service/stub setup was used as the source of integration structure, while the active worktree’s existing theme, Zenith, schema 10, navigation and app behavior were preserved. This was a source comparison only, not a merge of the reference branch.
+
+The integration review also addressed concrete issues found while adapting that reference: the reference VM UI imported but did not apply its own Material theme, so the embedded VM is now wrapped in its dark theme; the special-use foreground service declaration now has a descriptive Android 14+ subtype property; the broad VM permissions needed for guest compatibility are explicitly inherited from the reference and remain a privacy/distribution review item; the platform-level VM navigation is gated below API 26 while the host app remains minSdk 24; the smoke APK is test-only; and the local Zenith JSON codec now bounds attendance/class-count history and serializes/parses `classesByDate`, with a regression test. The original reference worktree had massive C++/Kotlin engine surface and no VM integration in other inspected branches; this review cannot establish VM correctness or permission-policy eligibility without a Java/Android build and emulator/device tests.
+
+**Remaining VM risks:** VM early hooks run from `Application.onCreate` on supported Android versions, even before a user opens the VM tab, because the engine requires hooks before guest Activity transactions. This global hook path could affect the host app and needs API/device coverage. `tools:overrideLibrary` keeps the existing API-24 host minSdk despite VM modules declaring API 26; unsupported APIs are gated in the UI/Application entry path but this is not equivalent to a full API-24 runtime verification. Manifest declarations include sensitive/broad permissions such as all-package visibility, manage-all-files and package-install capability; they should be reviewed against distribution policy and least privilege. The smoke test is compile-wired but has not been run on a disposable emulator. No guest-app compatibility, process-death, Android 14/15 foreground-service, 16 KB page-size, or physical-device behavior is verified.
+
+**Uploaded archive caution:** `zenith.zip` contains bundled `node_modules` and multiple SQLite database files/backups. I did not open the databases. If they contain real user records, PIN hashes or active session tokens, remove the archive from the public GitHub repository/history and invalidate affected sessions before sharing it further. These files are not needed by the native Zenith implementation.
 
 ### Secret configuration and where external calls run
 
@@ -275,7 +293,6 @@ package com.zui.notes
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.background
-import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.horizontalScroll
@@ -412,7 +429,7 @@ class ModeViewModel : ViewModel() {
     }
 
     if (!model.restoreFinished) {
-        MaterialTheme { Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        NotepadTheme { Column(Modifier.fillMaxSize().background(AppPalette.Background).padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Text("Restoring online session", style = MaterialTheme.typography.headlineSmall)
             if (restoreBusy) Text("Checking your saved session with the server…")
             if (restoreError.isNotBlank()) {
@@ -456,7 +473,7 @@ class ModeViewModel : ViewModel() {
             model.loginNotice = ""; model.session = it; model.mode = "online"
         })
     } else {
-        MaterialTheme {
+        NotepadTheme {
             ModeChooser(
                 onOffline = { if (disableReports() && clearSavedSession()) { model.session = null; model.mode = "offline" } },
                 onOnline = { model.mode = "login" },
@@ -469,11 +486,11 @@ class ModeViewModel : ViewModel() {
     var name by remember { mutableStateOf("") }; var password by remember { mutableStateOf("") }
     var status by remember(notice) { mutableStateOf(notice) }; var busy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    MaterialTheme(colorScheme = lightColorScheme(primary = Color(0xFF286A54), surface = Color.White)) {
-        Column(Modifier.fillMaxSize().background(Color(0xFFF7F8F5)).verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+    NotepadTheme {
+        Column(Modifier.fillMaxSize().background(AppPalette.Background).verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             TextButton(onClick = onBack, enabled = !busy) { Icon(Icons.Default.ArrowBack, null); Spacer(Modifier.width(8.dp)); Text("Choose mode") }
-            Text("WELCOME BACK", color = Color(0xFF286A54), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-            Text("Your online space.", color = Color(0xFF19332B), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+            Text("WELCOME BACK", color = AppPalette.Accent, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+            Text("Your online space.", color = AppPalette.TextPrimary, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
             SettingsBody("Sign in to your account, or request a new account below.")
             SettingsSection(Icons.Default.Lock, "Online account", "Your account is separate from offline data") {
                 OutlinedTextField(name, { name = it }, label = { Text("Username") }, singleLine = true, enabled = !busy, modifier = Modifier.fillMaxWidth())
@@ -1176,7 +1193,6 @@ private fun describeConflictValue(key: String, value: String?): String {
         Text("Changing your password signs out all devices.")
     } }, confirmButton = { TextButton(enabled = old.isNotBlank() && new.length >= 12 && new == again, onClick = { onSave(old, new) }) { Text("Change") } }, dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } })
 }
-
 ```
 
 ### A.2 Android media transfer client
@@ -1427,7 +1443,7 @@ internal fun validMediaPosition(received: Long, size: Long, chunk: Int): Boolean
 
 **Repository location:** `app/src/main/java/com/zui/notes/PhoneAi.kt`
 
-```kotlin
+```
 package com.zui.notes
 
 import android.content.Context
@@ -1595,7 +1611,11 @@ internal suspend fun phoneAiChat(
     require(secret.isNotBlank() && !secret.contains('\n') && !secret.contains('\r')) { "Enter a valid phone key." }
     val last = messages.getJSONObject(messages.length() - 1)
     val question = last.getString("content")
-    val sources = if (webSearch) phoneSearch(question) else emptyList()
+    val sources = if (webSearch) {
+        try { phoneSearch(question) }
+        catch (e: CancellationException) { throw e }
+        catch (_: Exception) { emptyList() } // Search is an enhancement; it must never block ordinary chat.
+    } else emptyList()
     val promptText = buildString {
         append(question)
         if (sources.isNotEmpty()) {
@@ -1633,7 +1653,6 @@ internal suspend fun phoneAiChat(
     } catch (e: CancellationException) { throw e }
     catch (_: Exception) { throw IllegalStateException("AI provider request failed. Check the phone key, model, credits and network, then retry.") }
 }
-
 ```
 
 ### A.5 Android AI policy
@@ -1672,14 +1691,13 @@ internal fun isSafeSourceUrl(value: String): Boolean {
         true
     } catch (_: Exception) { false }
 }
-
 ```
 
 ### A.6 Android AI chat UI and request orchestration
 
 **Repository location:** `app/src/main/java/com/zui/notes/AiChat.kt`
 
-```kotlin
+```
 package com.zui.notes
 
 import androidx.compose.foundation.layout.*
@@ -1722,18 +1740,106 @@ import org.json.JSONObject
 internal data class ChatSource(val title: String, val url: String)
 internal data class ChatLine(val role: String, val text: String, val sources: List<ChatSource> = emptyList(), val searched: Boolean = false, val truncated: Boolean = false, val attachmentName: String? = null)
 
+internal data class ChatSession(val id: String, val title: String, val updatedAt: Long, val messages: List<ChatLine>)
+
+private suspend fun readCapturedPhonePhoto(context: android.content.Context, uri: android.net.Uri): PhoneAiAttachment = withContext(Dispatchers.IO) {
+    val resolver = context.contentResolver
+    val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    resolver.openInputStream(uri)?.use { android.graphics.BitmapFactory.decodeStream(it, null, bounds) } ?: error("Could not read the captured photo.")
+    var sample = 1
+    while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 2048) sample *= 2
+    val options = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
+    var bitmap = resolver.openInputStream(uri)?.use { android.graphics.BitmapFactory.decodeStream(it, null, options) } ?: error("Could not decode the captured photo.")
+    try {
+        while (true) {
+            var bytes: ByteArray? = null
+            for (quality in listOf(82, 72, 62, 52, 42)) {
+                val output = java.io.ByteArrayOutputStream()
+                bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, quality, output)
+                if (output.size() <= 3 * 1024 * 1024) { bytes = output.toByteArray(); break }
+            }
+            bytes?.let { compressed -> return@withContext PhoneAiAttachment("photo.jpg", "image/jpeg", base64 = android.util.Base64.encodeToString(compressed, android.util.Base64.NO_WRAP)) }
+            val scaled = android.graphics.Bitmap.createScaledBitmap(bitmap, (bitmap.width / 2).coerceAtLeast(1), (bitmap.height / 2).coerceAtLeast(1), true)
+            if (scaled !== bitmap) bitmap.recycle()
+            bitmap = scaled
+            require(bitmap.width > 1 && bitmap.height > 1) { "Could not compress the photo to a supported size." }
+        }
+    } finally { bitmap.recycle() }
+}
+
 internal class ChatState {
     val messages = mutableStateListOf<ChatLine>()
+    val sessions = mutableStateListOf<ChatSession>()
+    var currentSessionId by mutableStateOf("")
     var keys by mutableStateOf<List<JSONObject>>(emptyList())
     var selectedId by mutableStateOf("")
     var model by mutableStateOf("")
     var prompt by mutableStateOf("")
     var attachment by mutableStateOf<PhoneAiAttachment?>(null)
     var loadingAttachment by mutableStateOf(false)
-    var webSearch by mutableStateOf(true)
+    var webSearch by mutableStateOf(false)
     var busy by mutableStateOf(false)
     var loadingKeys by mutableStateOf(false)
     var status by mutableStateOf("")
+
+    fun restore(context: android.content.Context, account: String) {
+        val pref = context.getSharedPreferences("phone_chat_history", android.content.Context.MODE_PRIVATE)
+        val data = try { JSONObject(pref.getString(account, "{}") ?: "{}") } catch (_: Exception) { JSONObject() }
+        val list = data.optJSONArray("sessions") ?: JSONArray()
+        val restored = mutableListOf<ChatSession>()
+        for (i in 0 until list.length()) try {
+            val item = list.getJSONObject(i); val lines = item.optJSONArray("messages") ?: JSONArray()
+            val chatLines = (0 until lines.length()).mapNotNull { j -> lines.optJSONObject(j)?.let { line ->
+                ChatLine(line.optString("role"), line.optString("text"), (line.optJSONArray("sources") ?: JSONArray()).let { sources -> (0 until sources.length()).mapNotNull { k -> sources.optJSONObject(k)?.let { ChatSource(it.optString("title"), it.optString("url")) } } }, line.optBoolean("searched"), line.optBoolean("truncated"), line.optString("attachment").takeIf { it.isNotBlank() })
+            } }
+            restored += ChatSession(item.optString("id"), item.optString("title", "New chat"), item.optLong("updatedAt"), chatLines)
+        } catch (_: Exception) { }
+        sessions.clear(); sessions.addAll(restored.sortedByDescending { it.updatedAt })
+        val wanted = data.optString("current", "")
+        val current = sessions.firstOrNull { it.id == wanted } ?: sessions.firstOrNull()
+        if (current == null) createSession(context, account) else openSession(current.id)
+    }
+
+    fun persist(context: android.content.Context, account: String) {
+        val array = JSONArray()
+        sessions.forEach { session ->
+            val lines = JSONArray()
+            session.messages.forEach { line ->
+                val sources = JSONArray(); line.sources.forEach { sources.put(JSONObject().put("title", it.title).put("url", it.url)) }
+                lines.put(JSONObject().put("role", line.role).put("text", line.text).put("sources", sources).put("searched", line.searched).put("truncated", line.truncated).put("attachment", line.attachmentName ?: ""))
+            }
+            array.put(JSONObject().put("id", session.id).put("title", session.title).put("updatedAt", session.updatedAt).put("messages", lines))
+        }
+        context.getSharedPreferences("phone_chat_history", android.content.Context.MODE_PRIVATE).edit().putString(account, JSONObject().put("current", currentSessionId).put("sessions", array).toString()).apply()
+    }
+
+    fun saveCurrent(context: android.content.Context, account: String) {
+        if (currentSessionId.isBlank()) return createSession(context, account)
+        val old = sessions.firstOrNull { it.id == currentSessionId }
+        val title = messages.firstOrNull { it.role == "user" }?.text?.replace(Regex("\\s+"), " ")?.take(48)?.ifBlank { "New chat" } ?: "New chat"
+        val updated = ChatSession(currentSessionId, title, System.currentTimeMillis(), messages.toList())
+        if (old == null) sessions.add(0, updated) else { val index = sessions.indexOf(old); sessions[index] = updated }
+        val ordered = sessions.sortedByDescending { it.updatedAt }.take(20)
+        sessions.clear(); sessions.addAll(ordered)
+        persist(context, account)
+    }
+
+    fun createSession(context: android.content.Context? = null, account: String = "") {
+        val now = System.currentTimeMillis(); currentSessionId = java.util.UUID.randomUUID().toString(); messages.clear(); attachment = null; prompt = ""
+        sessions.add(0, ChatSession(currentSessionId, "New chat", now, emptyList()))
+        while (sessions.size > 20) sessions.removeAt(sessions.lastIndex)
+        if (context != null) persist(context, account)
+    }
+
+    fun openSession(id: String) {
+        sessions.firstOrNull { it.id == id }?.let { currentSessionId = id; messages.clear(); messages.addAll(it.messages); attachment = null; prompt = "" }
+    }
+
+    fun deleteCurrent(context: android.content.Context, account: String) {
+        sessions.removeAll { it.id == currentSessionId }
+        createSession()
+        persist(context, account)
+    }
 }
 
 private fun defaultModel(provider: String) = if (provider == "nvidia") "meta/llama-3.3-70b-instruct" else "openrouter/auto"
@@ -1762,6 +1868,8 @@ private fun messagesForRequest(lines: List<ChatLine>, question: String): JSONArr
     var phoneKeyTarget by remember { mutableStateOf<String?>(null) }
     var showClearConfirmation by remember { mutableStateOf(false) }
     var showChatSettings by remember { mutableStateOf(false) }
+    var showHistory by remember { mutableStateOf(false) }
+    var cameraUri by remember { mutableStateOf<android.net.Uri?>(null) }
     val configured = remember(state.selectedId, keyVersion, restoreRevision) { try { state.selectedId.isNotBlank() && phoneKeys?.get(session.id, state.selectedId) != null } catch (_: Exception) { false } }
     val listState = rememberLazyListState()
     val attachmentPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -1777,6 +1885,18 @@ private fun messagesForRequest(lines: List<ChatLine>, question: String): JSONArr
                 finally { state.loadingAttachment = false }
             }
         }
+    }
+    val cameraCapture = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { captured ->
+        val uri = cameraUri
+        if (captured && uri != null) {
+            state.loadingAttachment = true
+            scope.launch {
+                try { state.attachment = readCapturedPhonePhoto(context, uri); state.status = "Photo attached. It will be sent to the selected AI provider with your next message." }
+                catch (e: CancellationException) { throw e }
+                catch (e: Exception) { state.status = e.message ?: "Could not attach the photo." }
+                finally { state.loadingAttachment = false; cameraUri = null }
+            }
+        } else cameraUri = null
     }
     fun loadKeys() {
         if (state.loadingKeys || state.busy) return
@@ -1799,7 +1919,10 @@ private fun messagesForRequest(lines: List<ChatLine>, question: String): JSONArr
             finally { state.loadingKeys = false }
         }
     }
-    LaunchedEffect(session.id) { loadKeys() }
+    LaunchedEffect(session.id) {
+        state.restore(context.applicationContext, session.id)
+        loadKeys()
+    }
     LaunchedEffect(state.messages.size, state.busy) {
         if (state.messages.isNotEmpty() || state.busy) {
             val expected = state.messages.size + if (state.busy) 2 else 0
@@ -1824,19 +1947,40 @@ private fun messagesForRequest(lines: List<ChatLine>, question: String): JSONArr
                 }
                 Icon(Icons.Default.ExpandMore, null, tint = chatGreen)
             }
+            Box {
+                IconButton(onClick = { showHistory = true }, enabled = !state.busy) {
+                    Icon(Icons.Default.History, contentDescription = "Chat history")
+                }
+                DropdownMenu(expanded = showHistory, onDismissRequest = { showHistory = false }, modifier = Modifier.heightIn(max = 360.dp)) {
+                    DropdownMenuItem(text = { Text("New chat") }, leadingIcon = { Icon(Icons.Default.Add, null) }, onClick = {
+                        state.createSession(context, session.id); showHistory = false; state.status = "New chat started."
+                    })
+                    HorizontalDivider()
+                    state.sessions.forEach { chatSession ->
+                        DropdownMenuItem(
+                            text = { Column { Text(chatSession.title, maxLines = 1, overflow = TextOverflow.Ellipsis); Text("${chatSession.messages.size} messages", style = MaterialTheme.typography.labelSmall, color = chatMuted) } },
+                            leadingIcon = { if (chatSession.id == state.currentSessionId) Icon(Icons.Default.Check, null) else Icon(Icons.Default.ChatBubbleOutline, null) },
+                            onClick = { state.openSession(chatSession.id); showHistory = false; state.status = "" },
+                        )
+                    }
+                }
+            }
+            IconButton(onClick = { state.createSession(context, session.id); state.status = "New chat started." }, enabled = !state.busy) {
+                Icon(Icons.Default.Add, contentDescription = "New chat")
+            }
             IconButton(onClick = { showClearConfirmation = true }, enabled = !state.busy && state.messages.isNotEmpty()) {
                 Icon(Icons.Default.DeleteOutline, contentDescription = "Clear conversation")
             }
         }
         if (state.keys.isEmpty()) {
-            Surface(color = Color(0xFFEEF5F0), shape = RoundedCornerShape(14.dp), border = BorderStroke(1.dp, chatBorder)) {
+            Surface(color = AppPalette.AccentContainer, shape = RoundedCornerShape(14.dp), border = BorderStroke(1.dp, chatBorder)) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(if (state.loadingKeys) "Loading API keys…" else "Add an API key in Settings to start.", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = chatInk)
                     TextButton(onClick = onOpenSettings, enabled = !state.loadingKeys && !state.busy) { Text("Settings") }
                 }
             }
         } else if (!configured) {
-            Surface(color = Color(0xFFFFF7EA), shape = RoundedCornerShape(14.dp), border = BorderStroke(1.dp, Color(0xFFE9D8B8))) {
+            Surface(color = AppPalette.WarningContainer, shape = RoundedCornerShape(14.dp), border = BorderStroke(1.dp, AppPalette.Warning.copy(alpha = 0.45f))) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(if (phoneKeys == null) "Secure phone storage unavailable." else "Set this key on your phone to chat.", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = chatInk)
                     TextButton(onClick = { phoneKeyTarget = state.selectedId }, enabled = !state.busy && !state.loadingKeys && phoneKeys != null && selectedKey != null) { Text("Set key") }
@@ -1844,7 +1988,7 @@ private fun messagesForRequest(lines: List<ChatLine>, question: String): JSONArr
             }
         }
         if (state.status.isNotBlank()) {
-            Surface(color = Color(0xFFFFF7EA), shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, Color(0xFFE9D8B8))) {
+            Surface(color = AppPalette.WarningContainer, shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, AppPalette.Warning.copy(alpha = 0.45f))) {
                 Text(state.status, Modifier.fillMaxWidth().heightIn(max = 96.dp).verticalScroll(rememberScrollState()).padding(10.dp), style = MaterialTheme.typography.bodySmall, color = chatInk)
             }
         }
@@ -1863,7 +2007,7 @@ private fun messagesForRequest(lines: List<ChatLine>, question: String): JSONArr
                 }
             }
         }
-        Surface(shape = RoundedCornerShape(22.dp), color = Color.White, border = BorderStroke(1.dp, chatBorder)) {
+        Surface(shape = RoundedCornerShape(22.dp), color = AppPalette.Surface, border = BorderStroke(1.dp, chatBorder)) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp)) {
                 Row(verticalAlignment = Alignment.Bottom) {
                     TextField(
@@ -1884,9 +2028,11 @@ private fun messagesForRequest(lines: List<ChatLine>, question: String): JSONArr
                                 val secret = phoneKeys?.get(session.id, selectedId) ?: error("Set this key on the phone first.")
                                 val result = phoneAiChat(provider, secret, model, messages, search, attachment)
                                 state.messages.add(ChatLine("user", question, attachmentName = attachment?.name))
-                                state.messages.add(ChatLine("assistant", result.text, result.sources.map { ChatSource(it.title, it.url) }, search, result.truncated))
+                                state.messages.add(ChatLine("assistant", result.text, result.sources.map { ChatSource(it.title, it.url) }, result.sources.isNotEmpty(), result.truncated))
                                 state.prompt = ""
                                 state.attachment = null
+                                state.status = if (search && result.sources.isEmpty()) "Message sent without web results; phone search was unavailable or returned no results." else ""
+                                state.saveCurrent(context.applicationContext, session.id)
                             } catch (e: CancellationException) { throw e }
                             catch (e: Exception) { state.status = e.message ?: "Could not get a reply. Your message is still in the input box." }
                             finally { state.busy = false }
@@ -1899,9 +2045,25 @@ private fun messagesForRequest(lines: List<ChatLine>, question: String): JSONArr
                     TextButton(
                         enabled = !state.busy && !state.loadingAttachment,
                         onClick = { attachmentPicker.launch(arrayOf("image/jpeg", "image/png", "image/webp", "text/*", "application/json", "application/xml")) },
+                        contentPadding = PaddingValues(horizontal = 6.dp),
                     ) {
                         Icon(Icons.Default.AttachFile, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Text(if (state.loadingAttachment) "Reading…" else "Attach file")
+                        Text(if (state.loadingAttachment) "Reading…" else "File")
+                    }
+                    TextButton(
+                        enabled = !state.busy && !state.loadingAttachment,
+                        onClick = {
+                            try {
+                                val captureDir = java.io.File(context.cacheDir, "ai-chat").apply { mkdirs() }
+                                val photo = java.io.File(captureDir, "${java.util.UUID.randomUUID()}.jpg")
+                                cameraUri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", photo)
+                                cameraCapture.launch(requireNotNull(cameraUri))
+                            } catch (e: Exception) { state.status = "Could not open the camera. Check that a camera app is available." }
+                        },
+                        contentPadding = PaddingValues(horizontal = 6.dp),
+                    ) {
+                        Icon(Icons.Default.PhotoCamera, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Text("Photo")
                     }
                     if (state.attachment == null) {
                         Text("Images ≤3 MiB or text ≤128 KiB; sent to the selected AI provider.", Modifier.weight(1f), maxLines = 2, style = MaterialTheme.typography.labelSmall, color = chatMuted)
@@ -1930,8 +2092,8 @@ private fun messagesForRequest(lines: List<ChatLine>, question: String): JSONArr
     )
     if (showClearConfirmation) AlertDialog(
         onDismissRequest = { showClearConfirmation = false }, title = { Text("Clear conversation?") },
-        text = { Text("This removes the current conversation from this session.") },
-        confirmButton = { TextButton(onClick = { state.messages.clear(); state.attachment = null; state.status = "Chat cleared."; showClearConfirmation = false }) { Text("Clear") } },
+        text = { Text("This removes the current conversation from this phone's chat history.") },
+        confirmButton = { TextButton(onClick = { state.messages.clear(); state.attachment = null; state.saveCurrent(context.applicationContext, session.id); state.status = "Chat cleared."; showClearConfirmation = false }) { Text("Clear") } },
         dismissButton = { TextButton(onClick = { showClearConfirmation = false }) { Text("Cancel") } },
     )
     phoneKeyTarget?.let { target ->
@@ -2018,13 +2180,12 @@ private fun ChatSettingsDialog(
                     }
                     Switch(checked = state.webSearch, onCheckedChange = { state.webSearch = it })
                 }
-                Text("Search requires SearXNG in Termux on this phone. When on, your question goes to external search engines. Chat goes directly to the AI provider; usage may cost money. Some models have their own web access.", style = MaterialTheme.typography.bodySmall, color = chatMuted)
+                Text("Search is optional and off by default. When enabled, this phone tries SearXNG in Termux; if it is unavailable, chat still continues without search results. Search questions go to external search engines. AI provider usage may cost money.", style = MaterialTheme.typography.bodySmall, color = chatMuted)
             }
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } },
     )
 }
-
 ```
 
 ### A.7 Android phone-side Telegram reports
@@ -2287,7 +2448,6 @@ class DailyReportWorker(context: Context, params: WorkerParameters) : CoroutineW
         } catch (_: Exception) { false } finally { conn?.disconnect() }
     }
 }
-
 ```
 
 ### A.8 Android report schedule calculation
@@ -3527,8 +3687,11 @@ These exact listings expose the Room schema, migration chain, compatibility test
 package com.zui.notes
 
 import android.os.Bundle
+import android.app.Activity
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
+import android.provider.MediaStore
 import android.graphics.Bitmap
 import java.io.File
 import java.io.FileOutputStream
@@ -3553,6 +3716,7 @@ import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.core.view.WindowCompat
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -3632,8 +3796,8 @@ data class MediaBinding(@PrimaryKey val key: String, val localUri: String, val m
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun put(value: MediaBinding)
     @Query("DELETE FROM media_bindings WHERE `key`=:key") suspend fun delete(key: String)
 }
-@Database(entities = [Note::class, CalendarEntry::class, LibraryItem::class, StudySession::class, SyncBaseline::class, MediaBinding::class], version = 9, exportSchema = true)
-abstract class NotesDb : RoomDatabase() { abstract fun notes(): NoteDao; abstract fun calendar(): CalendarDao; abstract fun library(): LibraryDao; abstract fun sessions(): SessionDao; abstract fun baselines(): SyncBaselineDao; abstract fun mediaBindings(): MediaBindingDao }
+@Database(entities = [Note::class, CalendarEntry::class, LibraryItem::class, StudySession::class, SyncBaseline::class, MediaBinding::class, ZenithStateEntity::class], version = 10, exportSchema = true)
+abstract class NotesDb : RoomDatabase() { abstract fun notes(): NoteDao; abstract fun calendar(): CalendarDao; abstract fun library(): LibraryDao; abstract fun sessions(): SessionDao; abstract fun baselines(): SyncBaselineDao; abstract fun mediaBindings(): MediaBindingDao; abstract fun zenith(): ZenithStateDao }
 private val MIGRATION_1_2 = object : androidx.room.migration.Migration(1, 2) {
     override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
         db.execSQL("CREATE TABLE IF NOT EXISTS calendar_entries (date TEXT NOT NULL, hour INTEGER NOT NULL, text TEXT NOT NULL, PRIMARY KEY(date, hour))")
@@ -3672,6 +3836,11 @@ private val MIGRATION_8_9 = object : androidx.room.migration.Migration(8, 9) {
         db.execSQL("ALTER TABLE notes ADD COLUMN libraryId TEXT")
     }
 }
+private val MIGRATION_9_10 = object : androidx.room.migration.Migration(9, 10) {
+    override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS zenith_state (`key` TEXT NOT NULL PRIMARY KEY, json TEXT NOT NULL, updatedAt INTEGER NOT NULL)")
+    }
+}
 
 internal fun openNotesDb(context: Context, name: String): NotesDb =
     Room.databaseBuilder(context.applicationContext, NotesDb::class.java, name)
@@ -3683,11 +3852,17 @@ internal fun openNotesDb(context: Context, name: String): NotesDb =
                 db.execSQL("PRAGMA synchronous=FULL")
             }
         })
-        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9).build()
+        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10).build()
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.statusBarColor = android.graphics.Color.rgb(10, 13, 11)
+        window.navigationBarColor = android.graphics.Color.rgb(10, 13, 11)
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+            isAppearanceLightStatusBars = false
+            isAppearanceLightNavigationBars = false
+        }
         setContent { AppLockGate(openDb = { name -> openNotesDb(applicationContext, name) }) }
     }
 }
@@ -3730,9 +3905,9 @@ class StudyViewModel : ViewModel() {
     var saving by mutableStateOf(false)
 }
 
-private val ink = Color(0xFF162522)
-private val muted = Color(0xFF68716D)
-private val accent = Color(0xFF286A54)
+private val ink = AppPalette.TextPrimary
+private val muted = AppPalette.TextMuted
+private val accent = AppPalette.Accent
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable fun Notepad(db: NotesDb, online: OnlineSession?, onExit: () -> Unit) {
@@ -3773,16 +3948,16 @@ private val accent = Color(0xFF286A54)
             }
         }
     }
-    MaterialTheme(colorScheme = lightColorScheme(primary = accent, background = Color(0xFFF7F8F5), surface = Color.White, onSurface = ink)) {
-        Scaffold(containerColor = Color(0xFFF7F8F5), topBar = {
-            Column(Modifier.fillMaxWidth().background(Color(0xFFF7F8F5)).padding(horizontal = 22.dp, vertical = if (tab == "AI Chat") 8.dp else 18.dp)) {
+    NotepadTheme {
+        Scaffold(containerColor = AppPalette.Background, topBar = {
+            Column(Modifier.fillMaxWidth().background(AppPalette.Background).padding(horizontal = 22.dp, vertical = if (tab == "AI Chat") 8.dp else 18.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) { Text("ZUI / NOTEBOOK", color = muted, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold); Text("Notepad", style = if (tab == "AI Chat") MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = ink); if (sync != null && tab != "AI Chat") Text(if (sync.busy) "Syncing…" else if (sync.conflicts.isNotEmpty()) "Sync needs review in Settings" else sync.status, maxLines = 2, color = muted, style = MaterialTheme.typography.labelSmall) }
+                    Column(Modifier.weight(1f)) { Text("ZUI / NOTEBOOK", color = muted, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold); Text(when (tab) { "Zenith" -> "Zenith"; "VM" -> "Virtual apps"; else -> "Notepad" }, style = if (tab in setOf("AI Chat", "Zenith", "VM")) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = ink); if (sync != null && tab !in setOf("AI Chat", "Zenith", "VM")) Text(if (sync.busy) "Syncing…" else if (sync.conflicts.isNotEmpty()) "Sync needs review in Settings" else sync.status, maxLines = 2, color = muted, style = MaterialTheme.typography.labelSmall) }
                     TextButton(onClick = onExit) { Text(if (online == null) "Offline · Exit" else "${online.username} · Exit") }
                 }
                 Spacer(Modifier.height(if (tab == "AI Chat") 4.dp else 16.dp))
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("Notes", "Calendar", "Study", "AI Chat", "Settings").forEach { name -> FilterChip(selected = tab == name, onClick = { tab = name }, label = { Text(name) }, leadingIcon = if (name == "Notes") ({ Icon(Icons.Default.EditNote, null, Modifier.size(18.dp)) }) else null) }
+                    listOf("Notes", "Calendar", "Study", "Zenith", "AI Chat", "VM", "Settings").forEach { name -> FilterChip(selected = tab == name, onClick = { tab = name }, label = { Text(name) }, leadingIcon = when (name) { "Notes" -> ({ Icon(Icons.Default.EditNote, null, Modifier.size(18.dp)) }); "Zenith" -> ({ Icon(Icons.Default.School, null, Modifier.size(18.dp)) }); else -> null }) }
                 }
             }
         }, floatingActionButton = { if (tab == "Notes") FloatingActionButton(onClick = { draft.open(null) }, containerColor = accent, contentColor = Color.White) { Icon(Icons.Default.Add, "New note") } }) { pad ->
@@ -3812,7 +3987,9 @@ private val accent = Color(0xFF286A54)
                     }
                     "Calendar" -> CalendarScreen(db) { calendarEditing = it }
                     "Study" -> StudyScreen(db, online?.id, viewModel(key = "study-${online?.id ?: "offline"}"))
+                    "Zenith" -> ZenithScreen(db.zenith(), scope)
                     "AI Chat" -> if (online == null) EmptyCard("AI Chat is online only", "Choose online mode and sign in to use your AI keys and web search.") else AiChatScreen(online, chat, scope, secretRestore?.revision ?: 0, onOpenSettings = { tab = "Settings" })
+                    "VM" -> if (android.os.Build.VERSION.SDK_INT >= 26) com.nextvm.core.designsystem.theme.NextVmTheme(darkTheme = true) { com.nextvm.app.NextVmApp() } else EmptyCard("VM requires Android 8 or later", "Notes and other features remain available on this device.")
                     else -> if (online == null || sync == null || secretRestore == null) OfflineSettings() else OnlineSettings(online, sync, secretRestore, db, onExit)
                 }
             }
@@ -3876,7 +4053,7 @@ private val accent = Color(0xFF286A54)
     }
 }
 
-@Composable private fun EmptyCard(title: String, subtitle: String) { Card(shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = Color.White)) { Column(Modifier.fillMaxWidth().padding(24.dp)) { Text(title, fontWeight = FontWeight.SemiBold); Text(subtitle, color = muted) } } }
+@Composable private fun EmptyCard(title: String, subtitle: String) { Card(shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = AppPalette.Surface)) { Column(Modifier.fillMaxWidth().padding(24.dp)) { Text(title, fontWeight = FontWeight.SemiBold); Text(subtitle, color = muted) } } }
 
 @Composable private fun NoteEditor(draft: NoteDraftViewModel, close: () -> Unit, save: (Note) -> Unit) {
     val context = LocalContext.current
@@ -3949,7 +4126,7 @@ private fun encodeStrokes(strokes: List<List<Offset>>): String = strokes.joinToS
     AlertDialog(onDismissRequest = onClose, title = { Text("Note drawing") }, text = {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Draw with your finger. The sketch is stored with this note.", color = muted, style = MaterialTheme.typography.bodySmall)
-            Canvas(Modifier.fillMaxWidth().height(280.dp).background(Color.White, RoundedCornerShape(12.dp)).pointerInput(Unit) {
+            Canvas(Modifier.fillMaxWidth().height(280.dp).background(AppPalette.Surface, RoundedCornerShape(12.dp)).pointerInput(Unit) {
                 detectDragGestures(onDragStart = { p -> strokes.add(mutableListOf(Offset(p.x / size.width, p.y / size.height))); revision++ }, onDrag = { change, _ -> change.consume(); strokes.lastOrNull()?.add(Offset((change.position.x / size.width).coerceIn(0f, 1f), (change.position.y / size.height).coerceIn(0f, 1f))); revision++ })
             }) {
                 revision
@@ -3979,7 +4156,7 @@ private fun encodeStrokes(strokes: List<List<Offset>>): String = strokes.joinToS
     Column {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) { IconButton(onClick = { day-- }) { Icon(Icons.Default.ChevronLeft, "Previous day") }; Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) { Text(if (day == 0) "TODAY" else date, color = muted, style = MaterialTheme.typography.labelSmall); Text(LocalDate.parse(date).format(DateTimeFormatter.ofPattern("EEEE, MMM d")), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold) }; IconButton(onClick = { day++ }) { Icon(Icons.Default.ChevronRight, "Next day") } }
         Text("24-HOUR PLAN     ·     SAVED ON DEVICE", color = muted, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, modifier = Modifier.padding(vertical = 10.dp))
-        LazyColumn { items((0..23).toList()) { h -> Row(Modifier.fillMaxWidth().clickable { selected = h; editingDate = date; original = slots[h]; text = slots[h] ?: ""; error = ""; onEditingChange(true) }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) { Text("%02d:00".format(h), Modifier.width(62.dp), color = muted, style = MaterialTheme.typography.labelMedium); Surface(color = if (slots.containsKey(h)) Color(0xFFEAF2EC) else Color.White, shape = RoundedCornerShape(13.dp), modifier = Modifier.weight(1f)) { Text(slots[h] ?: "Add an entry", Modifier.padding(13.dp), color = if (slots.containsKey(h)) ink else muted) } } } }
+        LazyColumn { items((0..23).toList()) { h -> Row(Modifier.fillMaxWidth().clickable { selected = h; editingDate = date; original = slots[h]; text = slots[h] ?: ""; error = ""; onEditingChange(true) }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) { Text("%02d:00".format(h), Modifier.width(62.dp), color = muted, style = MaterialTheme.typography.labelMedium); Surface(color = if (slots.containsKey(h)) AppPalette.AccentContainer else AppPalette.Surface, shape = RoundedCornerShape(13.dp), modifier = Modifier.weight(1f)) { Text(slots[h] ?: "Add an entry", Modifier.padding(13.dp), color = if (slots.containsKey(h)) ink else muted) } } } }
     }
     if (selected >= 0) AlertDialog(
         onDismissRequest = { if (!saving) { selected = -1; onEditingChange(false) } },
@@ -4003,6 +4180,13 @@ private fun encodeStrokes(strokes: List<List<Offset>>): String = strokes.joinToS
         }) { Text(if (saving) "Saving…" else "Save") } },
         dismissButton = { TextButton(enabled = !saving, onClick = { selected = -1; onEditingChange(false) }) { Text("Cancel") } },
     )
+}
+
+internal fun buildStudyVideoCaptureIntent(uri: Uri): Intent = Intent(MediaStore.ACTION_VIDEO_CAPTURE).apply {
+    putExtra(MediaStore.EXTRA_OUTPUT, uri)
+    clipData = ClipData.newRawUri("Study video", uri)
+    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+    putExtra(MediaStore.EXTRA_VIDEO_QUALITY, 1)
 }
 
 private fun managedStudyVideoFile(context: Context, uriText: String, accountId: String?): File? {
@@ -4035,15 +4219,18 @@ private fun deleteManagedStudyVideo(context: Context, uriText: String, accountId
     var title by study::title; var start by study::start; var breakUntil by study::breakUntil
     var recordedVideo by study::recordedVideo; var status by study::status
     var removeVideoSession by remember { mutableStateOf<StudySession?>(null) }
+    var deleteSession by remember { mutableStateOf<StudySession?>(null) }
+    var deletingSession by remember { mutableStateOf(false) }
     var tick by remember { mutableLongStateOf(System.currentTimeMillis()) }; var showBreak by remember { mutableStateOf(false) }
-    val videoCapture = rememberLauncherForActivityResult(ActivityResultContracts.CaptureVideo()) { success ->
+    val videoCapture = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val path = study.pendingVideoPath
-        if (success && study.pendingVideo != null && path != null && File(path).length() > 0L) {
+        val capturedFile = path?.let(::File)
+        if (result.resultCode == Activity.RESULT_OK && study.pendingVideo != null && capturedFile?.isFile == true && capturedFile.length() > 0L) {
             recordedVideo = study.pendingVideo
             status = "Video saved with this study session."
         } else {
-            path?.let { File(it).delete() }
-            status = "Video capture cancelled or no video was saved."
+            capturedFile?.delete()
+            status = if (result.resultCode == Activity.RESULT_CANCELED) "Video capture cancelled." else "Camera did not save a video. Try another camera app or check its permissions."
         }
         study.pendingVideo = null; study.pendingVideoPath = null
     }
@@ -4063,14 +4250,16 @@ private fun deleteManagedStudyVideo(context: Context, uriText: String, accountId
                 OutlinedButton(onClick = { showBreak = true }, enabled = !onBreak) { Icon(Icons.Default.Coffee, null); Text(" Break") }
                 OutlinedButton(enabled = !study.saving, onClick = {
                     try {
-                        val dir = File(context.filesDir, "recordings").apply { mkdirs() }
+                        val dir = File(context.filesDir, "recordings")
+                        check(dir.isDirectory || dir.mkdirs()) { "Could not create private video storage." }
                         val file = File(dir, "study-${UUID.randomUUID()}.mp4")
+                        check(file.createNewFile()) { "Could not prepare a video file." }
                         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
                         study.pendingVideo = uri.toString(); study.pendingVideoPath = file.absolutePath
-                        videoCapture.launch(uri)
+                        videoCapture.launch(buildStudyVideoCaptureIntent(uri))
                     } catch (_: Exception) {
                         study.pendingVideoPath?.let { File(it).delete() }
-                        study.pendingVideo = null; study.pendingVideoPath = null; status = "Could not launch camera"
+                        study.pendingVideo = null; study.pendingVideoPath = null; status = "Could not open a camera app or prepare private video storage."
                     }
                 }) { Icon(Icons.Default.Videocam, null); Text(" Video") }
                 Button(enabled = !study.saving, onClick = {
@@ -4103,13 +4292,16 @@ private fun deleteManagedStudyVideo(context: Context, uriText: String, accountId
         if (status.isNotBlank()) Text(status, color = accent, style = MaterialTheme.typography.bodySmall)
         Text("SESSION HISTORY · ${sessions.size}", color = muted, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 8.dp))
         sessions.take(12).forEach { s ->
-            Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(16.dp)) {
+            Card(colors = CardDefaults.cardColors(containerColor = AppPalette.Surface), shape = RoundedCornerShape(16.dp)) {
                 Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     Text(s.title, fontWeight = FontWeight.Bold)
                     Text("${((s.endedAt - s.startedAt).coerceAtLeast(0) / 60000)} min · ${java.text.SimpleDateFormat("MMM d, h:mm a", java.util.Locale.getDefault()).format(java.util.Date(s.startedAt))} · ${s.breakSeconds / 60} min breaks", color = muted, style = MaterialTheme.typography.bodySmall)
                     if (s.videoUri != null) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         TextButton(onClick = { try { context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse(s.videoUri), "video/mp4").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)) } catch (_: Exception) { status = "No video player available" } }) { Icon(Icons.Default.PlayArrow, null); Text("Play video") }
                         TextButton(onClick = { removeVideoSession = s }) { Icon(Icons.Default.DeleteOutline, null); Text("Delete video") }
+                    }
+                    TextButton(enabled = !deletingSession, onClick = { deleteSession = s }) {
+                        Icon(Icons.Default.DeleteOutline, null); Text("Delete session")
                     }
                 }
             }
@@ -4151,6 +4343,50 @@ private fun deleteManagedStudyVideo(context: Context, uriText: String, accountId
             dismissButton = { TextButton(onClick = { removeVideoSession = null }) { Text("Cancel") } },
         )
     }
+    deleteSession?.let { target ->
+        AlertDialog(
+            onDismissRequest = { if (!deletingSession) deleteSession = null },
+            title = { Text("Delete this study session?") },
+            text = { Text("Delete ‘${target.title}’ and its saved session data? An app-managed video on this phone will also be removed if no other session uses it. External files are left untouched. This cannot be undone; sync online mode to propagate the deletion. An uploaded server media copy may remain unreferenced.") },
+            confirmButton = {
+                TextButton(enabled = !deletingSession, onClick = {
+                    if (deletingSession) return@TextButton
+                    deletingSession = true
+                    scope.launch {
+                        try {
+                            val current = dao.get(target.id)
+                            check(current == target) { "Study session changed. Refresh and try again." }
+                            val bindingKey = "study:${target.id}"
+                            val binding = db.mediaBindings().get(bindingKey)
+                            val bindings = db.mediaBindings().all()
+                            val otherSessions = dao.all().filterNot { it.id == target.id }
+                            val reused = !target.videoUri.isNullOrBlank() && (
+                                otherSessions.any { it.videoUri == target.videoUri } ||
+                                    bindings.any { it.key != bindingKey && (it.localUri == target.videoUri || (binding != null && it.mediaId == binding.mediaId)) }
+                                )
+                            db.withTransaction {
+                                dao.delete(target.id)
+                                db.mediaBindings().delete(bindingKey)
+                            }
+                            val deleted: Boolean? = when {
+                                target.videoUri.isNullOrBlank() || reused -> true
+                                else -> target.videoUri?.let { deleteManagedStudyVideo(context, it, accountId) }
+                            }
+                            status = when (deleted) {
+                                false -> "Session deleted, but its local video file could not be removed."
+                                null -> "Session deleted. Its external video file was left untouched."
+                                else -> "Study session deleted. Sync online mode to propagate the deletion."
+                            }
+                            deleteSession = null
+                        } catch (e: CancellationException) { throw e }
+                        catch (e: Exception) { status = e.message ?: "Could not delete this study session. Try again." }
+                        finally { deletingSession = false }
+                    }
+                }) { Text(if (deletingSession) "Deleting…" else "Delete session", color = AppPalette.Danger) }
+            },
+            dismissButton = { TextButton(enabled = !deletingSession, onClick = { deleteSession = null }) { Text("Cancel") } },
+        )
+    }
     if (showBreak) AlertDialog(onDismissRequest = { showBreak = false }, title = { Text("Take a break") }, text = { Column { Text("Choose a break duration.", color = muted); Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) { listOf(5, 10, 15, 30).forEach { mins -> TextButton(onClick = {
         val now = System.currentTimeMillis()
         study.completedBreakSeconds += elapsedBreakSeconds(study.breakStartedAt, breakUntil, now)
@@ -4159,7 +4395,7 @@ private fun deleteManagedStudyVideo(context: Context, uriText: String, accountId
 }
 
 @Composable private fun NoteCard(note: Note, onOpen: () -> Unit, onMove: () -> Unit, onDelete: () -> Unit) {
-    Card(shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = Color.White), modifier = Modifier.fillMaxWidth().clickable(onClick = onOpen)) {
+    Card(shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = AppPalette.Surface), modifier = Modifier.fillMaxWidth().clickable(onClick = onOpen)) {
         Column(Modifier.padding(18.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(note.title.ifBlank { "Untitled" }, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
@@ -4264,7 +4500,6 @@ private fun deleteManagedStudyVideo(context: Context, uriText: String, accountId
     }, confirmButton = { TextButton(onClick = { if (name.isNotBlank()) onSave(name.trim()) }, enabled = !busy && name.isNotBlank()) { Text(if (busy) "Saving…" else "Save") } },
         dismissButton = { TextButton(onClick = onDismiss, enabled = !busy) { Text("Cancel") } })
 }
-
 ```
 
 ### B.2 Book hierarchy policy
@@ -4534,7 +4769,6 @@ class PhoneAiPolicyTest {
         for (url in listOf("file:///etc/passwd", "http://127.0.0.1/", "http://192.168.1.1/", "http://localhost/", "http://machine.local/", "https://user:pass@example.com/", "http://[::1]/")) assertFalse(isSafeSourceUrl(url))
     }
 }
-
 ```
 
 ### B.7 Book hierarchy policy unit tests
@@ -4585,17 +4819,37 @@ class BookViewPolicyTest {
 **Repository location:** `app/build.gradle.kts`
 
 ```kotlin
-plugins { id("com.android.application"); id("org.jetbrains.kotlin.android"); id("org.jetbrains.kotlin.plugin.compose"); id("com.google.devtools.ksp") }
+plugins { id("com.android.application"); id("org.jetbrains.kotlin.android"); id("org.jetbrains.kotlin.plugin.compose"); id("com.google.devtools.ksp"); id("com.google.dagger.hilt.android") }
 
 android { namespace = "com.zui.notes"; compileSdk = 35
-    defaultConfig { applicationId = "com.zui.notes"; minSdk = 24; targetSdk = 35; versionCode = 1; versionName = "1.0.0" }
-    buildFeatures { compose = true }
+    defaultConfig { applicationId = "com.zui.notes"; minSdk = 24; targetSdk = 35; versionCode = 1; versionName = "1.0.0"; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner" }
+    sourceSets.getByName("androidTest").assets.srcDir(layout.buildDirectory.dir("generated/vmSmokeAssets"))
+    buildFeatures { compose = true; buildConfig = true }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17; isCoreLibraryDesugaringEnabled = true }
     kotlinOptions { jvmTarget = "17" }
 }
 
 ksp { arg("room.schemaLocation", "$projectDir/schemas") }
 dependencies {
+    implementation(project(":core:virtualization"))
+    implementation(project(":core:model"))
+    implementation(project(":core:hook"))
+    implementation(project(":core:binder"))
+    implementation(project(":core:apk"))
+    implementation(project(":core:sandbox"))
+    implementation(project(":core:designsystem"))
+    implementation(project(":core:common"))
+    implementation(project(":core:framework"))
+    implementation(project(":core:services"))
+    implementation(project(":feature:launcher"))
+    implementation(project(":feature:appmanager"))
+    implementation(project(":feature:settings"))
+    implementation(project(":feature:filemanager"))
+    implementation(libs.navigation.compose)
+    implementation(libs.hilt.android)
+    ksp(libs.hilt.compiler)
+    implementation(libs.hilt.navigation)
+    implementation(libs.timber)
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
     val composeBom = platform("androidx.compose:compose-bom:2024.12.01")
     implementation(composeBom); androidTestImplementation(composeBom)
@@ -4607,11 +4861,25 @@ dependencies {
     implementation("androidx.work:work-runtime-ktx:2.9.1")
     implementation("androidx.security:security-crypto:1.1.0-alpha06")
     testImplementation("junit:junit:4.13.2")
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    androidTestImplementation("androidx.test.uiautomator:uiautomator:2.3.0")
     implementation("androidx.room:room-runtime:2.6.1"); implementation("androidx.room:room-ktx:2.6.1"); ksp("androidx.room:room-compiler:2.6.1")
     implementation("androidx.activity:activity-ktx:1.10.0")
     implementation("io.coil-kt:coil-compose:2.7.0")
     implementation("com.google.mlkit:text-recognition:16.0.1")
     debugImplementation("androidx.compose.ui:ui-tooling")
+}
+
+// Keep the guest fixture in the instrumentation APK only; never ship it in Notepad.
+val prepareVmSmokeGuest by tasks.registering(Copy::class) {
+    dependsOn(":vm-smoke-guest:assembleDebug")
+    from(project(":vm-smoke-guest").layout.buildDirectory.file("outputs/apk/debug/vm-smoke-guest-debug.apk"))
+    into(layout.buildDirectory.dir("generated/vmSmokeAssets"))
+    rename { "vm-smoke-guest.apk" }
+}
+tasks.matching { it.name == "mergeDebugAndroidTestAssets" }.configureEach {
+    dependsOn(prepareVmSmokeGuest)
 }
 ```
 
@@ -4621,10 +4889,21 @@ dependencies {
 
 ```kotlin
 plugins {
+    id("com.android.library") version "8.7.3" apply false
+    id("com.google.dagger.hilt.android") version "2.53.1" apply false
     id("com.android.application") version "8.7.3" apply false
     id("org.jetbrains.kotlin.android") version "2.0.21" apply false
     id("org.jetbrains.kotlin.plugin.compose") version "2.0.21" apply false
     id("com.google.devtools.ksp") version "2.0.21-1.0.28" apply false
+}
+
+// Work around Hilt/KSP multi-round Java source generation in the embedded VM modules.
+subprojects {
+    afterEvaluate {
+        tasks.withType<JavaCompile>().configureEach {
+            exclude("**/byRounds/**")
+        }
+    }
 }
 ```
 
@@ -4637,6 +4916,23 @@ pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal()
 dependencyResolutionManagement { repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS); repositories { google(); mavenCentral() } }
 rootProject.name = "Notepad"
 include(":app")
+
+include(":core:virtualization")
+include(":core:model")
+include(":core:hook")
+include(":core:binder")
+include(":core:apk")
+include(":core:sandbox")
+include(":core:designsystem")
+include(":core:common")
+include(":core:framework")
+include(":core:services")
+include(":feature:launcher")
+include(":feature:appmanager")
+include(":feature:settings")
+include(":feature:filemanager")
+
+include(":vm-smoke-guest")
 ```
 
 ### B.11 Gradle properties
@@ -4654,12 +4950,48 @@ kotlin.code.style=official
 **Repository location:** `app/src/main/AndroidManifest.xml`
 
 ```xml
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
+    <uses-sdk tools:overrideLibrary="com.nextvm.core.virtualization,com.nextvm.core.model,com.nextvm.core.hook,com.nextvm.core.binder,com.nextvm.core.apk,com.nextvm.core.sandbox,com.nextvm.core.designsystem,com.nextvm.core.common,com.nextvm.core.framework,com.nextvm.core.services,com.nextvm.feature.launcher,com.nextvm.feature.appmanager,com.nextvm.feature.settings,com.nextvm.feature.filemanager" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
+        tools:ignore="ScopedStorage" />
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"
+        tools:ignore="QueryAllPackagesPermission" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="com.google.android.c2dm.permission.RECEIVE" />
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
+    <uses-permission android:name="android.permission.USE_FINGERPRINT" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.BLUETOOTH" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" />
+    <uses-permission android:name="android.permission.BROADCAST_STICKY" />
+    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+    <uses-permission android:name="android.permission.DETECT_SCREEN_CAPTURE" />
+    <uses-permission android:name="android.permission.DISABLE_KEYGUARD" />
+    <uses-permission android:name="android.permission.DOWNLOAD_WITHOUT_NOTIFICATION" />
+    <uses-permission android:name="android.permission.EXPAND_STATUS_BAR" />
+    <uses-permission android:name="android.permission.FLASHLIGHT" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_PHONE_CALL" />
+    <uses-permission android:name="android.permission.GET_TASKS" />
+    <uses-permission android:name="android.permission.MANAGE_OWN_CALLS" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <uses-permission android:name="android.permission.NFC" />
+    <uses-permission android:name="android.permission.READ_SYNC_SETTINGS" />
+    <uses-permission android:name="android.permission.REORDER_TASKS" />
+    <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
-    <application android:theme="@android:style/Theme.Material.Light.NoActionBar" android:label="Notepad" android:icon="@drawable/app_icon" android:allowBackup="false" android:supportsRtl="true" android:networkSecurityConfig="@xml/network_security_config">
+    <application android:name="com.nextvm.app.NextVmApplication" android:largeHeap="true" android:theme="@android:style/Theme.Material.NoActionBar" android:label="Notepad" android:icon="@drawable/app_icon" android:allowBackup="false" android:supportsRtl="true" android:networkSecurityConfig="@xml/network_security_config">
         <provider android:name="androidx.core.content.FileProvider" android:authorities="${applicationId}.fileprovider" android:exported="false" android:grantUriPermissions="true">
             <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/file_paths" />
         </provider>
@@ -4675,6 +5007,236 @@ kotlin.code.style=official
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- === VIRTUAL ENGINE SERVICE === -->
+        <service
+            android:name="com.nextvm.core.virtualization.engine.VirtualEngineService"
+            android:process=":x"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="virtual app process lifecycle" />
+        </service>
+
+        <!-- === FCM / PUSH NOTIFICATION SERVICES === -->
+        <!-- Receives Firebase MESSAGING_EVENT intents from host GMS and routes
+             them to the correct virtual app instance via GmsFcmProxy -->
+        <service
+            android:name="com.nextvm.app.fcm.NextVmFcmService"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
+
+        <!-- Legacy C2DM broadcast receiver — catches FCM messages delivered as
+             com.google.android.c2dm.intent.RECEIVE broadcasts from host GMS -->
+        <receiver
+            android:name="com.nextvm.app.fcm.NextVmC2dmReceiver"
+            android:exported="false"
+            android:permission="com.google.android.c2dm.permission.SEND">
+            <intent-filter>
+                <action android:name="com.google.android.c2dm.intent.RECEIVE" />
+            </intent-filter>
+        </receiver>
+
+        <!-- =================================================================== -->
+        <!-- PROCESS SLOT 0 (:p0)                                                -->
+        <!-- =================================================================== -->
+
+        <!-- Standard Activities -->
+        <activity android:name="com.nextvm.app.stub.P0$Standard00" android:process=":p0" android:exported="false" android:taskAffinity="com.nextvm.vt.p0.s00" android:launchMode="standard" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name="com.nextvm.app.stub.P0$Standard01" android:process=":p0" android:exported="false" android:taskAffinity="com.nextvm.vt.p0.s01" android:launchMode="standard" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name="com.nextvm.app.stub.P0$Standard02" android:process=":p0" android:exported="false" android:taskAffinity="com.nextvm.vt.p0.s02" android:launchMode="standard" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name="com.nextvm.app.stub.P0$Standard03" android:process=":p0" android:exported="false" android:taskAffinity="com.nextvm.vt.p0.s03" android:launchMode="standard" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name="com.nextvm.app.stub.P0$Standard04" android:process=":p0" android:exported="false" android:taskAffinity="com.nextvm.vt.p0.s04" android:launchMode="standard" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <!-- SingleTop Activities -->
+        <activity android:name="com.nextvm.app.stub.P0$SingleTop00" android:process=":p0" android:exported="false" android:taskAffinity="com.nextvm.vt.p0.st00" android:launchMode="singleTop" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name="com.nextvm.app.stub.P0$SingleTop01" android:process=":p0" android:exported="false" android:taskAffinity="com.nextvm.vt.p0.st01" android:launchMode="singleTop" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <!-- SingleTask Activities -->
+        <activity android:name="com.nextvm.app.stub.P0$SingleTask00" android:process=":p0" android:exported="false" android:taskAffinity="com.nextvm.vt.p0.stk00" android:launchMode="singleTask" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name="com.nextvm.app.stub.P0$SingleTask01" android:process=":p0" android:exported="false" android:taskAffinity="com.nextvm.vt.p0.stk01" android:launchMode="singleTask" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <!-- SingleInstance Activity -->
+        <activity android:name="com.nextvm.app.stub.P0$SingleInstance00" android:process=":p0" android:exported="false" android:taskAffinity="com.nextvm.vt.p0.si00" android:launchMode="singleInstance" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <!-- Services -->
+        <service android:name="com.nextvm.app.stub.P0$S00" android:process=":p0" android:exported="false" />
+        <service android:name="com.nextvm.app.stub.P0$S01" android:process=":p0" android:exported="false" />
+        <service android:name="com.nextvm.app.stub.P0$S02" android:process=":p0" android:exported="false" />
+        <service android:name="com.nextvm.app.stub.P0$S03" android:process=":p0" android:exported="false" />
+        <service android:name="com.nextvm.app.stub.P0$S04" android:process=":p0" android:exported="false" />
+        <!-- ContentProviders -->
+        <provider android:name="com.nextvm.app.stub.P0$CP00" android:process=":p0" android:exported="false" android:authorities="${applicationId}.nextvm.vt.p0.cp00" />
+        <provider android:name="com.nextvm.app.stub.P0$CP01" android:process=":p0" android:exported="false" android:authorities="${applicationId}.nextvm.vt.p0.cp01" />
+        <provider android:name="com.nextvm.app.stub.P0$CP02" android:process=":p0" android:exported="false" android:authorities="${applicationId}.nextvm.vt.p0.cp02" />
+        <!-- BroadcastReceivers -->
+        <receiver android:name="com.nextvm.app.stub.P0$R00" android:process=":p0" android:exported="false" />
+        <receiver android:name="com.nextvm.app.stub.P0$R01" android:process=":p0" android:exported="false" />
+
+        <!-- =================================================================== -->
+        <!-- PROCESS SLOT 1 (:p1)                                                -->
+        <!-- =================================================================== -->
+        <activity android:name="com.nextvm.app.stub.P1$Standard00" android:process=":p1" android:exported="false" android:taskAffinity="com.nextvm.vt.p1.s00" android:launchMode="standard" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name="com.nextvm.app.stub.P1$Standard01" android:process=":p1" android:exported="false" android:taskAffinity="com.nextvm.vt.p1.s01" android:launchMode="standard" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name="com.nextvm.app.stub.P1$Standard02" android:process=":p1" android:exported="false" android:taskAffinity="com.nextvm.vt.p1.s02" android:launchMode="standard" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name="com.nextvm.app.stub.P1$Standard03" android:process=":p1" android:exported="false" android:taskAffinity="com.nextvm.vt.p1.s03" android:launchMode="standard" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name="com.nextvm.app.stub.P1$Standard04" android:process=":p1" android:exported="false" android:taskAffinity="com.nextvm.vt.p1.s04" android:launchMode="standard" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name="com.nextvm.app.stub.P1$SingleTop00" android:process=":p1" android:exported="false" android:taskAffinity="com.nextvm.vt.p1.st00" android:launchMode="singleTop" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name="com.nextvm.app.stub.P1$SingleTop01" android:process=":p1" android:exported="false" android:taskAffinity="com.nextvm.vt.p1.st01" android:launchMode="singleTop" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name="com.nextvm.app.stub.P1$SingleTask00" android:process=":p1" android:exported="false" android:taskAffinity="com.nextvm.vt.p1.stk00" android:launchMode="singleTask" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name="com.nextvm.app.stub.P1$SingleTask01" android:process=":p1" android:exported="false" android:taskAffinity="com.nextvm.vt.p1.stk01" android:launchMode="singleTask" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name="com.nextvm.app.stub.P1$SingleInstance00" android:process=":p1" android:exported="false" android:taskAffinity="com.nextvm.vt.p1.si00" android:launchMode="singleInstance" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <service android:name="com.nextvm.app.stub.P1$S00" android:process=":p1" android:exported="false" />
+        <service android:name="com.nextvm.app.stub.P1$S01" android:process=":p1" android:exported="false" />
+        <service android:name="com.nextvm.app.stub.P1$S02" android:process=":p1" android:exported="false" />
+        <service android:name="com.nextvm.app.stub.P1$S03" android:process=":p1" android:exported="false" />
+        <service android:name="com.nextvm.app.stub.P1$S04" android:process=":p1" android:exported="false" />
+        <provider android:name="com.nextvm.app.stub.P1$CP00" android:process=":p1" android:exported="false" android:authorities="${applicationId}.nextvm.vt.p1.cp00" />
+        <provider android:name="com.nextvm.app.stub.P1$CP01" android:process=":p1" android:exported="false" android:authorities="${applicationId}.nextvm.vt.p1.cp01" />
+        <provider android:name="com.nextvm.app.stub.P1$CP02" android:process=":p1" android:exported="false" android:authorities="${applicationId}.nextvm.vt.p1.cp02" />
+        <receiver android:name="com.nextvm.app.stub.P1$R00" android:process=":p1" android:exported="false" />
+        <receiver android:name="com.nextvm.app.stub.P1$R01" android:process=":p1" android:exported="false" />
+
+        <!-- =================================================================== -->
+        <!-- PROCESS SLOT 2 (:p2)                                                -->
+        <!-- =================================================================== -->
+        <activity android:name="com.nextvm.app.stub.P2$Standard00" android:process=":p2" android:exported="false" android:taskAffinity="com.nextvm.vt.p2.s00" android:launchMode="standard" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name="com.nextvm.app.stub.P2$Standard01" android:process=":p2" android:exported="false" android:taskAffinity="com.nextvm.vt.p2.s01" android:launchMode="standard" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name="com.nextvm.app.stub.P2$Standard02" android:process=":p2" android:exported="false" android:taskAffinity="com.nextvm.vt.p2.s02" android:launchMode="standard" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name="com.nextvm.app.stub.P2$Standard03" android:process=":p2" android:exported="false" android:taskAffinity="com.nextvm.vt.p2.s03" android:launchMode="standard" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name="com.nextvm.app.stub.P2$Standard04" android:process=":p2" android:exported="false" android:taskAffinity="com.nextvm.vt.p2.s04" android:launchMode="standard" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name="com.nextvm.app.stub.P2$SingleTop00" android:process=":p2" android:exported="false" android:taskAffinity="com.nextvm.vt.p2.st00" android:launchMode="singleTop" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name="com.nextvm.app.stub.P2$SingleTop01" android:process=":p2" android:exported="false" android:taskAffinity="com.nextvm.vt.p2.st01" android:launchMode="singleTop" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name="com.nextvm.app.stub.P2$SingleTask00" android:process=":p2" android:exported="false" android:taskAffinity="com.nextvm.vt.p2.stk00" android:launchMode="singleTask" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name="com.nextvm.app.stub.P2$SingleTask01" android:process=":p2" android:exported="false" android:taskAffinity="com.nextvm.vt.p2.stk01" android:launchMode="singleTask" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name="com.nextvm.app.stub.P2$SingleInstance00" android:process=":p2" android:exported="false" android:taskAffinity="com.nextvm.vt.p2.si00" android:launchMode="singleInstance" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <service android:name="com.nextvm.app.stub.P2$S00" android:process=":p2" android:exported="false" />
+        <service android:name="com.nextvm.app.stub.P2$S01" android:process=":p2" android:exported="false" />
+        <service android:name="com.nextvm.app.stub.P2$S02" android:process=":p2" android:exported="false" />
+        <service android:name="com.nextvm.app.stub.P2$S03" android:process=":p2" android:exported="false" />
+        <service android:name="com.nextvm.app.stub.P2$S04" android:process=":p2" android:exported="false" />
+        <provider android:name="com.nextvm.app.stub.P2$CP00" android:process=":p2" android:exported="false" android:authorities="${applicationId}.nextvm.vt.p2.cp00" />
+        <provider android:name="com.nextvm.app.stub.P2$CP01" android:process=":p2" android:exported="false" android:authorities="${applicationId}.nextvm.vt.p2.cp01" />
+        <provider android:name="com.nextvm.app.stub.P2$CP02" android:process=":p2" android:exported="false" android:authorities="${applicationId}.nextvm.vt.p2.cp02" />
+        <receiver android:name="com.nextvm.app.stub.P2$R00" android:process=":p2" android:exported="false" />
+        <receiver android:name="com.nextvm.app.stub.P2$R01" android:process=":p2" android:exported="false" />
+
+        <!-- =================================================================== -->
+        <!-- PROCESS SLOTS 3-9 follow the same pattern                            -->
+        <!-- =================================================================== -->
+
+        <!-- SLOT 3 -->
+        <activity android:name="com.nextvm.app.stub.P3$Standard00" android:process=":p3" android:exported="false" android:taskAffinity="com.nextvm.vt.p3.s00" android:launchMode="standard" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name="com.nextvm.app.stub.P3$Standard01" android:process=":p3" android:exported="false" android:taskAffinity="com.nextvm.vt.p3.s01" android:launchMode="standard" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name="com.nextvm.app.stub.P3$Standard02" android:process=":p3" android:exported="false" android:taskAffinity="com.nextvm.vt.p3.s02" android:launchMode="standard" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name="com.nextvm.app.stub.P3$Standard03" android:process=":p3" android:exported="false" android:taskAffinity="com.nextvm.vt.p3.s03" android:launchMode="standard" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name="com.nextvm.app.stub.P3$Standard04" android:process=":p3" android:exported="false" android:taskAffinity="com.nextvm.vt.p3.s04" android:launchMode="standard" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name="com.nextvm.app.stub.P3$SingleTop00" android:process=":p3" android:exported="false" android:taskAffinity="com.nextvm.vt.p3.st00" android:launchMode="singleTop" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name="com.nextvm.app.stub.P3$SingleTop01" android:process=":p3" android:exported="false" android:taskAffinity="com.nextvm.vt.p3.st01" android:launchMode="singleTop" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name="com.nextvm.app.stub.P3$SingleTask00" android:process=":p3" android:exported="false" android:taskAffinity="com.nextvm.vt.p3.stk00" android:launchMode="singleTask" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name="com.nextvm.app.stub.P3$SingleTask01" android:process=":p3" android:exported="false" android:taskAffinity="com.nextvm.vt.p3.stk01" android:launchMode="singleTask" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name="com.nextvm.app.stub.P3$SingleInstance00" android:process=":p3" android:exported="false" android:taskAffinity="com.nextvm.vt.p3.si00" android:launchMode="singleInstance" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <service android:name="com.nextvm.app.stub.P3$S00" android:process=":p3" android:exported="false" />
+        <service android:name="com.nextvm.app.stub.P3$S01" android:process=":p3" android:exported="false" />
+        <service android:name="com.nextvm.app.stub.P3$S02" android:process=":p3" android:exported="false" />
+        <service android:name="com.nextvm.app.stub.P3$S03" android:process=":p3" android:exported="false" />
+        <service android:name="com.nextvm.app.stub.P3$S04" android:process=":p3" android:exported="false" />
+        <provider android:name="com.nextvm.app.stub.P3$CP00" android:process=":p3" android:exported="false" android:authorities="${applicationId}.nextvm.vt.p3.cp00" />
+        <provider android:name="com.nextvm.app.stub.P3$CP01" android:process=":p3" android:exported="false" android:authorities="${applicationId}.nextvm.vt.p3.cp01" />
+        <provider android:name="com.nextvm.app.stub.P3$CP02" android:process=":p3" android:exported="false" android:authorities="${applicationId}.nextvm.vt.p3.cp02" />
+        <receiver android:name="com.nextvm.app.stub.P3$R00" android:process=":p3" android:exported="false" />
+        <receiver android:name="com.nextvm.app.stub.P3$R01" android:process=":p3" android:exported="false" />
+
+        <!-- SLOT 4 -->
+        <activity android:name="com.nextvm.app.stub.P4$Standard00" android:process=":p4" android:exported="false" android:taskAffinity="com.nextvm.vt.p4.s00" android:launchMode="standard" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name="com.nextvm.app.stub.P4$Standard01" android:process=":p4" android:exported="false" android:taskAffinity="com.nextvm.vt.p4.s01" android:launchMode="standard" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name="com.nextvm.app.stub.P4$Standard02" android:process=":p4" android:exported="false" android:taskAffinity="com.nextvm.vt.p4.s02" android:launchMode="standard" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name="com.nextvm.app.stub.P4$Standard03" android:process=":p4" android:exported="false" android:taskAffinity="com.nextvm.vt.p4.s03" android:launchMode="standard" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name="com.nextvm.app.stub.P4$Standard04" android:process=":p4" android:exported="false" android:taskAffinity="com.nextvm.vt.p4.s04" android:launchMode="standard" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name="com.nextvm.app.stub.P4$SingleTop00" android:process=":p4" android:exported="false" android:taskAffinity="com.nextvm.vt.p4.st00" android:launchMode="singleTop" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name="com.nextvm.app.stub.P4$SingleTop01" android:process=":p4" android:exported="false" android:taskAffinity="com.nextvm.vt.p4.st01" android:launchMode="singleTop" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name="com.nextvm.app.stub.P4$SingleTask00" android:process=":p4" android:exported="false" android:taskAffinity="com.nextvm.vt.p4.stk00" android:launchMode="singleTask" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name="com.nextvm.app.stub.P4$SingleTask01" android:process=":p4" android:exported="false" android:taskAffinity="com.nextvm.vt.p4.stk01" android:launchMode="singleTask" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name="com.nextvm.app.stub.P4$SingleInstance00" android:process=":p4" android:exported="false" android:taskAffinity="com.nextvm.vt.p4.si00" android:launchMode="singleInstance" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <service android:name="com.nextvm.app.stub.P4$S00" android:process=":p4" android:exported="false" />
+        <service android:name="com.nextvm.app.stub.P4$S01" android:process=":p4" android:exported="false" />
+        <service android:name="com.nextvm.app.stub.P4$S02" android:process=":p4" android:exported="false" />
+        <service android:name="com.nextvm.app.stub.P4$S03" android:process=":p4" android:exported="false" />
+        <service android:name="com.nextvm.app.stub.P4$S04" android:process=":p4" android:exported="false" />
+        <provider android:name="com.nextvm.app.stub.P4$CP00" android:process=":p4" android:exported="false" android:authorities="${applicationId}.nextvm.vt.p4.cp00" />
+        <provider android:name="com.nextvm.app.stub.P4$CP01" android:process=":p4" android:exported="false" android:authorities="${applicationId}.nextvm.vt.p4.cp01" />
+        <provider android:name="com.nextvm.app.stub.P4$CP02" android:process=":p4" android:exported="false" android:authorities="${applicationId}.nextvm.vt.p4.cp02" />
+        <receiver android:name="com.nextvm.app.stub.P4$R00" android:process=":p4" android:exported="false" />
+        <receiver android:name="com.nextvm.app.stub.P4$R01" android:process=":p4" android:exported="false" />
+
+        <!-- SLOTS 5-9: Same pattern, abbreviated for maintainability -->
+        <!-- SLOT 5 -->
+        <activity android:name="com.nextvm.app.stub.P5$Standard00" android:process=":p5" android:exported="false" android:taskAffinity="com.nextvm.vt.p5.s00" android:launchMode="standard" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name="com.nextvm.app.stub.P5$Standard01" android:process=":p5" android:exported="false" android:taskAffinity="com.nextvm.vt.p5.s01" android:launchMode="standard" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name="com.nextvm.app.stub.P5$Standard02" android:process=":p5" android:exported="false" android:taskAffinity="com.nextvm.vt.p5.s02" android:launchMode="standard" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name="com.nextvm.app.stub.P5$SingleTop00" android:process=":p5" android:exported="false" android:taskAffinity="com.nextvm.vt.p5.st00" android:launchMode="singleTop" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name="com.nextvm.app.stub.P5$SingleTask00" android:process=":p5" android:exported="false" android:taskAffinity="com.nextvm.vt.p5.stk00" android:launchMode="singleTask" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name="com.nextvm.app.stub.P5$SingleInstance00" android:process=":p5" android:exported="false" android:taskAffinity="com.nextvm.vt.p5.si00" android:launchMode="singleInstance" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <service android:name="com.nextvm.app.stub.P5$S00" android:process=":p5" android:exported="false" />
+        <service android:name="com.nextvm.app.stub.P5$S01" android:process=":p5" android:exported="false" />
+        <service android:name="com.nextvm.app.stub.P5$S02" android:process=":p5" android:exported="false" />
+        <provider android:name="com.nextvm.app.stub.P5$CP00" android:process=":p5" android:exported="false" android:authorities="${applicationId}.nextvm.vt.p5.cp00" />
+        <provider android:name="com.nextvm.app.stub.P5$CP01" android:process=":p5" android:exported="false" android:authorities="${applicationId}.nextvm.vt.p5.cp01" />
+        <receiver android:name="com.nextvm.app.stub.P5$R00" android:process=":p5" android:exported="false" />
+
+        <!-- SLOT 6 -->
+        <activity android:name="com.nextvm.app.stub.P6$Standard00" android:process=":p6" android:exported="false" android:taskAffinity="com.nextvm.vt.p6.s00" android:launchMode="standard" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name="com.nextvm.app.stub.P6$Standard01" android:process=":p6" android:exported="false" android:taskAffinity="com.nextvm.vt.p6.s01" android:launchMode="standard" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name="com.nextvm.app.stub.P6$Standard02" android:process=":p6" android:exported="false" android:taskAffinity="com.nextvm.vt.p6.s02" android:launchMode="standard" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name="com.nextvm.app.stub.P6$SingleTop00" android:process=":p6" android:exported="false" android:taskAffinity="com.nextvm.vt.p6.st00" android:launchMode="singleTop" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name="com.nextvm.app.stub.P6$SingleTask00" android:process=":p6" android:exported="false" android:taskAffinity="com.nextvm.vt.p6.stk00" android:launchMode="singleTask" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name="com.nextvm.app.stub.P6$SingleInstance00" android:process=":p6" android:exported="false" android:taskAffinity="com.nextvm.vt.p6.si00" android:launchMode="singleInstance" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <service android:name="com.nextvm.app.stub.P6$S00" android:process=":p6" android:exported="false" />
+        <service android:name="com.nextvm.app.stub.P6$S01" android:process=":p6" android:exported="false" />
+        <service android:name="com.nextvm.app.stub.P6$S02" android:process=":p6" android:exported="false" />
+        <provider android:name="com.nextvm.app.stub.P6$CP00" android:process=":p6" android:exported="false" android:authorities="${applicationId}.nextvm.vt.p6.cp00" />
+        <provider android:name="com.nextvm.app.stub.P6$CP01" android:process=":p6" android:exported="false" android:authorities="${applicationId}.nextvm.vt.p6.cp01" />
+        <receiver android:name="com.nextvm.app.stub.P6$R00" android:process=":p6" android:exported="false" />
+
+        <!-- SLOT 7 -->
+        <activity android:name="com.nextvm.app.stub.P7$Standard00" android:process=":p7" android:exported="false" android:taskAffinity="com.nextvm.vt.p7.s00" android:launchMode="standard" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name="com.nextvm.app.stub.P7$Standard01" android:process=":p7" android:exported="false" android:taskAffinity="com.nextvm.vt.p7.s01" android:launchMode="standard" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name="com.nextvm.app.stub.P7$Standard02" android:process=":p7" android:exported="false" android:taskAffinity="com.nextvm.vt.p7.s02" android:launchMode="standard" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name="com.nextvm.app.stub.P7$SingleTop00" android:process=":p7" android:exported="false" android:taskAffinity="com.nextvm.vt.p7.st00" android:launchMode="singleTop" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name="com.nextvm.app.stub.P7$SingleTask00" android:process=":p7" android:exported="false" android:taskAffinity="com.nextvm.vt.p7.stk00" android:launchMode="singleTask" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name="com.nextvm.app.stub.P7$SingleInstance00" android:process=":p7" android:exported="false" android:taskAffinity="com.nextvm.vt.p7.si00" android:launchMode="singleInstance" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <service android:name="com.nextvm.app.stub.P7$S00" android:process=":p7" android:exported="false" />
+        <service android:name="com.nextvm.app.stub.P7$S01" android:process=":p7" android:exported="false" />
+        <service android:name="com.nextvm.app.stub.P7$S02" android:process=":p7" android:exported="false" />
+        <provider android:name="com.nextvm.app.stub.P7$CP00" android:process=":p7" android:exported="false" android:authorities="${applicationId}.nextvm.vt.p7.cp00" />
+        <provider android:name="com.nextvm.app.stub.P7$CP01" android:process=":p7" android:exported="false" android:authorities="${applicationId}.nextvm.vt.p7.cp01" />
+        <receiver android:name="com.nextvm.app.stub.P7$R00" android:process=":p7" android:exported="false" />
+
+        <!-- SLOT 8 -->
+        <activity android:name="com.nextvm.app.stub.P8$Standard00" android:process=":p8" android:exported="false" android:taskAffinity="com.nextvm.vt.p8.s00" android:launchMode="standard" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name="com.nextvm.app.stub.P8$Standard01" android:process=":p8" android:exported="false" android:taskAffinity="com.nextvm.vt.p8.s01" android:launchMode="standard" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name="com.nextvm.app.stub.P8$Standard02" android:process=":p8" android:exported="false" android:taskAffinity="com.nextvm.vt.p8.s02" android:launchMode="standard" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name="com.nextvm.app.stub.P8$SingleTop00" android:process=":p8" android:exported="false" android:taskAffinity="com.nextvm.vt.p8.st00" android:launchMode="singleTop" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name="com.nextvm.app.stub.P8$SingleTask00" android:process=":p8" android:exported="false" android:taskAffinity="com.nextvm.vt.p8.stk00" android:launchMode="singleTask" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name="com.nextvm.app.stub.P8$SingleInstance00" android:process=":p8" android:exported="false" android:taskAffinity="com.nextvm.vt.p8.si00" android:launchMode="singleInstance" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <service android:name="com.nextvm.app.stub.P8$S00" android:process=":p8" android:exported="false" />
+        <service android:name="com.nextvm.app.stub.P8$S01" android:process=":p8" android:exported="false" />
+        <service android:name="com.nextvm.app.stub.P8$S02" android:process=":p8" android:exported="false" />
+        <provider android:name="com.nextvm.app.stub.P8$CP00" android:process=":p8" android:exported="false" android:authorities="${applicationId}.nextvm.vt.p8.cp00" />
+        <provider android:name="com.nextvm.app.stub.P8$CP01" android:process=":p8" android:exported="false" android:authorities="${applicationId}.nextvm.vt.p8.cp01" />
+        <receiver android:name="com.nextvm.app.stub.P8$R00" android:process=":p8" android:exported="false" />
+
+        <!-- SLOT 9 -->
+        <activity android:name="com.nextvm.app.stub.P9$Standard00" android:process=":p9" android:exported="false" android:taskAffinity="com.nextvm.vt.p9.s00" android:launchMode="standard" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name="com.nextvm.app.stub.P9$Standard01" android:process=":p9" android:exported="false" android:taskAffinity="com.nextvm.vt.p9.s01" android:launchMode="standard" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name="com.nextvm.app.stub.P9$Standard02" android:process=":p9" android:exported="false" android:taskAffinity="com.nextvm.vt.p9.s02" android:launchMode="standard" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name="com.nextvm.app.stub.P9$SingleTop00" android:process=":p9" android:exported="false" android:taskAffinity="com.nextvm.vt.p9.st00" android:launchMode="singleTop" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name="com.nextvm.app.stub.P9$SingleTask00" android:process=":p9" android:exported="false" android:taskAffinity="com.nextvm.vt.p9.stk00" android:launchMode="singleTask" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name="com.nextvm.app.stub.P9$SingleInstance00" android:process=":p9" android:exported="false" android:taskAffinity="com.nextvm.vt.p9.si00" android:launchMode="singleInstance" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <service android:name="com.nextvm.app.stub.P9$S00" android:process=":p9" android:exported="false" />
+        <service android:name="com.nextvm.app.stub.P9$S01" android:process=":p9" android:exported="false" />
+        <service android:name="com.nextvm.app.stub.P9$S02" android:process=":p9" android:exported="false" />
+        <provider android:name="com.nextvm.app.stub.P9$CP00" android:process=":p9" android:exported="false" android:authorities="${applicationId}.nextvm.vt.p9.cp00" />
+        <provider android:name="com.nextvm.app.stub.P9$CP01" android:process=":p9" android:exported="false" android:authorities="${applicationId}.nextvm.vt.p9.cp01" />
+        <receiver android:name="com.nextvm.app.stub.P9$R00" android:process=":p9" android:exported="false" />
+
     </application>
 </manifest>
 ```
@@ -4712,11 +5274,12 @@ zipStorePath=wrapper/dists
 
 **Repository location:** `app/src/main/res/xml/file_paths.xml`
 
-```xml
+```
 <?xml version="1.0" encoding="utf-8"?>
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
     <files-path name="recordings" path="recordings/" />
     <files-path name="account-media" path="account-media/" />
+    <cache-path name="ai-chat-captures" path="ai-chat/" />
 </paths>
 ```
 
@@ -4743,7 +5306,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -4769,8 +5331,10 @@ internal class AppLockViewModel : ViewModel() {
 
 @Composable
 internal fun AppLockGate(openDb: (String) -> NotesDb, lock: AppLockViewModel = viewModel()) {
-    if (lock.unlocked) ModeApp(openDb = openDb)
-    else AppLockScreen(onUnlock = lock::unlock)
+    NotepadTheme {
+        if (lock.unlocked) ModeApp(openDb = openDb)
+        else AppLockScreen(onUnlock = lock::unlock)
+    }
 }
 
 @Composable
@@ -4783,23 +5347,22 @@ private fun AppLockScreen(onUnlock: (String) -> Boolean) {
         if (onUnlock(pin)) keyboard?.hide() else error = true
         pin = ""
     }
-    MaterialTheme(colorScheme = lightColorScheme(primary = Color(0xFF286A54), surface = Color.White)) {
-        Column(
-            Modifier.fillMaxSize().background(Color(0xFFF7F8F5)).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 36.dp),
+    Column(
+            Modifier.fillMaxSize().background(AppPalette.Background).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 36.dp),
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Surface(shape = RoundedCornerShape(22.dp), color = Color(0xFFEAF4ED), border = BorderStroke(1.dp, Color(0xFFD6E5DB))) {
-                Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.padding(18.dp).size(28.dp), tint = Color(0xFF286A54))
+            Surface(shape = RoundedCornerShape(22.dp), color = AppPalette.AccentContainer, border = BorderStroke(1.dp, AppPalette.Border)) {
+                Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.padding(18.dp).size(28.dp), tint = AppPalette.Accent)
             }
             Spacer(Modifier.height(20.dp))
-            Text("NOTEPAD  /  PRIVATE SPACE", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = Color(0xFF286A54))
+            Text("NOTEPAD  /  PRIVATE SPACE", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = AppPalette.Accent)
             Spacer(Modifier.height(8.dp))
-            Text("Unlock Notepad", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = Color(0xFF19332B))
+            Text("Unlock Notepad", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = AppPalette.TextPrimary)
             Spacer(Modifier.height(8.dp))
-            Text("Enter your four-digit app PIN to continue.", style = MaterialTheme.typography.bodyMedium, color = Color(0xFF5E7069))
+            Text("Enter your four-digit app PIN to continue.", style = MaterialTheme.typography.bodyMedium, color = AppPalette.TextMuted)
             Spacer(Modifier.height(24.dp))
-            Surface(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(22.dp), color = Color.White, border = BorderStroke(1.dp, Color(0xFFD7E5DC))) {
+            Surface(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(22.dp), color = AppPalette.Surface, border = BorderStroke(1.dp, AppPalette.Border)) {
                 Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                     OutlinedTextField(
                         value = pin,
@@ -4815,7 +5378,6 @@ private fun AppLockScreen(onUnlock: (String) -> Boolean) {
                 }
             }
         }
-    }
 }
 ```
 
@@ -4902,7 +5464,7 @@ These additional direct UI and application integration sources are provided to m
 
 **Repository location:** `app/src/main/java/com/zui/notes/ChatUi.kt`
 
-```kotlin
+```
 package com.zui.notes
 
 import androidx.compose.foundation.BorderStroke
@@ -4919,10 +5481,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 
-internal val chatGreen = Color(0xFF286A54)
-internal val chatInk = Color(0xFF1B302B)
-internal val chatMuted = Color(0xFF5F7069)
-internal val chatBorder = Color(0xFFD9E5DE)
+internal val chatGreen = AppPalette.Accent
+internal val chatInk = AppPalette.TextPrimary
+internal val chatMuted = AppPalette.TextMuted
+internal val chatBorder = AppPalette.Border
 
 /** The examples are not a live catalog; users can enter any compatible model ID. */
 internal fun suggestedChatModels(provider: String): List<String> = when (provider) {
@@ -4934,11 +5496,11 @@ internal fun suggestedChatModels(provider: String): List<String> = when (provide
 @Composable
 internal fun ChatWelcome() {
     Column(Modifier.fillMaxWidth().padding(vertical = 36.dp, horizontal = 12.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Surface(color = Color(0xFFE8F2EB), shape = RoundedCornerShape(20.dp), border = BorderStroke(1.dp, chatBorder)) {
+        Surface(color = AppPalette.AccentContainer, shape = RoundedCornerShape(20.dp), border = BorderStroke(1.dp, chatBorder)) {
             Icon(Icons.Default.AutoAwesome, null, Modifier.padding(15.dp).size(26.dp), tint = chatGreen)
         }
         Text("What can I help with?", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = chatInk)
-        Text("Start a conversation below. Your chat stays in memory for this session.", style = MaterialTheme.typography.bodyMedium, color = chatMuted, textAlign = TextAlign.Center)
+        Text("Start a conversation below. Chats are saved on this phone; open History to return to one later.", style = MaterialTheme.typography.bodyMedium, color = chatMuted, textAlign = TextAlign.Center)
     }
 }
 
@@ -4947,7 +5509,7 @@ internal fun ChatBubble(line: ChatLine, onSource: (ChatSource) -> Unit) {
     val user = line.role == "user"
     Row(Modifier.fillMaxWidth(), horizontalArrangement = if (user) Arrangement.End else Arrangement.Start, verticalAlignment = Alignment.Top) {
         if (!user) {
-            Surface(shape = RoundedCornerShape(12.dp), color = Color(0xFFE8F2EB)) {
+            Surface(shape = RoundedCornerShape(12.dp), color = AppPalette.AccentContainer) {
                 Icon(Icons.Default.AutoAwesome, null, Modifier.padding(8.dp).size(18.dp), tint = chatGreen)
             }
             Spacer(Modifier.width(8.dp))
@@ -4955,14 +5517,14 @@ internal fun ChatBubble(line: ChatLine, onSource: (ChatSource) -> Unit) {
         Surface(
             modifier = Modifier.fillMaxWidth(if (user) .88f else 1f),
             shape = RoundedCornerShape(18.dp),
-            color = if (user) Color(0xFFE3F1E8) else Color.White,
-            border = BorderStroke(1.dp, if (user) Color(0xFFCBE2D3) else chatBorder),
+            color = if (user) AppPalette.SurfaceVariant else AppPalette.Surface,
+            border = BorderStroke(1.dp, if (user) AppPalette.Border else chatBorder),
         ) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(if (user) "YOU" else "ASSISTANT", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = chatGreen)
                 Text(line.text, style = MaterialTheme.typography.bodyLarge, color = chatInk)
                 line.attachmentName?.let { name ->
-                    Surface(color = Color(0xFFD8EBDD), shape = RoundedCornerShape(10.dp)) {
+                    Surface(color = AppPalette.AccentContainer, shape = RoundedCornerShape(10.dp)) {
                         Text("Attached: $name", Modifier.padding(horizontal = 9.dp, vertical = 5.dp), style = MaterialTheme.typography.labelSmall, color = chatInk, maxLines = 1)
                     }
                 }
@@ -4977,7 +5539,6 @@ internal fun ChatBubble(line: ChatLine, onSource: (ChatSource) -> Unit) {
         }
     }
 }
-
 ```
 
 ### C.2 Data import/export helpers
@@ -5007,7 +5568,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 @Composable fun DataToolsScreen(notes: NoteDao, calendar: CalendarDao, library: LibraryDao, sessions: SessionDao) {
-    val textMuted = Color(0xFF68716D); val accentColor = Color(0xFF286A54)
+    val textMuted = AppPalette.TextMuted; val accentColor = AppPalette.Accent
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var status by remember { mutableStateOf("") }
@@ -5046,7 +5607,7 @@ import org.json.JSONObject
         Text("LOCAL DATA", color = textMuted, style = MaterialTheme.typography.labelSmall)
         Text("Back up or restore", style = MaterialTheme.typography.headlineSmall)
         Text("Export your notes, calendar, library, drawings and session history as JSON. Restore merges records into this device. Backup files can contain private information.", color = textMuted)
-        Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(20.dp)) { Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Card(colors = CardDefaults.cardColors(containerColor = AppPalette.Surface), shape = RoundedCornerShape(20.dp)) { Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Button(onClick = { exporter.launch("notepad-backup.json") }, modifier = Modifier.fillMaxWidth()) { Icon(Icons.Default.CloudUpload, null); Text("  Export backup") }
             OutlinedButton(onClick = { importer.launch(arrayOf("application/json", "text/*")) }, modifier = Modifier.fillMaxWidth()) { Icon(Icons.Default.CloudDownload, null); Text("  Restore backup") }
         } }
@@ -5083,15 +5644,15 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
-private val modeInk = Color(0xFF19332B)
-private val modeMuted = Color(0xFF5E7069)
-private val modeGreen = Color(0xFF286A54)
-private val modeBorder = Color(0xFFD7E5DC)
+private val modeInk = AppPalette.TextPrimary
+private val modeMuted = AppPalette.TextMuted
+private val modeGreen = AppPalette.Accent
+private val modeBorder = AppPalette.Border
 
 @Composable
 internal fun ModeChooser(onOffline: () -> Unit, onOnline: () -> Unit) {
     Column(
-        Modifier.fillMaxSize().background(Color(0xFFF7F8F5)).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 28.dp),
+        Modifier.fillMaxSize().background(AppPalette.Background).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 28.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -5108,7 +5669,7 @@ internal fun ModeChooser(onOffline: () -> Unit, onOnline: () -> Unit) {
         Text("Choose how you'd like to use Notepad on this device.", style = MaterialTheme.typography.bodyLarge, color = modeMuted)
         ModeOption(Icons.Default.CloudQueue, "ONLINE MODE", "Connected & in sync", "Sign in to sync your account across devices and use AI chat and Telegram reports.", true, "Continue online", onOnline)
         ModeOption(Icons.Default.PhoneAndroid, "OFFLINE MODE", "Just this device", "No account needed. Your notes stay on this device without server backup or sync.", false, "Continue offline", onOffline)
-        Surface(shape = RoundedCornerShape(16.dp), color = Color(0xFFEDF4EF), border = BorderStroke(1.dp, modeBorder)) {
+        Surface(shape = RoundedCornerShape(16.dp), color = AppPalette.AccentContainer, border = BorderStroke(1.dp, modeBorder)) {
             Row(Modifier.fillMaxWidth().padding(14.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Icon(Icons.Default.Lock, null, tint = modeGreen, modifier = Modifier.size(18.dp))
                 Text("Offline and online data are separate. Online requires an approved account; a protected session token enables automatic sign-in. Your password is not saved. Choosing offline clears the saved session and disables phone reports. Offline data can be lost if the app is uninstalled or the device is lost.", style = MaterialTheme.typography.bodySmall, color = modeMuted)
@@ -5120,10 +5681,10 @@ internal fun ModeChooser(onOffline: () -> Unit, onOnline: () -> Unit) {
 
 @Composable
 private fun ModeOption(icon: ImageVector, eyebrow: String, title: String, description: String, primary: Boolean, action: String, onClick: () -> Unit) {
-    Surface(modifier = Modifier.fillMaxWidth(), color = Color.White, shape = RoundedCornerShape(22.dp), border = BorderStroke(1.dp, modeBorder)) {
+    Surface(modifier = Modifier.fillMaxWidth(), color = AppPalette.Surface, shape = RoundedCornerShape(22.dp), border = BorderStroke(1.dp, modeBorder)) {
         Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Surface(color = Color(0xFFEDF5EF), shape = RoundedCornerShape(14.dp)) {
+                Surface(color = AppPalette.SurfaceVariant, shape = RoundedCornerShape(14.dp)) {
                     Icon(icon, null, Modifier.padding(11.dp).size(23.dp), tint = modeGreen)
                 }
                 Column(Modifier.weight(1f)) {
@@ -5163,12 +5724,12 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
-private val settingsInk = Color(0xFF1B302B)
-private val settingsMuted = Color(0xFF5F7069)
-private val settingsGreen = Color(0xFF286A54)
-private val settingsBorder = Color(0xFFD9E5DE)
-private val settingsTint = Color(0xFFF2F7F3)
-private val settingsError = Color(0xFF9D423C)
+private val settingsInk = AppPalette.TextPrimary
+private val settingsMuted = AppPalette.TextMuted
+private val settingsGreen = AppPalette.Accent
+private val settingsBorder = AppPalette.Border
+private val settingsTint = AppPalette.AccentContainer
+private val settingsError = AppPalette.Danger
 
 @Composable
 internal fun SettingsHeader(mode: String, description: String) {
@@ -5193,7 +5754,7 @@ internal fun SettingsBadge(label: String) {
 internal fun SettingsSection(icon: ImageVector, title: String, subtitle: String, content: @Composable ColumnScope.() -> Unit) {
     Surface(
         modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(22.dp),
-        color = Color.White, border = BorderStroke(1.dp, settingsBorder),
+        color = AppPalette.Surface, border = BorderStroke(1.dp, settingsBorder),
     ) {
         Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.Top) {
@@ -5213,7 +5774,7 @@ internal fun SettingsSection(icon: ImageVector, title: String, subtitle: String,
 
 @Composable
 internal fun SettingsInset(content: @Composable ColumnScope.() -> Unit) {
-    Surface(modifier = Modifier.fillMaxWidth(), color = Color(0xFFFAFCFA), shape = RoundedCornerShape(15.dp), border = BorderStroke(1.dp, settingsBorder)) {
+    Surface(modifier = Modifier.fillMaxWidth(), color = AppPalette.SurfaceElevated, shape = RoundedCornerShape(15.dp), border = BorderStroke(1.dp, settingsBorder)) {
         Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
     }
 }
@@ -5227,7 +5788,7 @@ internal fun SettingsBody(text: String) {
 internal fun SettingsStatus(text: String, prominent: Boolean = false) {
     Surface(modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }, shape = RoundedCornerShape(14.dp), color = settingsTint, border = BorderStroke(1.dp, settingsBorder)) {
         Row(Modifier.padding(12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Top) {
-            Icon(Icons.Default.Info, contentDescription = null, tint = if (prominent) Color(0xFF92633C) else settingsGreen, modifier = Modifier.size(18.dp))
+            Icon(Icons.Default.Info, contentDescription = null, tint = if (prominent) AppPalette.Warning else settingsGreen, modifier = Modifier.size(18.dp))
             Text(text, style = MaterialTheme.typography.bodySmall, color = settingsInk, modifier = Modifier.weight(1f))
         }
     }
@@ -5253,7 +5814,7 @@ internal fun SettingsSecondaryButton(label: String, icon: ImageVector, enabled: 
 
 @Composable
 internal fun SettingsDangerButton(label: String, icon: ImageVector, enabled: Boolean = true, onClick: () -> Unit) {
-    OutlinedButton(onClick = onClick, enabled = enabled, modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp), shape = RoundedCornerShape(14.dp), border = BorderStroke(1.dp, Color(0xFFECCFCB)), colors = ButtonDefaults.outlinedButtonColors(contentColor = settingsError)) {
+    OutlinedButton(onClick = onClick, enabled = enabled, modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp), shape = RoundedCornerShape(14.dp), border = BorderStroke(1.dp, AppPalette.Danger.copy(alpha = 0.55f)), colors = ButtonDefaults.outlinedButtonColors(contentColor = settingsError)) {
         Icon(icon, contentDescription = null, modifier = Modifier.size(19.dp))
         Spacer(Modifier.width(9.dp))
         Text(label, fontWeight = FontWeight.SemiBold)
@@ -5388,11 +5949,11 @@ jobs:
           echo "ANDROID_HOME=$ANDROID_HOME"
           sdkmanager --version
           yes | sdkmanager --licenses
-          sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+          sdkmanager 'platforms;android-35' 'build-tools;35.0.0' 'ndk;27.1.12297006' 'cmake;3.22.1'
       - name: Run unit tests and assemble debug APK
         run: |
           set -o pipefail
-          ./gradlew testDebugUnitTest assembleDebug --stacktrace --console=plain 2>&1 | tee build.log
+          ./gradlew testDebugUnitTest assembleDebug assembleDebugAndroidTest :core:virtualization:testDebugUnitTest --stacktrace --console=plain 2>&1 | tee build.log
       - name: Surface compiler diagnostics
         if: failure()
         run: |
@@ -5416,6 +5977,868 @@ jobs:
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 14
+```
+
+### C.10 Shared dark Material theme
+
+**Repository location:** `app/src/main/java/com/zui/notes/AppTheme.kt`
+
+```kotlin
+package com.zui.notes
+
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.graphics.Color
+
+internal object AppPalette {
+    val Background = Color(0xFF0A0D0B)
+    val Surface = Color(0xFF131916)
+    val SurfaceElevated = Color(0xFF1B241F)
+    val SurfaceVariant = Color(0xFF26312B)
+    val Border = Color(0xFF334239)
+    val TextPrimary = Color(0xFFE6EEE8)
+    val TextMuted = Color(0xFFAAB7AE)
+    val Accent = Color(0xFF8DD6A8)
+    val AccentContainer = Color(0xFF1D3A2A)
+    val OnAccent = Color(0xFF092113)
+    val Danger = Color(0xFFFFB4AB)
+    val DangerContainer = Color(0xFF5A2420)
+    val Warning = Color(0xFFFFD08A)
+    val WarningContainer = Color(0xFF3B2D18)
+}
+
+private val NotepadDarkScheme = darkColorScheme(
+    primary = AppPalette.Accent,
+    onPrimary = AppPalette.OnAccent,
+    primaryContainer = AppPalette.AccentContainer,
+    onPrimaryContainer = AppPalette.TextPrimary,
+    secondary = Color(0xFFB7CCBD),
+    onSecondary = Color(0xFF20352A),
+    secondaryContainer = Color(0xFF2A4033),
+    onSecondaryContainer = AppPalette.TextPrimary,
+    background = AppPalette.Background,
+    onBackground = AppPalette.TextPrimary,
+    surface = AppPalette.Surface,
+    onSurface = AppPalette.TextPrimary,
+    surfaceVariant = AppPalette.SurfaceVariant,
+    onSurfaceVariant = AppPalette.TextMuted,
+    outline = AppPalette.Border,
+    error = AppPalette.Danger,
+    onError = Color(0xFF690005),
+    errorContainer = AppPalette.DangerContainer,
+    onErrorContainer = Color(0xFFFFDAD6),
+)
+
+@Composable
+internal fun NotepadTheme(content: @Composable () -> Unit) {
+    MaterialTheme(colorScheme = NotepadDarkScheme, content = content)
+}
+```
+
+### C.11 Zenith Room entity, data model and bounded JSON codec
+
+**Repository location:** `app/src/main/java/com/zui/notes/ZenithModels.kt`
+
+```kotlin
+package com.zui.notes
+
+import androidx.room.Dao
+import androidx.room.Entity
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.PrimaryKey
+import androidx.room.Query
+import org.json.JSONArray
+import org.json.JSONObject
+import java.time.LocalDate
+import java.util.UUID
+
+internal const val ZENITH_STATE_KEY = "zenith-local-v1"
+
+@Entity(tableName = "zenith_state")
+data class ZenithStateEntity(
+    @PrimaryKey val key: String = ZENITH_STATE_KEY,
+    val json: String,
+    val updatedAt: Long = System.currentTimeMillis(),
+)
+
+@Dao
+interface ZenithStateDao {
+    @Query("SELECT * FROM zenith_state WHERE `key`=:key") suspend fun get(key: String): ZenithStateEntity?
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun put(value: ZenithStateEntity)
+}
+
+internal data class ZenithTrackDefinition(
+    val key: String,
+    val label: String,
+    val mode: String,
+    val points: Int,
+    val color: String,
+)
+
+internal data class ZenithTrackProgress(
+    val value: Int = 0,
+    val done: Int = 0,
+    val total: Int = 0,
+)
+
+internal data class ZenithTopic(
+    val id: String = UUID.randomUUID().toString(),
+    val subject: String,
+    val name: String,
+    val tracks: Map<String, ZenithTrackProgress> = emptyMap(),
+    val emergency: Boolean = false,
+    val notes: String = "",
+    val revisionStage: Int = 0,
+    val lastReviewedAt: String? = null,
+    val nextReviewAt: String? = null,
+)
+
+internal data class ZenithData(
+    val topics: List<ZenithTopic>,
+    val attendance: Set<String>,
+    val tracks: List<ZenithTrackDefinition>,
+    val intervalsDays: List<Int> = listOf(1, 3, 7, 15, 30),
+    val dailyClasses: Int = 5,
+    val revisionEnabled: Boolean = true,
+    val classesByDate: Map<String, Int> = emptyMap(),
+)
+
+private const val STARTER_TOPICS_JSON = """{"Physics":["Units and Measurements","Kinematics","Laws of Motion","Work, Energy and Power","System of Particles and Rotational Motion","Gravitation","Mechanical Properties of Solids","Mechanical Properties of Fluids","Thermal Properties of Matter","Thermodynamics","Kinetic Theory of Gases","Oscillations","Waves","Electrostatics","Current Electricity","Moving Charges and Magnetism","Magnetism and Matter","Electromagnetic Induction","Alternating Current","Electromagnetic Waves","Ray Optics and Optical Instruments","Wave Optics","Dual Nature of Radiation and Matter","Atoms","Nuclei","Semiconductor Electronics"],"Chemistry":["Some Basic Concepts of Chemistry","Structure of Atom","Classification of Elements and Periodicity","Chemical Bonding and Molecular Structure","States of Matter","Chemical Thermodynamics","Equilibrium","Redox Reactions","Hydrogen","The s-Block Elements","The p-Block Elements (Groups 13 & 14)","Organic Chemistry — Basic Principles","Hydrocarbons","Solid State","Solutions","Electrochemistry","Chemical Kinetics","Surface Chemistry","General Principles of Isolation of Elements","The p-Block Elements (Groups 15-18)","The d and f Block Elements","Coordination Compounds","Haloalkanes and Haloarenes","Alcohols, Phenols and Ethers","Aldehydes, Ketones and Carboxylic Acids","Amines","Biomolecules","Polymers","Chemistry in Everyday Life"],"Maths":["Sets, Relations and Functions","Complex Numbers and Quadratic Equations","Sequences and Series","Permutations and Combinations","Binomial Theorem","Matrices and Determinants","Straight Lines","Circles","Conic Sections","Limits, Continuity and Differentiability","Differentiation","Application of Derivatives","Integrals","Application of Integrals","Differential Equations","Vector Algebra","Three Dimensional Geometry","Probability","Statistics","Trigonometric Functions","Inverse Trigonometric Functions"]}"""
+
+internal fun defaultZenithData(): ZenithData {
+    val definitions = listOf(
+        ZenithTrackDefinition("Classes", "Classes", "sessions", 1, "#7BA5F0"),
+        ZenithTrackDefinition("OneShot", "One Shot", "progress", 2, "#6ECB94"),
+        ZenithTrackDefinition("WB", "WB", "progress", 4, "#E0B558"),
+        ZenithTrackDefinition("Keam", "KEAM", "progress", 6, "#E387B0"),
+        ZenithTrackDefinition("JEE", "JEE", "progress", 6, "#A98FE8"),
+    )
+    val subjects = JSONObject(STARTER_TOPICS_JSON)
+    val topics = mutableListOf<ZenithTopic>()
+    var index = 0
+    for (subject in listOf("Physics", "Chemistry", "Maths")) {
+        val names = subjects.optJSONArray(subject) ?: JSONArray()
+        for (i in 0 until names.length()) {
+            val trackProgress = definitions.associate { it.key to ZenithTrackProgress() }
+            topics += ZenithTopic(id = "starter-${++index}", subject = subject, name = names.getString(i), tracks = trackProgress)
+        }
+    }
+    return ZenithData(topics = topics, attendance = emptySet(), tracks = definitions)
+}
+
+internal fun encodeZenithData(value: ZenithData): String {
+    val tracks = JSONArray().apply { value.tracks.forEach { put(JSONObject().put("key", it.key).put("label", it.label).put("mode", it.mode).put("points", it.points).put("color", it.color)) } }
+    val topics = JSONArray().apply {
+        value.topics.forEach { topic ->
+            val progress = JSONObject().apply { topic.tracks.forEach { (key, item) -> put(key, JSONObject().put("value", item.value).put("done", item.done).put("total", item.total)) } }
+            put(JSONObject().put("id", topic.id).put("subject", topic.subject).put("name", topic.name).put("tracks", progress)
+                .put("emergency", topic.emergency).put("notes", topic.notes).put("revisionStage", topic.revisionStage)
+                .put("lastReviewedAt", topic.lastReviewedAt).put("nextReviewAt", topic.nextReviewAt))
+        }
+    }
+    val classesByDate = JSONObject().apply {
+        value.classesByDate.filterKeys(::validZenithDate).toSortedMap().entries.toList().takeLast(4000)
+            .forEach { (date, count) -> put(date, count.coerceIn(0, 100)) }
+    }
+    return JSONObject().put("version", 1).put("topics", topics).put("attendance", JSONArray(value.attendance.filter(::validZenithDate).sortedDescending().take(4000)))
+        .put("classesByDate", classesByDate).put("tracks", tracks).put("intervalsDays", JSONArray(value.intervalsDays))
+        .put("dailyClasses", value.dailyClasses).put("revisionEnabled", value.revisionEnabled).toString()
+}
+
+internal fun decodeZenithData(json: String): ZenithData {
+    require(json.length <= 4 * 1024 * 1024) { "Zenith data is too large to load safely." }
+    val root = JSONObject(json)
+    require(root.optInt("version") == 1) { "Unsupported Zenith data version." }
+    val defaults = defaultZenithData()
+    val trackArray = root.optJSONArray("tracks") ?: JSONArray()
+    val definitions = (0 until minOf(trackArray.length(), 20)).mapNotNull { i ->
+        val obj = trackArray.optJSONObject(i) ?: return@mapNotNull null
+        val key = obj.optString("key").takeIf { it.matches(Regex("[A-Za-z0-9_-]{1,40}")) } ?: return@mapNotNull null
+        val mode = obj.optString("mode").takeIf { it == "sessions" || it == "progress" } ?: "progress"
+        ZenithTrackDefinition(key, obj.optString("label").take(48).ifBlank { key }, mode, obj.optInt("points").coerceIn(0, 100), obj.optString("color").takeIf { it.matches(Regex("#[0-9A-Fa-f]{6}")) } ?: "#8AD1A6")
+    }.distinctBy { it.key }.ifEmpty { defaults.tracks }
+    val topicArray = root.optJSONArray("topics") ?: throw IllegalArgumentException("Zenith topic list is missing.")
+    require(topicArray.length() <= 500) { "Too many Zenith topics." }
+    val topics = (0 until topicArray.length()).mapNotNull { i ->
+        val obj = topicArray.optJSONObject(i) ?: return@mapNotNull null
+        val id = obj.optString("id").takeIf { it.matches(Regex("[A-Za-z0-9_-]{1,64}")) } ?: return@mapNotNull null
+        val subject = obj.optString("subject").trim().take(48).ifBlank { "Other" }
+        val name = obj.optString("name").trim().take(120).ifBlank { return@mapNotNull null }
+        val rawProgress = obj.optJSONObject("tracks") ?: JSONObject()
+        val progress = definitions.associate { definition ->
+            val part = rawProgress.optJSONObject(definition.key) ?: JSONObject()
+            val value = part.optInt("value").coerceIn(0, 100).let { (it / 20) * 20 }
+            val total = part.optInt("total").coerceIn(0, 10000)
+            val done = part.optInt("done").coerceIn(0, total)
+            definition.key to ZenithTrackProgress(value, done, total)
+        }
+        val last = obj.optString("lastReviewedAt").takeIf { it != "null" && validZenithDate(it) }
+        val next = obj.optString("nextReviewAt").takeIf { it != "null" && validZenithDate(it) }
+        ZenithTopic(id, subject, name, progress, obj.optBoolean("emergency"), obj.optString("notes").take(4000), obj.optInt("revisionStage").coerceIn(0, 30), last, next)
+    }.distinctBy { it.id }
+    val attendanceArray = root.optJSONArray("attendance") ?: JSONArray()
+    val attendance = (0 until minOf(attendanceArray.length(), 10000)).mapNotNull { attendanceArray.optString(it).takeIf(::validZenithDate) }.distinct().sortedDescending().take(4000).toSet()
+    val rawClassCounts = root.optJSONObject("classesByDate") ?: JSONObject()
+    val countKeys = rawClassCounts.keys()
+    val parsedCounts = mutableMapOf<String, Int>()
+    while (countKeys.hasNext()) {
+        val date = countKeys.next()
+        if (validZenithDate(date)) parsedCounts[date] = rawClassCounts.optInt(date).coerceIn(0, 100)
+    }
+    val classCounts = parsedCounts.toSortedMap().entries.toList().takeLast(4000).associate { it.toPair() }
+    val intervals = root.optJSONArray("intervalsDays")?.let { a -> (0 until minOf(a.length(), 12)).map { a.optInt(it).coerceIn(1, 365) }.distinct().sorted() }.orEmpty().ifEmpty { listOf(1, 3, 7, 15, 30) }
+    return ZenithData(topics, attendance, definitions, intervals, root.optInt("dailyClasses", 5).coerceIn(1, 20), root.optBoolean("revisionEnabled", true), classCounts)
+}
+
+internal fun validZenithDate(value: String): Boolean = try {
+    Regex("^[0-9]{4}-[0-9]{2}-[0-9]{2}$").matches(value) && LocalDate.parse(value).toString() == value
+} catch (_: Exception) { false }
+```
+
+### C.12 Zenith progress, revision and streak policy
+
+**Repository location:** `app/src/main/java/com/zui/notes/ZenithPolicy.kt`
+
+```kotlin
+package com.zui.notes
+
+import java.time.LocalDate
+import java.time.temporal.ChronoUnit
+
+internal fun zenithTrackPercent(track: ZenithTrackProgress, mode: String): Int = if (mode == "sessions") {
+    if (track.total <= 0) 0 else ((track.done.coerceIn(0, track.total) * 100.0) / track.total).toInt().coerceIn(0, 100)
+} else track.value.coerceIn(0, 100)
+
+internal fun zenithTopicPercent(topic: ZenithTopic, definitions: List<ZenithTrackDefinition>): Int {
+    if (definitions.isEmpty()) return 0
+    return definitions.map { definition -> zenithTrackPercent(topic.tracks[definition.key] ?: ZenithTrackProgress(), definition.mode) }.average().toInt()
+}
+
+internal fun zenithTopicStatus(topic: ZenithTopic, definitions: List<ZenithTrackDefinition>): String {
+    if (definitions.isEmpty()) return "not-started"
+    val values = definitions.map { zenithTrackPercent(topic.tracks[it.key] ?: ZenithTrackProgress(), it.mode) }
+    return when {
+        values.all { it >= 100 } -> "done"
+        values.all { it == 0 } -> "not-started"
+        else -> "in-progress"
+    }
+}
+
+internal fun setZenithTopicStatus(topic: ZenithTopic, status: String, definitions: List<ZenithTrackDefinition>): ZenithTopic {
+    require(status in setOf("done", "in-progress", "not-started"))
+    val updated = topic.copy(tracks = topic.tracks.toMutableMap().apply {
+        definitions.forEach { definition ->
+            val old = get(definition.key) ?: ZenithTrackProgress()
+            put(definition.key, when (status) {
+                "done" -> if (definition.mode == "sessions") {
+                    val total = maxOf(1, old.total, old.done)
+                    old.copy(done = total, total = total)
+                } else old.copy(value = 100)
+                "not-started" -> if (definition.mode == "sessions") old.copy(done = 0) else old.copy(value = 0)
+                else -> if (definition.mode == "sessions") {
+                    if (old.total > 0 && (old.done == 0 || old.done >= old.total)) old.copy(done = maxOf(1, old.total / 2)) else old
+                } else if (old.value == 0) old.copy(value = 60) else old
+            })
+        }
+    })
+    return updated
+}
+
+internal fun zenithPoints(topic: ZenithTopic, definitions: List<ZenithTrackDefinition>): Int = definitions.sumOf { definition ->
+    val progress = topic.tracks[definition.key] ?: ZenithTrackProgress()
+    if (definition.mode == "sessions") progress.done.coerceAtLeast(0) * definition.points.coerceAtLeast(0)
+    else (progress.value.coerceIn(0, 100) / 20) * definition.points.coerceAtLeast(0)
+}
+
+internal fun zenithLevel(points: Int): String = when {
+    points >= 3200 -> "Zenith"
+    points >= 2000 -> "Ascendant"
+    points >= 1200 -> "Formidable"
+    points >= 700 -> "Relentless"
+    points >= 350 -> "Focused"
+    points >= 150 -> "Awakening"
+    points >= 50 -> "Stirring"
+    else -> "Dormant"
+}
+
+internal fun firstZenithReview(topic: ZenithTopic, today: LocalDate, intervalsDays: List<Int>, enabled: Boolean, definitions: List<ZenithTrackDefinition>): ZenithTopic {
+    if (!enabled || intervalsDays.isEmpty() || zenithTopicStatus(topic, definitions) != "done") return topic
+    return topic.copy(revisionStage = 0, lastReviewedAt = today.toString(), nextReviewAt = today.plusDays(intervalsDays.first().coerceIn(1, 365).toLong()).toString())
+}
+
+internal fun advanceZenithReview(topic: ZenithTopic, today: LocalDate, intervalsDays: List<Int>): ZenithTopic {
+    if (intervalsDays.isEmpty()) return topic
+    val stage = topic.revisionStage + 1
+    return if (stage >= intervalsDays.size) topic.copy(revisionStage = intervalsDays.size, lastReviewedAt = today.toString(), nextReviewAt = null)
+    else topic.copy(revisionStage = stage, lastReviewedAt = today.toString(), nextReviewAt = today.plusDays(intervalsDays[stage].coerceIn(1, 365).toLong()).toString())
+}
+
+internal fun isZenithReviewDue(topic: ZenithTopic, today: LocalDate, definitions: List<ZenithTrackDefinition>): Boolean =
+    topic.nextReviewAt?.let { validZenithDate(it) && LocalDate.parse(it) <= today } == true && zenithTopicStatus(topic, definitions) == "done"
+
+internal fun zenithStudyStreak(attendance: Set<String>, today: LocalDate): Int {
+    val dates = attendance.filter(::validZenithDate).map { LocalDate.parse(it) }.toSet()
+    var cursor = when {
+        today in dates -> today
+        today.minusDays(1) in dates -> today.minusDays(1)
+        else -> return 0
+    }
+    var count = 0
+    while (cursor in dates) {
+        count++
+        cursor = cursor.minusDays(1)
+    }
+    return count
+}
+
+internal fun zenithDaysAway(date: String, today: LocalDate): Long? =
+    if (!validZenithDate(date)) null else ChronoUnit.DAYS.between(today, LocalDate.parse(date))
+```
+
+### C.13 Native local Zenith UI
+
+**Repository location:** `app/src/main/java/com/zui/notes/ZenithScreen.kt`
+
+```kotlin
+package com.zui.notes
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.LocalFireDepartment
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.School
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
+import java.util.UUID
+
+private val zenithPages = listOf("Dashboard", "All Topics", "Emergency", "Revision", "Settings")
+private val zenithSubjects = listOf("Physics", "Chemistry", "Maths", "Other")
+
+@Composable
+internal fun ZenithScreen(dao: ZenithStateDao, ownerScope: CoroutineScope) {
+    val scope = ownerScope
+    val writeMutex = remember(dao) { Mutex() }
+    var data by remember(dao) { mutableStateOf<ZenithData?>(null) }
+    var page by remember(dao) { mutableStateOf("Dashboard") }
+    var query by remember(dao) { mutableStateOf("") }
+    var selectedSubject by remember(dao) { mutableStateOf("All") }
+    var topicDialog by remember { mutableStateOf<ZenithTopic?>(null) }
+    var addTopic by remember { mutableStateOf(false) }
+    var deleteTopic by remember { mutableStateOf<ZenithTopic?>(null) }
+    var status by remember(dao) { mutableStateOf("") }
+
+    LaunchedEffect(dao) {
+        try {
+            val saved = dao.get(ZENITH_STATE_KEY)
+            val loaded = saved?.let { decodeZenithData(it.json) } ?: defaultZenithData()
+            if (saved == null) dao.put(ZenithStateEntity(json = encodeZenithData(loaded)))
+            data = loaded
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) {
+            val defaults = defaultZenithData()
+            data = defaults
+            status = "Could not read stored Zenith progress. A fresh local starter set is shown; existing saved data was left untouched."
+        }
+    }
+
+    fun save(next: ZenithData) {
+        data = next
+        status = "Saved on this device. Zenith progress is not uploaded or synced."
+        scope.launch {
+            try {
+                writeMutex.withLock {
+                    val latest = data ?: next
+                    dao.put(ZenithStateEntity(json = encodeZenithData(latest)))
+                }
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { status = "Could not save Zenith progress. Keep the app open and try again." }
+        }
+    }
+
+    fun changeTopic(updated: ZenithTopic) {
+        val current = data ?: return
+        val original = current.topics.firstOrNull { it.id == updated.id } ?: return
+        val oldStatus = zenithTopicStatus(original, current.tracks)
+        val newStatus = zenithTopicStatus(updated, current.tracks)
+        val reviewed = if (oldStatus != "done" && newStatus == "done")
+            firstZenithReview(updated, LocalDate.now(), current.intervalsDays, current.revisionEnabled, current.tracks)
+        else updated
+        save(current.copy(topics = current.topics.map { if (it.id == reviewed.id) reviewed else it }))
+    }
+
+    val current = data
+    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            zenithPages.forEach { label ->
+                FilterChip(selected = page == label, onClick = { page = label }, label = { Text(label) },
+                    leadingIcon = if (label == "Dashboard") ({ Icon(Icons.Default.School, null, Modifier.size(16.dp)) }) else null)
+            }
+        }
+        if (current == null) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = AppPalette.Accent) }
+        } else {
+            when (page) {
+                "Dashboard" -> ZenithDashboard(current, onCheckIn = {
+                    val today = LocalDate.now().toString()
+                    if (today !in current.attendance) {
+                        val attendance = (current.attendance + today).filter(::validZenithDate).sortedDescending().take(4000).toSet()
+                        save(current.copy(attendance = attendance))
+                    }
+                }, onClassCountChange = { count ->
+                    val today = LocalDate.now().toString()
+                    val counts = (current.classesByDate + (today to count.coerceIn(0, 100))).toSortedMap().entries.toList().takeLast(4000).associate { it.key to it.value }
+                    val attendance = if (count > (current.classesByDate[today] ?: 0)) (current.attendance + today).filter(::validZenithDate).sortedDescending().take(4000).toSet() else current.attendance
+                    save(current.copy(classesByDate = counts, attendance = attendance))
+                }, onOpenRevision = { page = "Revision" }, onOpenTopics = { page = "All Topics" })
+                "Settings" -> ZenithSettings(current, onChange = ::save)
+                else -> {
+            val visibleTopics = when (page) {
+                "Emergency" -> current.topics.filter { it.emergency }
+                "Revision" -> if (current.revisionEnabled) current.topics.filter { it.nextReviewAt != null && zenithTopicStatus(it, current.tracks) == "done" }.sortedBy { it.nextReviewAt } else emptyList()
+                else -> current.topics
+            }.filter { (selectedSubject == "All" || it.subject == selectedSubject) && (query.isBlank() || (it.name + " " + it.subject).contains(query, true)) }
+                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(when (page) { "All Topics" -> "All topics"; "Emergency" -> "Emergency topics"; else -> "Revision queue" }, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                                Text("${visibleTopics.size} topics · stored locally", style = MaterialTheme.typography.bodySmall, color = AppPalette.TextMuted)
+                            }
+                            if (page != "Revision") IconButton(enabled = current.topics.size < 500, onClick = { addTopic = true }) { Icon(Icons.Default.Add, "Add topic", tint = AppPalette.Accent) }
+                        }
+                        if (current.topics.size >= 500 && page != "Revision") Text("Topic limit reached (500). Delete a topic before adding another.", color = AppPalette.Warning, style = MaterialTheme.typography.bodySmall)
+                        OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), singleLine = true, placeholder = { Text("Search topics") }, leadingIcon = { Icon(Icons.Default.Search, null) })
+                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            (listOf("All") + zenithSubjects.filter { subject -> current.topics.any { it.subject == subject } }).forEach { subject ->
+                                FilterChip(selected = selectedSubject == subject, onClick = { selectedSubject = subject }, label = { Text(subject) })
+                            }
+                        }
+                        if (visibleTopics.isEmpty()) {
+                            ZenithEmptyState(
+                                title = when (page) { "Emergency" -> "Nothing marked urgent"; "Revision" -> "Revision queue is clear"; else -> "No topics found" },
+                                detail = if (page == "Revision" && !current.revisionEnabled) "Turn on spaced revision in Zenith settings to build your review queue." else if (page == "Revision") "Complete a topic to schedule your first spaced review." else "Add a topic or change the search filter.",
+                            )
+                        } else LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 18.dp)) {
+                            if (selectedSubject == "All" && query.isBlank() && page == "All Topics") {
+                                zenithSubjects.filter { subject -> visibleTopics.any { it.subject == subject } }.forEach { subject ->
+                                    item(key = "subject-$subject") { Text(subject.uppercase(), Modifier.padding(top = 10.dp, start = 4.dp), color = AppPalette.Accent, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold) }
+                                    items(visibleTopics.filter { it.subject == subject }, key = { it.id }) { topic ->
+                                        ZenithTopicRow(topic, current.tracks, page, onClick = { topicDialog = topic }, onReview = { changeTopic(advanceZenithReview(topic, LocalDate.now(), current.intervalsDays)) })
+                                    }
+                                }
+                            } else items(visibleTopics, key = { it.id }) { topic ->
+                                ZenithTopicRow(topic, current.tracks, page, onClick = { topicDialog = topic }, onReview = { changeTopic(advanceZenithReview(topic, LocalDate.now(), current.intervalsDays)) })
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (status.isNotBlank()) Text(status, style = MaterialTheme.typography.labelSmall, color = AppPalette.TextMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    }
+
+    if (addTopic) ZenithAddTopicDialog(
+        subjects = (zenithSubjects.filter { it != "Other" } + "Other").distinct(),
+        onDismiss = { addTopic = false },
+        onAdd = { subject, name ->
+            addTopic = false
+            data?.let { source ->
+                if (source.topics.size >= 500) {
+                    status = "Topic limit reached (500). Delete a topic before adding another."
+                } else {
+                    val progress = source.tracks.associate { it.key to ZenithTrackProgress() }
+                    save(source.copy(topics = source.topics + ZenithTopic(id = UUID.randomUUID().toString(), subject = subject, name = name, tracks = progress)))
+                }
+            }
+        },
+    )
+    topicDialog?.let { topic ->
+        val source = data ?: return@let
+        ZenithTopicDialog(
+            topic = topic,
+            tracks = source.tracks,
+            intervals = source.intervalsDays,
+            revisionEnabled = source.revisionEnabled,
+            onDismiss = { topicDialog = null },
+            onSave = { updated -> topicDialog = null; changeTopic(updated) },
+            onDelete = { deleteTopic = topic; topicDialog = null },
+        )
+    }
+    deleteTopic?.let { topic ->
+        AlertDialog(
+            onDismissRequest = { deleteTopic = null },
+            title = { Text("Delete topic?") },
+            text = { Text("Delete ${topic.name} and its local progress? This cannot be undone.") },
+            confirmButton = { TextButton(onClick = {
+                deleteTopic = null
+                data?.let { source -> save(source.copy(topics = source.topics.filterNot { it.id == topic.id })) }
+            }) { Text("Delete", color = AppPalette.Danger) } },
+            dismissButton = { TextButton(onClick = { deleteTopic = null }) { Text("Cancel") } },
+        )
+    }
+}
+
+@Composable
+private fun ZenithDashboard(data: ZenithData, onCheckIn: () -> Unit, onClassCountChange: (Int) -> Unit, onOpenRevision: () -> Unit, onOpenTopics: () -> Unit) {
+    val today = LocalDate.now()
+    val streak = zenithStudyStreak(data.attendance, today)
+    val points = data.topics.sumOf { zenithPoints(it, data.tracks) }
+    val due = if (data.revisionEnabled) data.topics.filter { isZenithReviewDue(it, today, data.tracks) } else emptyList()
+    val complete = data.topics.count { zenithTopicStatus(it, data.tracks) == "done" }
+    val checkedIn = today.toString() in data.attendance
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text("YOUR PREP, IN FOCUS", color = AppPalette.Accent, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+        Text("Zenith dashboard", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+        Text("A private study tracker on this device. It uses your existing Notepad profile; no separate Zenith account or network service.", color = AppPalette.TextMuted, style = MaterialTheme.typography.bodySmall)
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            ZenithStatCard("STREAK", "$streak days", Icons.Default.LocalFireDepartment, Modifier.weight(1f))
+            ZenithStatCard("ZENITH POINTS", points.toString(), Icons.Default.School, Modifier.weight(1f))
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            ZenithStatCard("LEVEL", zenithLevel(points), Icons.Default.CheckCircle, Modifier.weight(1f))
+            ZenithStatCard("COMPLETED", "$complete / ${data.topics.size}", Icons.Default.CheckCircle, Modifier.weight(1f))
+        }
+        Button(onClick = onCheckIn, enabled = !checkedIn, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = AppPalette.Accent, contentColor = AppPalette.OnAccent)) {
+            Icon(Icons.Default.LocalFireDepartment, null); Spacer(Modifier.width(8.dp)); Text(if (checkedIn) "Study check-in complete today" else "Mark today as a study day")
+        }
+        val classesToday = data.classesByDate[today.toString()] ?: 0
+        Surface(Modifier.fillMaxWidth(), color = AppPalette.Surface, shape = RoundedCornerShape(16.dp), border = BorderStroke(1.dp, AppPalette.Border)) {
+            Row(Modifier.padding(horizontal = 14.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("CLASSES TODAY", style = MaterialTheme.typography.labelSmall, color = AppPalette.TextMuted, fontWeight = FontWeight.Bold)
+                    Text("$classesToday / ${data.dailyClasses} target", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                }
+                OutlinedButton(onClick = { onClassCountChange((classesToday - 1).coerceAtLeast(0)) }, enabled = classesToday > 0) { Text("−") }
+                Spacer(Modifier.width(8.dp))
+                OutlinedButton(onClick = { onClassCountChange((classesToday + 1).coerceAtMost(100)) }, enabled = classesToday < 100) { Text("+") }
+            }
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("REVISION DUE", style = MaterialTheme.typography.labelSmall, color = AppPalette.TextMuted, fontWeight = FontWeight.Bold)
+                Text(if (due.isEmpty()) "You are up to date" else "${due.size} topic${if (due.size == 1) "" else "s"} ready to review", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            }
+            TextButton(onClick = onOpenRevision) { Text("Open queue") }
+        }
+        val subjects = data.topics.map { it.subject }.distinct()
+        subjects.forEach { subject ->
+            val group = data.topics.filter { it.subject == subject }
+            val percent = if (group.isEmpty()) 0 else group.map { zenithTopicPercent(it, data.tracks) }.average().toInt()
+            Surface(Modifier.fillMaxWidth(), color = AppPalette.Surface, shape = RoundedCornerShape(16.dp), border = BorderStroke(1.dp, AppPalette.Border)) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(subject, Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+                        Text("$percent% · ${group.size} topics", color = AppPalette.TextMuted, style = MaterialTheme.typography.labelSmall)
+                    }
+                    LinearProgressIndicator(progress = { percent / 100f }, modifier = Modifier.fillMaxWidth(), color = AppPalette.Accent, trackColor = AppPalette.SurfaceVariant)
+                }
+            }
+        }
+        TextButton(onClick = onOpenTopics, modifier = Modifier.align(Alignment.End)) { Text("Browse topics") }
+    }
+}
+
+@Composable
+private fun ZenithStatCard(title: String, value: String, icon: androidx.compose.ui.graphics.vector.ImageVector, modifier: Modifier = Modifier) {
+    Surface(modifier, color = AppPalette.Surface, shape = RoundedCornerShape(16.dp), border = BorderStroke(1.dp, AppPalette.Border)) {
+        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Icon(icon, null, Modifier.size(16.dp), tint = AppPalette.Accent)
+                Text(title, color = AppPalette.TextMuted, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, maxLines = 1)
+            }
+            Text(value, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+@Composable
+private fun ZenithTopicRow(topic: ZenithTopic, tracks: List<ZenithTrackDefinition>, page: String, onClick: () -> Unit, onReview: () -> Unit) {
+    val percent = zenithTopicPercent(topic, tracks)
+    val status = zenithTopicStatus(topic, tracks)
+    val reviewDue = isZenithReviewDue(topic, LocalDate.now(), tracks)
+    Surface(
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
+        color = AppPalette.Surface,
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, if (topic.emergency) AppPalette.Warning.copy(alpha = .55f) else AppPalette.Border),
+    ) {
+        Column(Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(topic.name, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text("${topic.subject} · ${status.replace('-', ' ')}", color = AppPalette.TextMuted, style = MaterialTheme.typography.labelSmall)
+                }
+                if (topic.emergency) Icon(Icons.Default.LocalFireDepartment, "Emergency topic", tint = AppPalette.Warning)
+                if (page == "Revision" && topic.nextReviewAt != null) {
+                    TextButton(onClick = onReview, enabled = reviewDue) { Icon(Icons.Default.Refresh, null); Text(if (reviewDue) "Review" else topic.nextReviewAt) }
+                } else Icon(Icons.Default.Edit, "Edit topic", tint = AppPalette.TextMuted, modifier = Modifier.size(18.dp))
+            }
+            LinearProgressIndicator(progress = { percent / 100f }, modifier = Modifier.fillMaxWidth(), color = AppPalette.Accent, trackColor = AppPalette.SurfaceVariant)
+            if (page == "Revision") Text("${topic.revisionStage + 1} / review cycle · ${topic.lastReviewedAt?.let { "Last reviewed $it" } ?: "Not reviewed yet"}", style = MaterialTheme.typography.labelSmall, color = AppPalette.TextMuted)
+        }
+    }
+}
+
+@Composable
+private fun ZenithSettings(data: ZenithData, onChange: (ZenithData) -> Unit) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text("SETTINGS", color = AppPalette.Accent, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+        Text("Zenith preferences", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+        Surface(Modifier.fillMaxWidth(), color = AppPalette.Surface, shape = RoundedCornerShape(18.dp), border = BorderStroke(1.dp, AppPalette.Border)) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) { Text("Spaced revision", fontWeight = FontWeight.SemiBold); Text("Queue completed topics for review.", color = AppPalette.TextMuted, style = MaterialTheme.typography.bodySmall) }
+                    Switch(checked = data.revisionEnabled, onCheckedChange = { enabled ->
+                        val topics = if (!enabled) data.topics else data.topics.map { topic ->
+                            if (zenithTopicStatus(topic, data.tracks) == "done" && topic.nextReviewAt == null)
+                                firstZenithReview(topic, LocalDate.now(), data.intervalsDays, true, data.tracks)
+                            else topic
+                        }
+                        onChange(data.copy(revisionEnabled = enabled, topics = topics))
+                    })
+                }
+                Text("Review intervals (days)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(1, 3, 7, 15, 30).forEach { interval ->
+                        FilterChip(selected = interval in data.intervalsDays, onClick = {
+                            val updated = if (interval in data.intervalsDays) data.intervalsDays - interval else data.intervalsDays + interval
+                            if (updated.isNotEmpty()) onChange(data.copy(intervalsDays = updated.sorted()))
+                        }, label = { Text("${interval}d") })
+                    }
+                }
+                Text("The app advances each completed topic through the selected intervals after each review.", style = MaterialTheme.typography.bodySmall, color = AppPalette.TextMuted)
+            }
+        }
+        Surface(Modifier.fillMaxWidth(), color = AppPalette.Surface, shape = RoundedCornerShape(18.dp), border = BorderStroke(1.dp, AppPalette.Border)) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Daily classes target", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedButton(onClick = { onChange(data.copy(dailyClasses = (data.dailyClasses - 1).coerceAtLeast(1))) }) { Text("−") }
+                    Text(data.dailyClasses.toString(), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    OutlinedButton(onClick = { onChange(data.copy(dailyClasses = (data.dailyClasses + 1).coerceAtMost(20))) }) { Text("+") }
+                }
+                Text("Study streak and Zenith points are calculated from your local check-ins and topic progress.", style = MaterialTheme.typography.bodySmall, color = AppPalette.TextMuted)
+            }
+        }
+        Surface(Modifier.fillMaxWidth(), color = AppPalette.Surface, shape = RoundedCornerShape(18.dp), border = BorderStroke(1.dp, AppPalette.Border)) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Local storage", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Text("Zenith uses the same selected Notepad profile and Room database. It has no separate login, Node server, or cloud sync. Online account databases are still stored on this device and remain separate from offline mode.", color = AppPalette.TextMuted, style = MaterialTheme.typography.bodySmall)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ZenithAddTopicDialog(subjects: List<String>, onDismiss: () -> Unit, onAdd: (String, String) -> Unit) {
+    var name by remember { mutableStateOf("") }
+    var subject by remember { mutableStateOf(subjects.firstOrNull() ?: "Other") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Add a topic") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(name, { if (it.length <= 120) name = it }, Modifier.fillMaxWidth(), label = { Text("Topic name") }, singleLine = true)
+                Text("Subject", style = MaterialTheme.typography.labelMedium, color = AppPalette.TextMuted)
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    subjects.forEach { option -> FilterChip(selected = subject == option, onClick = { subject = option }, label = { Text(option) }) }
+                }
+            }
+        },
+        confirmButton = { TextButton(enabled = name.isNotBlank(), onClick = { onAdd(subject, name.trim()) }) { Text("Add topic") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+@Composable
+private fun ZenithTopicDialog(
+    topic: ZenithTopic,
+    tracks: List<ZenithTrackDefinition>,
+    intervals: List<Int>,
+    revisionEnabled: Boolean,
+    onDismiss: () -> Unit,
+    onSave: (ZenithTopic) -> Unit,
+    onDelete: () -> Unit,
+) {
+    var draft by remember(topic.id) { mutableStateOf(topic) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(topic.name, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+        text = {
+            Column(Modifier.fillMaxWidth().heightIn(max = 560.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("${topic.subject} · ${zenithTopicPercent(draft, tracks)}%", color = AppPalette.TextMuted, style = MaterialTheme.typography.labelMedium)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Emergency priority", Modifier.weight(1f))
+                    Switch(checked = draft.emergency, onCheckedChange = { draft = draft.copy(emergency = it) })
+                }
+                tracks.forEach { track ->
+                    val progress = draft.tracks[track.key] ?: ZenithTrackProgress()
+                    Text(track.label, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                    if (track.mode == "sessions") {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("Classes complete: ${progress.done} / ${progress.total}", Modifier.weight(1f), color = AppPalette.TextMuted)
+                            OutlinedButton(onClick = { draft = draft.copy(tracks = draft.tracks + (track.key to progress.copy(done = (progress.done - 1).coerceAtLeast(0)))) }) { Text("−") }
+                            OutlinedButton(onClick = {
+                                val total = if (progress.total == 0) 1 else progress.total
+                                draft = draft.copy(tracks = draft.tracks + (track.key to progress.copy(done = (progress.done + 1).coerceAtMost(total), total = total)))
+                            }) { Text("+") }
+                        }
+                        OutlinedTextField(
+                            value = if (progress.total == 0) "" else progress.total.toString(),
+                            onValueChange = { value ->
+                                val total = value.filter(Char::isDigit).take(4).toIntOrNull()?.coerceAtLeast(progress.done) ?: 0
+                                draft = draft.copy(tracks = draft.tracks + (track.key to progress.copy(total = total, done = progress.done.coerceAtMost(total))))
+                            },
+                            label = { Text("Total classes (optional)") }, singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        )
+                    } else {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Slider(
+                                value = progress.value.toFloat(),
+                                onValueChange = { value -> draft = draft.copy(tracks = draft.tracks + (track.key to progress.copy(value = value.toInt()))) },
+                                valueRange = 0f..100f, steps = 4, modifier = Modifier.weight(1f),
+                            )
+                            Text("${progress.value}%", modifier = Modifier.width(42.dp), color = AppPalette.TextMuted, style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
+                OutlinedTextField(draft.notes, { if (it.length <= 4000) draft = draft.copy(notes = it) }, Modifier.fillMaxWidth(), label = { Text("Notes / weak spots / page references") }, minLines = 2, maxLines = 5)
+                if (zenithTopicStatus(draft, tracks) == "done" && revisionEnabled) {
+                    val next = draft.nextReviewAt?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+                    Text(if (next == null) "No upcoming review scheduled" else "Next review: ${next.format(DateTimeFormatter.ISO_LOCAL_DATE)}", color = AppPalette.TextMuted, style = MaterialTheme.typography.bodySmall)
+                    Text("Review intervals: ${intervals.joinToString(" → ")} days", color = AppPalette.TextMuted, style = MaterialTheme.typography.labelSmall)
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { onSave(draft) }) { Text("Save") } },
+        dismissButton = {
+            Row {
+                TextButton(onClick = onDelete) { Icon(Icons.Default.DeleteOutline, null, tint = AppPalette.Danger); Text("Delete", color = AppPalette.Danger) }
+                TextButton(onClick = onDismiss) { Text("Cancel") }
+            }
+        },
+    )
+}
+
+@Composable
+private fun ZenithEmptyState(title: String, detail: String) {
+    Surface(Modifier.fillMaxWidth(), color = AppPalette.Surface, shape = RoundedCornerShape(18.dp), border = BorderStroke(1.dp, AppPalette.Border)) {
+        Column(Modifier.padding(22.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Text(detail, color = AppPalette.TextMuted, style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+```
+
+### C.14 Zenith policy regression tests
+
+**Repository location:** `app/src/test/java/com/zui/notes/ZenithPolicyTest.kt`
+
+```kotlin
+package com.zui.notes
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.time.LocalDate
+
+class ZenithPolicyTest {
+    private val tracks = listOf(
+        ZenithTrackDefinition("classes", "Classes", "sessions", 1, "#000000"),
+        ZenithTrackDefinition("practice", "Practice", "progress", 2, "#ffffff"),
+    )
+
+    @Test fun progressAndStatusRespectEveryTrack() {
+        val base = ZenithTopic(subject = "Physics", name = "Motion")
+        assertEquals("not-started", zenithTopicStatus(base, tracks))
+        val inProgress = base.copy(tracks = mapOf("classes" to ZenithTrackProgress(done = 1, total = 4), "practice" to ZenithTrackProgress(value = 60)))
+        assertEquals("in-progress", zenithTopicStatus(inProgress, tracks))
+        assertEquals(42, zenithTopicPercent(inProgress, tracks))
+        val complete = setZenithTopicStatus(base, "done", tracks)
+        assertEquals("done", zenithTopicStatus(complete, tracks))
+        assertEquals(100, zenithTopicPercent(complete, tracks))
+    }
+
+    @Test fun pointsAndLevelsAreDeterministic() {
+        val topic = ZenithTopic(subject = "Maths", name = "Algebra", tracks = mapOf(
+            "classes" to ZenithTrackProgress(done = 3, total = 5),
+            "practice" to ZenithTrackProgress(value = 60),
+        ))
+        assertEquals(9, zenithPoints(topic, tracks))
+        assertEquals("Dormant", zenithLevel(49))
+        assertEquals("Stirring", zenithLevel(50))
+        assertEquals("Zenith", zenithLevel(3200))
+    }
+
+    @Test fun reviewScheduleAdvancesAndFinishes() {
+        val today = LocalDate.parse("2026-12-01")
+        val complete = setZenithTopicStatus(ZenithTopic(subject = "Chemistry", name = "Atoms"), "done", tracks)
+        val first = firstZenithReview(complete, today, listOf(1, 3, 7), true, tracks)
+        assertEquals("2026-12-02", first.nextReviewAt)
+        val second = advanceZenithReview(first, LocalDate.parse(first.nextReviewAt!!), listOf(1, 3, 7))
+        assertEquals("2026-12-05", second.nextReviewAt)
+        val final = advanceZenithReview(advanceZenithReview(second, LocalDate.parse(second.nextReviewAt!!), listOf(1, 3, 7)), LocalDate.parse("2026-12-12"), listOf(1, 3, 7))
+        assertNull(final.nextReviewAt)
+        assertTrue(isZenithReviewDue(first, LocalDate.parse("2026-12-03"), tracks))
+    }
+
+    @Test fun dateValidationRejectsMalformedOrImpossibleDates() {
+        assertTrue(validZenithDate("2026-12-01"))
+        assertFalse(validZenithDate("2026-02-30"))
+        assertFalse(validZenithDate("today"))
+    }
+
+    @Test fun localDataCodecRoundTripsClassCountsAndBoundsBadDates() {
+        val initial = defaultZenithData()
+        val updated = initial.copy(
+            attendance = setOf("2026-12-01", "not-a-date"),
+            classesByDate = mapOf("2026-12-01" to 7, "bad-date" to 9, "2026-12-02" to 500),
+        )
+        val restored = decodeZenithData(encodeZenithData(updated))
+        assertEquals(76, restored.topics.size)
+        assertEquals(setOf("2026-12-01"), restored.attendance)
+        assertEquals(mapOf("2026-12-01" to 7, "2026-12-02" to 100), restored.classesByDate)
+    }
+
+    @Test fun streakAllowsTodayOrYesterdayAndBreaksAtGaps() {
+        val today = LocalDate.parse("2026-12-01")
+        assertEquals(3, zenithStudyStreak(setOf("2026-11-29", "2026-11-30", "2026-12-01", "bad-date"), today))
+        assertEquals(2, zenithStudyStreak(setOf("2026-11-29", "2026-11-30"), today))
+        assertEquals(0, zenithStudyStreak(setOf("2026-11-20"), today))
+    }
+}
 ```
 
 ## Appendix D — Gradle launchers and required binary bootstrap assets

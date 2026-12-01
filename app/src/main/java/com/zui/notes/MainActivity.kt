@@ -1,8 +1,11 @@
 package com.zui.notes
 
 import android.os.Bundle
+import android.app.Activity
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
+import android.provider.MediaStore
 import android.graphics.Bitmap
 import java.io.File
 import java.io.FileOutputStream
@@ -27,6 +30,7 @@ import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.core.view.WindowCompat
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -106,8 +110,8 @@ data class MediaBinding(@PrimaryKey val key: String, val localUri: String, val m
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun put(value: MediaBinding)
     @Query("DELETE FROM media_bindings WHERE `key`=:key") suspend fun delete(key: String)
 }
-@Database(entities = [Note::class, CalendarEntry::class, LibraryItem::class, StudySession::class, SyncBaseline::class, MediaBinding::class], version = 9, exportSchema = true)
-abstract class NotesDb : RoomDatabase() { abstract fun notes(): NoteDao; abstract fun calendar(): CalendarDao; abstract fun library(): LibraryDao; abstract fun sessions(): SessionDao; abstract fun baselines(): SyncBaselineDao; abstract fun mediaBindings(): MediaBindingDao }
+@Database(entities = [Note::class, CalendarEntry::class, LibraryItem::class, StudySession::class, SyncBaseline::class, MediaBinding::class, ZenithStateEntity::class], version = 10, exportSchema = true)
+abstract class NotesDb : RoomDatabase() { abstract fun notes(): NoteDao; abstract fun calendar(): CalendarDao; abstract fun library(): LibraryDao; abstract fun sessions(): SessionDao; abstract fun baselines(): SyncBaselineDao; abstract fun mediaBindings(): MediaBindingDao; abstract fun zenith(): ZenithStateDao }
 private val MIGRATION_1_2 = object : androidx.room.migration.Migration(1, 2) {
     override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
         db.execSQL("CREATE TABLE IF NOT EXISTS calendar_entries (date TEXT NOT NULL, hour INTEGER NOT NULL, text TEXT NOT NULL, PRIMARY KEY(date, hour))")
@@ -146,6 +150,11 @@ private val MIGRATION_8_9 = object : androidx.room.migration.Migration(8, 9) {
         db.execSQL("ALTER TABLE notes ADD COLUMN libraryId TEXT")
     }
 }
+private val MIGRATION_9_10 = object : androidx.room.migration.Migration(9, 10) {
+    override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS zenith_state (`key` TEXT NOT NULL PRIMARY KEY, json TEXT NOT NULL, updatedAt INTEGER NOT NULL)")
+    }
+}
 
 internal fun openNotesDb(context: Context, name: String): NotesDb =
     Room.databaseBuilder(context.applicationContext, NotesDb::class.java, name)
@@ -157,11 +166,17 @@ internal fun openNotesDb(context: Context, name: String): NotesDb =
                 db.execSQL("PRAGMA synchronous=FULL")
             }
         })
-        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9).build()
+        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10).build()
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.statusBarColor = android.graphics.Color.rgb(10, 13, 11)
+        window.navigationBarColor = android.graphics.Color.rgb(10, 13, 11)
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+            isAppearanceLightStatusBars = false
+            isAppearanceLightNavigationBars = false
+        }
         setContent { AppLockGate(openDb = { name -> openNotesDb(applicationContext, name) }) }
     }
 }
@@ -204,9 +219,9 @@ class StudyViewModel : ViewModel() {
     var saving by mutableStateOf(false)
 }
 
-private val ink = Color(0xFF162522)
-private val muted = Color(0xFF68716D)
-private val accent = Color(0xFF286A54)
+private val ink = AppPalette.TextPrimary
+private val muted = AppPalette.TextMuted
+private val accent = AppPalette.Accent
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable fun Notepad(db: NotesDb, online: OnlineSession?, onExit: () -> Unit) {
@@ -247,16 +262,16 @@ private val accent = Color(0xFF286A54)
             }
         }
     }
-    MaterialTheme(colorScheme = lightColorScheme(primary = accent, background = Color(0xFFF7F8F5), surface = Color.White, onSurface = ink)) {
-        Scaffold(containerColor = Color(0xFFF7F8F5), topBar = {
-            Column(Modifier.fillMaxWidth().background(Color(0xFFF7F8F5)).padding(horizontal = 22.dp, vertical = if (tab == "AI Chat") 8.dp else 18.dp)) {
+    NotepadTheme {
+        Scaffold(containerColor = AppPalette.Background, topBar = {
+            Column(Modifier.fillMaxWidth().background(AppPalette.Background).padding(horizontal = 22.dp, vertical = if (tab == "AI Chat") 8.dp else 18.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) { Text("ZUI / NOTEBOOK", color = muted, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold); Text("Notepad", style = if (tab == "AI Chat") MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = ink); if (sync != null && tab != "AI Chat") Text(if (sync.busy) "Syncing…" else if (sync.conflicts.isNotEmpty()) "Sync needs review in Settings" else sync.status, maxLines = 2, color = muted, style = MaterialTheme.typography.labelSmall) }
+                    Column(Modifier.weight(1f)) { Text("ZUI / NOTEBOOK", color = muted, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold); Text(when (tab) { "Zenith" -> "Zenith"; "VM" -> "Virtual apps"; else -> "Notepad" }, style = if (tab in setOf("AI Chat", "Zenith", "VM")) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = ink); if (sync != null && tab !in setOf("AI Chat", "Zenith", "VM")) Text(if (sync.busy) "Syncing…" else if (sync.conflicts.isNotEmpty()) "Sync needs review in Settings" else sync.status, maxLines = 2, color = muted, style = MaterialTheme.typography.labelSmall) }
                     TextButton(onClick = onExit) { Text(if (online == null) "Offline · Exit" else "${online.username} · Exit") }
                 }
                 Spacer(Modifier.height(if (tab == "AI Chat") 4.dp else 16.dp))
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("Notes", "Calendar", "Study", "AI Chat", "Settings").forEach { name -> FilterChip(selected = tab == name, onClick = { tab = name }, label = { Text(name) }, leadingIcon = if (name == "Notes") ({ Icon(Icons.Default.EditNote, null, Modifier.size(18.dp)) }) else null) }
+                    listOf("Notes", "Calendar", "Study", "Zenith", "AI Chat", "VM", "Settings").forEach { name -> FilterChip(selected = tab == name, onClick = { tab = name }, label = { Text(name) }, leadingIcon = when (name) { "Notes" -> ({ Icon(Icons.Default.EditNote, null, Modifier.size(18.dp)) }); "Zenith" -> ({ Icon(Icons.Default.School, null, Modifier.size(18.dp)) }); else -> null }) }
                 }
             }
         }, floatingActionButton = { if (tab == "Notes") FloatingActionButton(onClick = { draft.open(null) }, containerColor = accent, contentColor = Color.White) { Icon(Icons.Default.Add, "New note") } }) { pad ->
@@ -286,7 +301,9 @@ private val accent = Color(0xFF286A54)
                     }
                     "Calendar" -> CalendarScreen(db) { calendarEditing = it }
                     "Study" -> StudyScreen(db, online?.id, viewModel(key = "study-${online?.id ?: "offline"}"))
+                    "Zenith" -> ZenithScreen(db.zenith(), scope)
                     "AI Chat" -> if (online == null) EmptyCard("AI Chat is online only", "Choose online mode and sign in to use your AI keys and web search.") else AiChatScreen(online, chat, scope, secretRestore?.revision ?: 0, onOpenSettings = { tab = "Settings" })
+                    "VM" -> if (android.os.Build.VERSION.SDK_INT >= 26) com.nextvm.core.designsystem.theme.NextVmTheme(darkTheme = true) { com.nextvm.app.NextVmApp() } else EmptyCard("VM requires Android 8 or later", "Notes and other features remain available on this device.")
                     else -> if (online == null || sync == null || secretRestore == null) OfflineSettings() else OnlineSettings(online, sync, secretRestore, db, onExit)
                 }
             }
@@ -350,7 +367,7 @@ private val accent = Color(0xFF286A54)
     }
 }
 
-@Composable private fun EmptyCard(title: String, subtitle: String) { Card(shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = Color.White)) { Column(Modifier.fillMaxWidth().padding(24.dp)) { Text(title, fontWeight = FontWeight.SemiBold); Text(subtitle, color = muted) } } }
+@Composable private fun EmptyCard(title: String, subtitle: String) { Card(shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = AppPalette.Surface)) { Column(Modifier.fillMaxWidth().padding(24.dp)) { Text(title, fontWeight = FontWeight.SemiBold); Text(subtitle, color = muted) } } }
 
 @Composable private fun NoteEditor(draft: NoteDraftViewModel, close: () -> Unit, save: (Note) -> Unit) {
     val context = LocalContext.current
@@ -423,7 +440,7 @@ private fun encodeStrokes(strokes: List<List<Offset>>): String = strokes.joinToS
     AlertDialog(onDismissRequest = onClose, title = { Text("Note drawing") }, text = {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Draw with your finger. The sketch is stored with this note.", color = muted, style = MaterialTheme.typography.bodySmall)
-            Canvas(Modifier.fillMaxWidth().height(280.dp).background(Color.White, RoundedCornerShape(12.dp)).pointerInput(Unit) {
+            Canvas(Modifier.fillMaxWidth().height(280.dp).background(AppPalette.Surface, RoundedCornerShape(12.dp)).pointerInput(Unit) {
                 detectDragGestures(onDragStart = { p -> strokes.add(mutableListOf(Offset(p.x / size.width, p.y / size.height))); revision++ }, onDrag = { change, _ -> change.consume(); strokes.lastOrNull()?.add(Offset((change.position.x / size.width).coerceIn(0f, 1f), (change.position.y / size.height).coerceIn(0f, 1f))); revision++ })
             }) {
                 revision
@@ -453,7 +470,7 @@ private fun encodeStrokes(strokes: List<List<Offset>>): String = strokes.joinToS
     Column {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) { IconButton(onClick = { day-- }) { Icon(Icons.Default.ChevronLeft, "Previous day") }; Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) { Text(if (day == 0) "TODAY" else date, color = muted, style = MaterialTheme.typography.labelSmall); Text(LocalDate.parse(date).format(DateTimeFormatter.ofPattern("EEEE, MMM d")), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold) }; IconButton(onClick = { day++ }) { Icon(Icons.Default.ChevronRight, "Next day") } }
         Text("24-HOUR PLAN     ·     SAVED ON DEVICE", color = muted, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, modifier = Modifier.padding(vertical = 10.dp))
-        LazyColumn { items((0..23).toList()) { h -> Row(Modifier.fillMaxWidth().clickable { selected = h; editingDate = date; original = slots[h]; text = slots[h] ?: ""; error = ""; onEditingChange(true) }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) { Text("%02d:00".format(h), Modifier.width(62.dp), color = muted, style = MaterialTheme.typography.labelMedium); Surface(color = if (slots.containsKey(h)) Color(0xFFEAF2EC) else Color.White, shape = RoundedCornerShape(13.dp), modifier = Modifier.weight(1f)) { Text(slots[h] ?: "Add an entry", Modifier.padding(13.dp), color = if (slots.containsKey(h)) ink else muted) } } } }
+        LazyColumn { items((0..23).toList()) { h -> Row(Modifier.fillMaxWidth().clickable { selected = h; editingDate = date; original = slots[h]; text = slots[h] ?: ""; error = ""; onEditingChange(true) }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) { Text("%02d:00".format(h), Modifier.width(62.dp), color = muted, style = MaterialTheme.typography.labelMedium); Surface(color = if (slots.containsKey(h)) AppPalette.AccentContainer else AppPalette.Surface, shape = RoundedCornerShape(13.dp), modifier = Modifier.weight(1f)) { Text(slots[h] ?: "Add an entry", Modifier.padding(13.dp), color = if (slots.containsKey(h)) ink else muted) } } } }
     }
     if (selected >= 0) AlertDialog(
         onDismissRequest = { if (!saving) { selected = -1; onEditingChange(false) } },
@@ -477,6 +494,13 @@ private fun encodeStrokes(strokes: List<List<Offset>>): String = strokes.joinToS
         }) { Text(if (saving) "Saving…" else "Save") } },
         dismissButton = { TextButton(enabled = !saving, onClick = { selected = -1; onEditingChange(false) }) { Text("Cancel") } },
     )
+}
+
+internal fun buildStudyVideoCaptureIntent(uri: Uri): Intent = Intent(MediaStore.ACTION_VIDEO_CAPTURE).apply {
+    putExtra(MediaStore.EXTRA_OUTPUT, uri)
+    clipData = ClipData.newRawUri("Study video", uri)
+    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+    putExtra(MediaStore.EXTRA_VIDEO_QUALITY, 1)
 }
 
 private fun managedStudyVideoFile(context: Context, uriText: String, accountId: String?): File? {
@@ -509,15 +533,18 @@ private fun deleteManagedStudyVideo(context: Context, uriText: String, accountId
     var title by study::title; var start by study::start; var breakUntil by study::breakUntil
     var recordedVideo by study::recordedVideo; var status by study::status
     var removeVideoSession by remember { mutableStateOf<StudySession?>(null) }
+    var deleteSession by remember { mutableStateOf<StudySession?>(null) }
+    var deletingSession by remember { mutableStateOf(false) }
     var tick by remember { mutableLongStateOf(System.currentTimeMillis()) }; var showBreak by remember { mutableStateOf(false) }
-    val videoCapture = rememberLauncherForActivityResult(ActivityResultContracts.CaptureVideo()) { success ->
+    val videoCapture = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val path = study.pendingVideoPath
-        if (success && study.pendingVideo != null && path != null && File(path).length() > 0L) {
+        val capturedFile = path?.let(::File)
+        if (result.resultCode == Activity.RESULT_OK && study.pendingVideo != null && capturedFile?.isFile == true && capturedFile.length() > 0L) {
             recordedVideo = study.pendingVideo
             status = "Video saved with this study session."
         } else {
-            path?.let { File(it).delete() }
-            status = "Video capture cancelled or no video was saved."
+            capturedFile?.delete()
+            status = if (result.resultCode == Activity.RESULT_CANCELED) "Video capture cancelled." else "Camera did not save a video. Try another camera app or check its permissions."
         }
         study.pendingVideo = null; study.pendingVideoPath = null
     }
@@ -537,14 +564,16 @@ private fun deleteManagedStudyVideo(context: Context, uriText: String, accountId
                 OutlinedButton(onClick = { showBreak = true }, enabled = !onBreak) { Icon(Icons.Default.Coffee, null); Text(" Break") }
                 OutlinedButton(enabled = !study.saving, onClick = {
                     try {
-                        val dir = File(context.filesDir, "recordings").apply { mkdirs() }
+                        val dir = File(context.filesDir, "recordings")
+                        check(dir.isDirectory || dir.mkdirs()) { "Could not create private video storage." }
                         val file = File(dir, "study-${UUID.randomUUID()}.mp4")
+                        check(file.createNewFile()) { "Could not prepare a video file." }
                         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
                         study.pendingVideo = uri.toString(); study.pendingVideoPath = file.absolutePath
-                        videoCapture.launch(uri)
+                        videoCapture.launch(buildStudyVideoCaptureIntent(uri))
                     } catch (_: Exception) {
                         study.pendingVideoPath?.let { File(it).delete() }
-                        study.pendingVideo = null; study.pendingVideoPath = null; status = "Could not launch camera"
+                        study.pendingVideo = null; study.pendingVideoPath = null; status = "Could not open a camera app or prepare private video storage."
                     }
                 }) { Icon(Icons.Default.Videocam, null); Text(" Video") }
                 Button(enabled = !study.saving, onClick = {
@@ -577,13 +606,16 @@ private fun deleteManagedStudyVideo(context: Context, uriText: String, accountId
         if (status.isNotBlank()) Text(status, color = accent, style = MaterialTheme.typography.bodySmall)
         Text("SESSION HISTORY · ${sessions.size}", color = muted, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 8.dp))
         sessions.take(12).forEach { s ->
-            Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(16.dp)) {
+            Card(colors = CardDefaults.cardColors(containerColor = AppPalette.Surface), shape = RoundedCornerShape(16.dp)) {
                 Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     Text(s.title, fontWeight = FontWeight.Bold)
                     Text("${((s.endedAt - s.startedAt).coerceAtLeast(0) / 60000)} min · ${java.text.SimpleDateFormat("MMM d, h:mm a", java.util.Locale.getDefault()).format(java.util.Date(s.startedAt))} · ${s.breakSeconds / 60} min breaks", color = muted, style = MaterialTheme.typography.bodySmall)
                     if (s.videoUri != null) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         TextButton(onClick = { try { context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse(s.videoUri), "video/mp4").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)) } catch (_: Exception) { status = "No video player available" } }) { Icon(Icons.Default.PlayArrow, null); Text("Play video") }
                         TextButton(onClick = { removeVideoSession = s }) { Icon(Icons.Default.DeleteOutline, null); Text("Delete video") }
+                    }
+                    TextButton(enabled = !deletingSession, onClick = { deleteSession = s }) {
+                        Icon(Icons.Default.DeleteOutline, null); Text("Delete session")
                     }
                 }
             }
@@ -625,6 +657,50 @@ private fun deleteManagedStudyVideo(context: Context, uriText: String, accountId
             dismissButton = { TextButton(onClick = { removeVideoSession = null }) { Text("Cancel") } },
         )
     }
+    deleteSession?.let { target ->
+        AlertDialog(
+            onDismissRequest = { if (!deletingSession) deleteSession = null },
+            title = { Text("Delete this study session?") },
+            text = { Text("Delete ‘${target.title}’ and its saved session data? An app-managed video on this phone will also be removed if no other session uses it. External files are left untouched. This cannot be undone; sync online mode to propagate the deletion. An uploaded server media copy may remain unreferenced.") },
+            confirmButton = {
+                TextButton(enabled = !deletingSession, onClick = {
+                    if (deletingSession) return@TextButton
+                    deletingSession = true
+                    scope.launch {
+                        try {
+                            val current = dao.get(target.id)
+                            check(current == target) { "Study session changed. Refresh and try again." }
+                            val bindingKey = "study:${target.id}"
+                            val binding = db.mediaBindings().get(bindingKey)
+                            val bindings = db.mediaBindings().all()
+                            val otherSessions = dao.all().filterNot { it.id == target.id }
+                            val reused = !target.videoUri.isNullOrBlank() && (
+                                otherSessions.any { it.videoUri == target.videoUri } ||
+                                    bindings.any { it.key != bindingKey && (it.localUri == target.videoUri || (binding != null && it.mediaId == binding.mediaId)) }
+                                )
+                            db.withTransaction {
+                                dao.delete(target.id)
+                                db.mediaBindings().delete(bindingKey)
+                            }
+                            val deleted: Boolean? = when {
+                                target.videoUri.isNullOrBlank() || reused -> true
+                                else -> target.videoUri?.let { deleteManagedStudyVideo(context, it, accountId) }
+                            }
+                            status = when (deleted) {
+                                false -> "Session deleted, but its local video file could not be removed."
+                                null -> "Session deleted. Its external video file was left untouched."
+                                else -> "Study session deleted. Sync online mode to propagate the deletion."
+                            }
+                            deleteSession = null
+                        } catch (e: CancellationException) { throw e }
+                        catch (e: Exception) { status = e.message ?: "Could not delete this study session. Try again." }
+                        finally { deletingSession = false }
+                    }
+                }) { Text(if (deletingSession) "Deleting…" else "Delete session", color = AppPalette.Danger) }
+            },
+            dismissButton = { TextButton(enabled = !deletingSession, onClick = { deleteSession = null }) { Text("Cancel") } },
+        )
+    }
     if (showBreak) AlertDialog(onDismissRequest = { showBreak = false }, title = { Text("Take a break") }, text = { Column { Text("Choose a break duration.", color = muted); Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) { listOf(5, 10, 15, 30).forEach { mins -> TextButton(onClick = {
         val now = System.currentTimeMillis()
         study.completedBreakSeconds += elapsedBreakSeconds(study.breakStartedAt, breakUntil, now)
@@ -633,7 +709,7 @@ private fun deleteManagedStudyVideo(context: Context, uriText: String, accountId
 }
 
 @Composable private fun NoteCard(note: Note, onOpen: () -> Unit, onMove: () -> Unit, onDelete: () -> Unit) {
-    Card(shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = Color.White), modifier = Modifier.fillMaxWidth().clickable(onClick = onOpen)) {
+    Card(shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = AppPalette.Surface), modifier = Modifier.fillMaxWidth().clickable(onClick = onOpen)) {
         Column(Modifier.padding(18.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(note.title.ifBlank { "Untitled" }, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)

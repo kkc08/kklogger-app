@@ -1,0 +1,74 @@
+package com.zui.notes
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.time.LocalDate
+
+class ZenithPolicyTest {
+    private val tracks = listOf(
+        ZenithTrackDefinition("classes", "Classes", "sessions", 1, "#000000"),
+        ZenithTrackDefinition("practice", "Practice", "progress", 2, "#ffffff"),
+    )
+
+    @Test fun progressAndStatusRespectEveryTrack() {
+        val base = ZenithTopic(subject = "Physics", name = "Motion")
+        assertEquals("not-started", zenithTopicStatus(base, tracks))
+        val inProgress = base.copy(tracks = mapOf("classes" to ZenithTrackProgress(done = 1, total = 4), "practice" to ZenithTrackProgress(value = 60)))
+        assertEquals("in-progress", zenithTopicStatus(inProgress, tracks))
+        assertEquals(42, zenithTopicPercent(inProgress, tracks))
+        val complete = setZenithTopicStatus(base, "done", tracks)
+        assertEquals("done", zenithTopicStatus(complete, tracks))
+        assertEquals(100, zenithTopicPercent(complete, tracks))
+    }
+
+    @Test fun pointsAndLevelsAreDeterministic() {
+        val topic = ZenithTopic(subject = "Maths", name = "Algebra", tracks = mapOf(
+            "classes" to ZenithTrackProgress(done = 3, total = 5),
+            "practice" to ZenithTrackProgress(value = 60),
+        ))
+        assertEquals(9, zenithPoints(topic, tracks))
+        assertEquals("Dormant", zenithLevel(49))
+        assertEquals("Stirring", zenithLevel(50))
+        assertEquals("Zenith", zenithLevel(3200))
+    }
+
+    @Test fun reviewScheduleAdvancesAndFinishes() {
+        val today = LocalDate.parse("2026-12-01")
+        val complete = setZenithTopicStatus(ZenithTopic(subject = "Chemistry", name = "Atoms"), "done", tracks)
+        val first = firstZenithReview(complete, today, listOf(1, 3, 7), true, tracks)
+        assertEquals("2026-12-02", first.nextReviewAt)
+        val second = advanceZenithReview(first, LocalDate.parse(first.nextReviewAt!!), listOf(1, 3, 7))
+        assertEquals("2026-12-05", second.nextReviewAt)
+        val final = advanceZenithReview(advanceZenithReview(second, LocalDate.parse(second.nextReviewAt!!), listOf(1, 3, 7)), LocalDate.parse("2026-12-12"), listOf(1, 3, 7))
+        assertNull(final.nextReviewAt)
+        assertTrue(isZenithReviewDue(first, LocalDate.parse("2026-12-03"), tracks))
+    }
+
+    @Test fun dateValidationRejectsMalformedOrImpossibleDates() {
+        assertTrue(validZenithDate("2026-12-01"))
+        assertFalse(validZenithDate("2026-02-30"))
+        assertFalse(validZenithDate("today"))
+    }
+
+    @Test fun localDataCodecRoundTripsClassCountsAndBoundsBadDates() {
+        val initial = defaultZenithData()
+        val updated = initial.copy(
+            attendance = setOf("2026-12-01", "not-a-date"),
+            classesByDate = mapOf("2026-12-01" to 7, "bad-date" to 9, "2026-12-02" to 500),
+        )
+        val restored = decodeZenithData(encodeZenithData(updated))
+        assertEquals(76, restored.topics.size)
+        assertEquals(setOf("2026-12-01"), restored.attendance)
+        assertEquals(mapOf("2026-12-01" to 7, "2026-12-02" to 100), restored.classesByDate)
+    }
+
+    @Test fun streakAllowsTodayOrYesterdayAndBreaksAtGaps() {
+        val today = LocalDate.parse("2026-12-01")
+        assertEquals(3, zenithStudyStreak(setOf("2026-11-29", "2026-11-30", "2026-12-01", "bad-date"), today))
+        assertEquals(2, zenithStudyStreak(setOf("2026-11-29", "2026-11-30"), today))
+        assertEquals(0, zenithStudyStreak(setOf("2026-11-20"), today))
+    }
+}

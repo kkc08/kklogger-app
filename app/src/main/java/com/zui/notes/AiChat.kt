@@ -40,18 +40,106 @@ import org.json.JSONObject
 internal data class ChatSource(val title: String, val url: String)
 internal data class ChatLine(val role: String, val text: String, val sources: List<ChatSource> = emptyList(), val searched: Boolean = false, val truncated: Boolean = false, val attachmentName: String? = null)
 
+internal data class ChatSession(val id: String, val title: String, val updatedAt: Long, val messages: List<ChatLine>)
+
+private suspend fun readCapturedPhonePhoto(context: android.content.Context, uri: android.net.Uri): PhoneAiAttachment = withContext(Dispatchers.IO) {
+    val resolver = context.contentResolver
+    val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    resolver.openInputStream(uri)?.use { android.graphics.BitmapFactory.decodeStream(it, null, bounds) } ?: error("Could not read the captured photo.")
+    var sample = 1
+    while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 2048) sample *= 2
+    val options = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
+    var bitmap = resolver.openInputStream(uri)?.use { android.graphics.BitmapFactory.decodeStream(it, null, options) } ?: error("Could not decode the captured photo.")
+    try {
+        while (true) {
+            var bytes: ByteArray? = null
+            for (quality in listOf(82, 72, 62, 52, 42)) {
+                val output = java.io.ByteArrayOutputStream()
+                bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, quality, output)
+                if (output.size() <= 3 * 1024 * 1024) { bytes = output.toByteArray(); break }
+            }
+            bytes?.let { compressed -> return@withContext PhoneAiAttachment("photo.jpg", "image/jpeg", base64 = android.util.Base64.encodeToString(compressed, android.util.Base64.NO_WRAP)) }
+            val scaled = android.graphics.Bitmap.createScaledBitmap(bitmap, (bitmap.width / 2).coerceAtLeast(1), (bitmap.height / 2).coerceAtLeast(1), true)
+            if (scaled !== bitmap) bitmap.recycle()
+            bitmap = scaled
+            require(bitmap.width > 1 && bitmap.height > 1) { "Could not compress the photo to a supported size." }
+        }
+    } finally { bitmap.recycle() }
+}
+
 internal class ChatState {
     val messages = mutableStateListOf<ChatLine>()
+    val sessions = mutableStateListOf<ChatSession>()
+    var currentSessionId by mutableStateOf("")
     var keys by mutableStateOf<List<JSONObject>>(emptyList())
     var selectedId by mutableStateOf("")
     var model by mutableStateOf("")
     var prompt by mutableStateOf("")
     var attachment by mutableStateOf<PhoneAiAttachment?>(null)
     var loadingAttachment by mutableStateOf(false)
-    var webSearch by mutableStateOf(true)
+    var webSearch by mutableStateOf(false)
     var busy by mutableStateOf(false)
     var loadingKeys by mutableStateOf(false)
     var status by mutableStateOf("")
+
+    fun restore(context: android.content.Context, account: String) {
+        val pref = context.getSharedPreferences("phone_chat_history", android.content.Context.MODE_PRIVATE)
+        val data = try { JSONObject(pref.getString(account, "{}") ?: "{}") } catch (_: Exception) { JSONObject() }
+        val list = data.optJSONArray("sessions") ?: JSONArray()
+        val restored = mutableListOf<ChatSession>()
+        for (i in 0 until list.length()) try {
+            val item = list.getJSONObject(i); val lines = item.optJSONArray("messages") ?: JSONArray()
+            val chatLines = (0 until lines.length()).mapNotNull { j -> lines.optJSONObject(j)?.let { line ->
+                ChatLine(line.optString("role"), line.optString("text"), (line.optJSONArray("sources") ?: JSONArray()).let { sources -> (0 until sources.length()).mapNotNull { k -> sources.optJSONObject(k)?.let { ChatSource(it.optString("title"), it.optString("url")) } } }, line.optBoolean("searched"), line.optBoolean("truncated"), line.optString("attachment").takeIf { it.isNotBlank() })
+            } }
+            restored += ChatSession(item.optString("id"), item.optString("title", "New chat"), item.optLong("updatedAt"), chatLines)
+        } catch (_: Exception) { }
+        sessions.clear(); sessions.addAll(restored.sortedByDescending { it.updatedAt })
+        val wanted = data.optString("current", "")
+        val current = sessions.firstOrNull { it.id == wanted } ?: sessions.firstOrNull()
+        if (current == null) createSession(context, account) else openSession(current.id)
+    }
+
+    fun persist(context: android.content.Context, account: String) {
+        val array = JSONArray()
+        sessions.forEach { session ->
+            val lines = JSONArray()
+            session.messages.forEach { line ->
+                val sources = JSONArray(); line.sources.forEach { sources.put(JSONObject().put("title", it.title).put("url", it.url)) }
+                lines.put(JSONObject().put("role", line.role).put("text", line.text).put("sources", sources).put("searched", line.searched).put("truncated", line.truncated).put("attachment", line.attachmentName ?: ""))
+            }
+            array.put(JSONObject().put("id", session.id).put("title", session.title).put("updatedAt", session.updatedAt).put("messages", lines))
+        }
+        context.getSharedPreferences("phone_chat_history", android.content.Context.MODE_PRIVATE).edit().putString(account, JSONObject().put("current", currentSessionId).put("sessions", array).toString()).apply()
+    }
+
+    fun saveCurrent(context: android.content.Context, account: String) {
+        if (currentSessionId.isBlank()) return createSession(context, account)
+        val old = sessions.firstOrNull { it.id == currentSessionId }
+        val title = messages.firstOrNull { it.role == "user" }?.text?.replace(Regex("\\s+"), " ")?.take(48)?.ifBlank { "New chat" } ?: "New chat"
+        val updated = ChatSession(currentSessionId, title, System.currentTimeMillis(), messages.toList())
+        if (old == null) sessions.add(0, updated) else { val index = sessions.indexOf(old); sessions[index] = updated }
+        val ordered = sessions.sortedByDescending { it.updatedAt }.take(20)
+        sessions.clear(); sessions.addAll(ordered)
+        persist(context, account)
+    }
+
+    fun createSession(context: android.content.Context? = null, account: String = "") {
+        val now = System.currentTimeMillis(); currentSessionId = java.util.UUID.randomUUID().toString(); messages.clear(); attachment = null; prompt = ""
+        sessions.add(0, ChatSession(currentSessionId, "New chat", now, emptyList()))
+        while (sessions.size > 20) sessions.removeAt(sessions.lastIndex)
+        if (context != null) persist(context, account)
+    }
+
+    fun openSession(id: String) {
+        sessions.firstOrNull { it.id == id }?.let { currentSessionId = id; messages.clear(); messages.addAll(it.messages); attachment = null; prompt = "" }
+    }
+
+    fun deleteCurrent(context: android.content.Context, account: String) {
+        sessions.removeAll { it.id == currentSessionId }
+        createSession()
+        persist(context, account)
+    }
 }
 
 private fun defaultModel(provider: String) = if (provider == "nvidia") "meta/llama-3.3-70b-instruct" else "openrouter/auto"
@@ -80,6 +168,8 @@ private fun messagesForRequest(lines: List<ChatLine>, question: String): JSONArr
     var phoneKeyTarget by remember { mutableStateOf<String?>(null) }
     var showClearConfirmation by remember { mutableStateOf(false) }
     var showChatSettings by remember { mutableStateOf(false) }
+    var showHistory by remember { mutableStateOf(false) }
+    var cameraUri by remember { mutableStateOf<android.net.Uri?>(null) }
     val configured = remember(state.selectedId, keyVersion, restoreRevision) { try { state.selectedId.isNotBlank() && phoneKeys?.get(session.id, state.selectedId) != null } catch (_: Exception) { false } }
     val listState = rememberLazyListState()
     val attachmentPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -95,6 +185,18 @@ private fun messagesForRequest(lines: List<ChatLine>, question: String): JSONArr
                 finally { state.loadingAttachment = false }
             }
         }
+    }
+    val cameraCapture = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { captured ->
+        val uri = cameraUri
+        if (captured && uri != null) {
+            state.loadingAttachment = true
+            scope.launch {
+                try { state.attachment = readCapturedPhonePhoto(context, uri); state.status = "Photo attached. It will be sent to the selected AI provider with your next message." }
+                catch (e: CancellationException) { throw e }
+                catch (e: Exception) { state.status = e.message ?: "Could not attach the photo." }
+                finally { state.loadingAttachment = false; cameraUri = null }
+            }
+        } else cameraUri = null
     }
     fun loadKeys() {
         if (state.loadingKeys || state.busy) return
@@ -117,7 +219,10 @@ private fun messagesForRequest(lines: List<ChatLine>, question: String): JSONArr
             finally { state.loadingKeys = false }
         }
     }
-    LaunchedEffect(session.id) { loadKeys() }
+    LaunchedEffect(session.id) {
+        state.restore(context.applicationContext, session.id)
+        loadKeys()
+    }
     LaunchedEffect(state.messages.size, state.busy) {
         if (state.messages.isNotEmpty() || state.busy) {
             val expected = state.messages.size + if (state.busy) 2 else 0
@@ -142,19 +247,40 @@ private fun messagesForRequest(lines: List<ChatLine>, question: String): JSONArr
                 }
                 Icon(Icons.Default.ExpandMore, null, tint = chatGreen)
             }
+            Box {
+                IconButton(onClick = { showHistory = true }, enabled = !state.busy) {
+                    Icon(Icons.Default.History, contentDescription = "Chat history")
+                }
+                DropdownMenu(expanded = showHistory, onDismissRequest = { showHistory = false }, modifier = Modifier.heightIn(max = 360.dp)) {
+                    DropdownMenuItem(text = { Text("New chat") }, leadingIcon = { Icon(Icons.Default.Add, null) }, onClick = {
+                        state.createSession(context, session.id); showHistory = false; state.status = "New chat started."
+                    })
+                    HorizontalDivider()
+                    state.sessions.forEach { chatSession ->
+                        DropdownMenuItem(
+                            text = { Column { Text(chatSession.title, maxLines = 1, overflow = TextOverflow.Ellipsis); Text("${chatSession.messages.size} messages", style = MaterialTheme.typography.labelSmall, color = chatMuted) } },
+                            leadingIcon = { if (chatSession.id == state.currentSessionId) Icon(Icons.Default.Check, null) else Icon(Icons.Default.ChatBubbleOutline, null) },
+                            onClick = { state.openSession(chatSession.id); showHistory = false; state.status = "" },
+                        )
+                    }
+                }
+            }
+            IconButton(onClick = { state.createSession(context, session.id); state.status = "New chat started." }, enabled = !state.busy) {
+                Icon(Icons.Default.Add, contentDescription = "New chat")
+            }
             IconButton(onClick = { showClearConfirmation = true }, enabled = !state.busy && state.messages.isNotEmpty()) {
                 Icon(Icons.Default.DeleteOutline, contentDescription = "Clear conversation")
             }
         }
         if (state.keys.isEmpty()) {
-            Surface(color = Color(0xFFEEF5F0), shape = RoundedCornerShape(14.dp), border = BorderStroke(1.dp, chatBorder)) {
+            Surface(color = AppPalette.AccentContainer, shape = RoundedCornerShape(14.dp), border = BorderStroke(1.dp, chatBorder)) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(if (state.loadingKeys) "Loading API keys…" else "Add an API key in Settings to start.", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = chatInk)
                     TextButton(onClick = onOpenSettings, enabled = !state.loadingKeys && !state.busy) { Text("Settings") }
                 }
             }
         } else if (!configured) {
-            Surface(color = Color(0xFFFFF7EA), shape = RoundedCornerShape(14.dp), border = BorderStroke(1.dp, Color(0xFFE9D8B8))) {
+            Surface(color = AppPalette.WarningContainer, shape = RoundedCornerShape(14.dp), border = BorderStroke(1.dp, AppPalette.Warning.copy(alpha = 0.45f))) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(if (phoneKeys == null) "Secure phone storage unavailable." else "Set this key on your phone to chat.", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = chatInk)
                     TextButton(onClick = { phoneKeyTarget = state.selectedId }, enabled = !state.busy && !state.loadingKeys && phoneKeys != null && selectedKey != null) { Text("Set key") }
@@ -162,7 +288,7 @@ private fun messagesForRequest(lines: List<ChatLine>, question: String): JSONArr
             }
         }
         if (state.status.isNotBlank()) {
-            Surface(color = Color(0xFFFFF7EA), shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, Color(0xFFE9D8B8))) {
+            Surface(color = AppPalette.WarningContainer, shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, AppPalette.Warning.copy(alpha = 0.45f))) {
                 Text(state.status, Modifier.fillMaxWidth().heightIn(max = 96.dp).verticalScroll(rememberScrollState()).padding(10.dp), style = MaterialTheme.typography.bodySmall, color = chatInk)
             }
         }
@@ -181,7 +307,7 @@ private fun messagesForRequest(lines: List<ChatLine>, question: String): JSONArr
                 }
             }
         }
-        Surface(shape = RoundedCornerShape(22.dp), color = Color.White, border = BorderStroke(1.dp, chatBorder)) {
+        Surface(shape = RoundedCornerShape(22.dp), color = AppPalette.Surface, border = BorderStroke(1.dp, chatBorder)) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp)) {
                 Row(verticalAlignment = Alignment.Bottom) {
                     TextField(
@@ -202,9 +328,11 @@ private fun messagesForRequest(lines: List<ChatLine>, question: String): JSONArr
                                 val secret = phoneKeys?.get(session.id, selectedId) ?: error("Set this key on the phone first.")
                                 val result = phoneAiChat(provider, secret, model, messages, search, attachment)
                                 state.messages.add(ChatLine("user", question, attachmentName = attachment?.name))
-                                state.messages.add(ChatLine("assistant", result.text, result.sources.map { ChatSource(it.title, it.url) }, search, result.truncated))
+                                state.messages.add(ChatLine("assistant", result.text, result.sources.map { ChatSource(it.title, it.url) }, result.sources.isNotEmpty(), result.truncated))
                                 state.prompt = ""
                                 state.attachment = null
+                                state.status = if (search && result.sources.isEmpty()) "Message sent without web results; phone search was unavailable or returned no results." else ""
+                                state.saveCurrent(context.applicationContext, session.id)
                             } catch (e: CancellationException) { throw e }
                             catch (e: Exception) { state.status = e.message ?: "Could not get a reply. Your message is still in the input box." }
                             finally { state.busy = false }
@@ -217,9 +345,25 @@ private fun messagesForRequest(lines: List<ChatLine>, question: String): JSONArr
                     TextButton(
                         enabled = !state.busy && !state.loadingAttachment,
                         onClick = { attachmentPicker.launch(arrayOf("image/jpeg", "image/png", "image/webp", "text/*", "application/json", "application/xml")) },
+                        contentPadding = PaddingValues(horizontal = 6.dp),
                     ) {
                         Icon(Icons.Default.AttachFile, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Text(if (state.loadingAttachment) "Reading…" else "Attach file")
+                        Text(if (state.loadingAttachment) "Reading…" else "File")
+                    }
+                    TextButton(
+                        enabled = !state.busy && !state.loadingAttachment,
+                        onClick = {
+                            try {
+                                val captureDir = java.io.File(context.cacheDir, "ai-chat").apply { mkdirs() }
+                                val photo = java.io.File(captureDir, "${java.util.UUID.randomUUID()}.jpg")
+                                cameraUri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", photo)
+                                cameraCapture.launch(requireNotNull(cameraUri))
+                            } catch (e: Exception) { state.status = "Could not open the camera. Check that a camera app is available." }
+                        },
+                        contentPadding = PaddingValues(horizontal = 6.dp),
+                    ) {
+                        Icon(Icons.Default.PhotoCamera, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Text("Photo")
                     }
                     if (state.attachment == null) {
                         Text("Images ≤3 MiB or text ≤128 KiB; sent to the selected AI provider.", Modifier.weight(1f), maxLines = 2, style = MaterialTheme.typography.labelSmall, color = chatMuted)
@@ -248,8 +392,8 @@ private fun messagesForRequest(lines: List<ChatLine>, question: String): JSONArr
     )
     if (showClearConfirmation) AlertDialog(
         onDismissRequest = { showClearConfirmation = false }, title = { Text("Clear conversation?") },
-        text = { Text("This removes the current conversation from this session.") },
-        confirmButton = { TextButton(onClick = { state.messages.clear(); state.attachment = null; state.status = "Chat cleared."; showClearConfirmation = false }) { Text("Clear") } },
+        text = { Text("This removes the current conversation from this phone's chat history.") },
+        confirmButton = { TextButton(onClick = { state.messages.clear(); state.attachment = null; state.saveCurrent(context.applicationContext, session.id); state.status = "Chat cleared."; showClearConfirmation = false }) { Text("Clear") } },
         dismissButton = { TextButton(onClick = { showClearConfirmation = false }) { Text("Cancel") } },
     )
     phoneKeyTarget?.let { target ->
@@ -336,7 +480,7 @@ private fun ChatSettingsDialog(
                     }
                     Switch(checked = state.webSearch, onCheckedChange = { state.webSearch = it })
                 }
-                Text("Search requires SearXNG in Termux on this phone. When on, your question goes to external search engines. Chat goes directly to the AI provider; usage may cost money. Some models have their own web access.", style = MaterialTheme.typography.bodySmall, color = chatMuted)
+                Text("Search is optional and off by default. When enabled, this phone tries SearXNG in Termux; if it is unavailable, chat still continues without search results. Search questions go to external search engines. AI provider usage may cost money.", style = MaterialTheme.typography.bodySmall, color = chatMuted)
             }
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } },

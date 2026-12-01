@@ -20,15 +20,15 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
-private val modeInk = Color(0xFF19332B)
-private val modeMuted = Color(0xFF5E7069)
-private val modeGreen = Color(0xFF286A54)
-private val modeBorder = Color(0xFFD7E5DC)
+private val modeInk = AppPalette.TextPrimary
+private val modeMuted = AppPalette.TextMuted
+private val modeGreen = AppPalette.Accent
+private val modeBorder = AppPalette.Border
 
 @Composable
 internal fun ModeChooser(onOffline: () -> Unit, onOnline: () -> Unit) {
     Column(
-        Modifier.fillMaxSize().background(Color(0xFFF7F8F5)).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 28.dp),
+        Modifier.fillMaxSize().background(AppPalette.Background).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 28.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -45,7 +45,7 @@ internal fun ModeChooser(onOffline: () -> Unit, onOnline: () -> Unit) {
         Text("Choose how you'd like to use Notepad on this device.", style = MaterialTheme.typography.bodyLarge, color = modeMuted)
         ModeOption(Icons.Default.CloudQueue, "ONLINE MODE", "Connected & in sync", "Sign in to sync your account across devices and use AI chat and Telegram reports.", true, "Continue online", onOnline)
         ModeOption(Icons.Default.PhoneAndroid, "OFFLINE MODE", "Just this device", "No account needed. Your notes stay on this device without server backup or sync.", false, "Continue offline", onOffline)
-        Surface(shape = RoundedCornerShape(16.dp), color = Color(0xFFEDF4EF), border = BorderStroke(1.dp, modeBorder)) {
+        Surface(shape = RoundedCornerShape(16.dp), color = AppPalette.AccentContainer, border = BorderStroke(1.dp, modeBorder)) {
             Row(Modifier.fillMaxWidth().padding(14.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Icon(Icons.Default.Lock, null, tint = modeGreen, modifier = Modifier.size(18.dp))
                 Text("Offline and online data are separate. Online requires an approved account; a protected session token enables automatic sign-in. Your password is not saved. Choosing offline clears the saved session and disables phone reports. Offline data can be lost if the app is uninstalled or the device is lost.", style = MaterialTheme.typography.bodySmall, color = modeMuted)
@@ -57,10 +57,10 @@ internal fun ModeChooser(onOffline: () -> Unit, onOnline: () -> Unit) {
 
 @Composable
 private fun ModeOption(icon: ImageVector, eyebrow: String, title: String, description: String, primary: Boolean, action: String, onClick: () -> Unit) {
-    Surface(modifier = Modifier.fillMaxWidth(), color = Color.White, shape = RoundedCornerShape(22.dp), border = BorderStroke(1.dp, modeBorder)) {
+    Surface(modifier = Modifier.fillMaxWidth(), color = AppPalette.Surface, shape = RoundedCornerShape(22.dp), border = BorderStroke(1.dp, modeBorder)) {
         Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Surface(color = Color(0xFFEDF5EF), shape = RoundedCornerShape(14.dp)) {
+                Surface(color = AppPalette.SurfaceVariant, shape = RoundedCornerShape(14.dp)) {
                     Icon(icon, null, Modifier.padding(11.dp).size(23.dp), tint = modeGreen)
                 }
                 Column(Modifier.weight(1f)) {

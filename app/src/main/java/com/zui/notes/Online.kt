@@ -2,7 +2,6 @@ package com.zui.notes
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.background
-import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.horizontalScroll
@@ -139,7 +138,7 @@ class ModeViewModel : ViewModel() {
     }
 
     if (!model.restoreFinished) {
-        MaterialTheme { Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        NotepadTheme { Column(Modifier.fillMaxSize().background(AppPalette.Background).padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Text("Restoring online session", style = MaterialTheme.typography.headlineSmall)
             if (restoreBusy) Text("Checking your saved session with the server…")
             if (restoreError.isNotBlank()) {
@@ -183,7 +182,7 @@ class ModeViewModel : ViewModel() {
             model.loginNotice = ""; model.session = it; model.mode = "online"
         })
     } else {
-        MaterialTheme {
+        NotepadTheme {
             ModeChooser(
                 onOffline = { if (disableReports() && clearSavedSession()) { model.session = null; model.mode = "offline" } },
                 onOnline = { model.mode = "login" },
@@ -196,11 +195,11 @@ class ModeViewModel : ViewModel() {
     var name by remember { mutableStateOf("") }; var password by remember { mutableStateOf("") }
     var status by remember(notice) { mutableStateOf(notice) }; var busy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    MaterialTheme(colorScheme = lightColorScheme(primary = Color(0xFF286A54), surface = Color.White)) {
-        Column(Modifier.fillMaxSize().background(Color(0xFFF7F8F5)).verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+    NotepadTheme {
+        Column(Modifier.fillMaxSize().background(AppPalette.Background).verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             TextButton(onClick = onBack, enabled = !busy) { Icon(Icons.Default.ArrowBack, null); Spacer(Modifier.width(8.dp)); Text("Choose mode") }
-            Text("WELCOME BACK", color = Color(0xFF286A54), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-            Text("Your online space.", color = Color(0xFF19332B), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+            Text("WELCOME BACK", color = AppPalette.Accent, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+            Text("Your online space.", color = AppPalette.TextPrimary, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
             SettingsBody("Sign in to your account, or request a new account below.")
             SettingsSection(Icons.Default.Lock, "Online account", "Your account is separate from offline data") {
                 OutlinedTextField(name, { name = it }, label = { Text("Username") }, singleLine = true, enabled = !busy, modifier = Modifier.fillMaxWidth())

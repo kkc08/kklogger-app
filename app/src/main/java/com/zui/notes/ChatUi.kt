@@ -14,10 +14,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 
-internal val chatGreen = Color(0xFF286A54)
-internal val chatInk = Color(0xFF1B302B)
-internal val chatMuted = Color(0xFF5F7069)
-internal val chatBorder = Color(0xFFD9E5DE)
+internal val chatGreen = AppPalette.Accent
+internal val chatInk = AppPalette.TextPrimary
+internal val chatMuted = AppPalette.TextMuted
+internal val chatBorder = AppPalette.Border
 
 /** The examples are not a live catalog; users can enter any compatible model ID. */
 internal fun suggestedChatModels(provider: String): List<String> = when (provider) {
@@ -29,11 +29,11 @@ internal fun suggestedChatModels(provider: String): List<String> = when (provide
 @Composable
 internal fun ChatWelcome() {
     Column(Modifier.fillMaxWidth().padding(vertical = 36.dp, horizontal = 12.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Surface(color = Color(0xFFE8F2EB), shape = RoundedCornerShape(20.dp), border = BorderStroke(1.dp, chatBorder)) {
+        Surface(color = AppPalette.AccentContainer, shape = RoundedCornerShape(20.dp), border = BorderStroke(1.dp, chatBorder)) {
             Icon(Icons.Default.AutoAwesome, null, Modifier.padding(15.dp).size(26.dp), tint = chatGreen)
         }
         Text("What can I help with?", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = chatInk)
-        Text("Start a conversation below. Your chat stays in memory for this session.", style = MaterialTheme.typography.bodyMedium, color = chatMuted, textAlign = TextAlign.Center)
+        Text("Start a conversation below. Chats are saved on this phone; open History to return to one later.", style = MaterialTheme.typography.bodyMedium, color = chatMuted, textAlign = TextAlign.Center)
     }
 }
 
@@ -42,7 +42,7 @@ internal fun ChatBubble(line: ChatLine, onSource: (ChatSource) -> Unit) {
     val user = line.role == "user"
     Row(Modifier.fillMaxWidth(), horizontalArrangement = if (user) Arrangement.End else Arrangement.Start, verticalAlignment = Alignment.Top) {
         if (!user) {
-            Surface(shape = RoundedCornerShape(12.dp), color = Color(0xFFE8F2EB)) {
+            Surface(shape = RoundedCornerShape(12.dp), color = AppPalette.AccentContainer) {
                 Icon(Icons.Default.AutoAwesome, null, Modifier.padding(8.dp).size(18.dp), tint = chatGreen)
             }
             Spacer(Modifier.width(8.dp))
@@ -50,14 +50,14 @@ internal fun ChatBubble(line: ChatLine, onSource: (ChatSource) -> Unit) {
         Surface(
             modifier = Modifier.fillMaxWidth(if (user) .88f else 1f),
             shape = RoundedCornerShape(18.dp),
-            color = if (user) Color(0xFFE3F1E8) else Color.White,
-            border = BorderStroke(1.dp, if (user) Color(0xFFCBE2D3) else chatBorder),
+            color = if (user) AppPalette.SurfaceVariant else AppPalette.Surface,
+            border = BorderStroke(1.dp, if (user) AppPalette.Border else chatBorder),
         ) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(if (user) "YOU" else "ASSISTANT", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = chatGreen)
                 Text(line.text, style = MaterialTheme.typography.bodyLarge, color = chatInk)
                 line.attachmentName?.let { name ->
-                    Surface(color = Color(0xFFD8EBDD), shape = RoundedCornerShape(10.dp)) {
+                    Surface(color = AppPalette.AccentContainer, shape = RoundedCornerShape(10.dp)) {
                         Text("Attached: $name", Modifier.padding(horizontal = 9.dp, vertical = 5.dp), style = MaterialTheme.typography.labelSmall, color = chatInk, maxLines = 1)
                     }
                 }

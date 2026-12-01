@@ -15,7 +15,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -41,8 +40,10 @@ internal class AppLockViewModel : ViewModel() {
 
 @Composable
 internal fun AppLockGate(openDb: (String) -> NotesDb, lock: AppLockViewModel = viewModel()) {
-    if (lock.unlocked) ModeApp(openDb = openDb)
-    else AppLockScreen(onUnlock = lock::unlock)
+    NotepadTheme {
+        if (lock.unlocked) ModeApp(openDb = openDb)
+        else AppLockScreen(onUnlock = lock::unlock)
+    }
 }
 
 @Composable
@@ -55,23 +56,22 @@ private fun AppLockScreen(onUnlock: (String) -> Boolean) {
         if (onUnlock(pin)) keyboard?.hide() else error = true
         pin = ""
     }
-    MaterialTheme(colorScheme = lightColorScheme(primary = Color(0xFF286A54), surface = Color.White)) {
-        Column(
-            Modifier.fillMaxSize().background(Color(0xFFF7F8F5)).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 36.dp),
+    Column(
+            Modifier.fillMaxSize().background(AppPalette.Background).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 36.dp),
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Surface(shape = RoundedCornerShape(22.dp), color = Color(0xFFEAF4ED), border = BorderStroke(1.dp, Color(0xFFD6E5DB))) {
-                Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.padding(18.dp).size(28.dp), tint = Color(0xFF286A54))
+            Surface(shape = RoundedCornerShape(22.dp), color = AppPalette.AccentContainer, border = BorderStroke(1.dp, AppPalette.Border)) {
+                Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.padding(18.dp).size(28.dp), tint = AppPalette.Accent)
             }
             Spacer(Modifier.height(20.dp))
-            Text("NOTEPAD  /  PRIVATE SPACE", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = Color(0xFF286A54))
+            Text("NOTEPAD  /  PRIVATE SPACE", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = AppPalette.Accent)
             Spacer(Modifier.height(8.dp))
-            Text("Unlock Notepad", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = Color(0xFF19332B))
+            Text("Unlock Notepad", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = AppPalette.TextPrimary)
             Spacer(Modifier.height(8.dp))
-            Text("Enter your four-digit app PIN to continue.", style = MaterialTheme.typography.bodyMedium, color = Color(0xFF5E7069))
+            Text("Enter your four-digit app PIN to continue.", style = MaterialTheme.typography.bodyMedium, color = AppPalette.TextMuted)
             Spacer(Modifier.height(24.dp))
-            Surface(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(22.dp), color = Color.White, border = BorderStroke(1.dp, Color(0xFFD7E5DC))) {
+            Surface(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(22.dp), color = AppPalette.Surface, border = BorderStroke(1.dp, AppPalette.Border)) {
                 Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                     OutlinedTextField(
                         value = pin,
@@ -87,5 +87,4 @@ private fun AppLockScreen(onUnlock: (String) -> Boolean) {
                 }
             }
         }
-    }
 }

@@ -17,12 +17,12 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
-private val settingsInk = Color(0xFF1B302B)
-private val settingsMuted = Color(0xFF5F7069)
-private val settingsGreen = Color(0xFF286A54)
-private val settingsBorder = Color(0xFFD9E5DE)
-private val settingsTint = Color(0xFFF2F7F3)
-private val settingsError = Color(0xFF9D423C)
+private val settingsInk = AppPalette.TextPrimary
+private val settingsMuted = AppPalette.TextMuted
+private val settingsGreen = AppPalette.Accent
+private val settingsBorder = AppPalette.Border
+private val settingsTint = AppPalette.AccentContainer
+private val settingsError = AppPalette.Danger
 
 @Composable
 internal fun SettingsHeader(mode: String, description: String) {
@@ -47,7 +47,7 @@ internal fun SettingsBadge(label: String) {
 internal fun SettingsSection(icon: ImageVector, title: String, subtitle: String, content: @Composable ColumnScope.() -> Unit) {
     Surface(
         modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(22.dp),
-        color = Color.White, border = BorderStroke(1.dp, settingsBorder),
+        color = AppPalette.Surface, border = BorderStroke(1.dp, settingsBorder),
     ) {
         Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.Top) {
@@ -67,7 +67,7 @@ internal fun SettingsSection(icon: ImageVector, title: String, subtitle: String,
 
 @Composable
 internal fun SettingsInset(content: @Composable ColumnScope.() -> Unit) {
-    Surface(modifier = Modifier.fillMaxWidth(), color = Color(0xFFFAFCFA), shape = RoundedCornerShape(15.dp), border = BorderStroke(1.dp, settingsBorder)) {
+    Surface(modifier = Modifier.fillMaxWidth(), color = AppPalette.SurfaceElevated, shape = RoundedCornerShape(15.dp), border = BorderStroke(1.dp, settingsBorder)) {
         Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
     }
 }
@@ -81,7 +81,7 @@ internal fun SettingsBody(text: String) {
 internal fun SettingsStatus(text: String, prominent: Boolean = false) {
     Surface(modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }, shape = RoundedCornerShape(14.dp), color = settingsTint, border = BorderStroke(1.dp, settingsBorder)) {
         Row(Modifier.padding(12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Top) {
-            Icon(Icons.Default.Info, contentDescription = null, tint = if (prominent) Color(0xFF92633C) else settingsGreen, modifier = Modifier.size(18.dp))
+            Icon(Icons.Default.Info, contentDescription = null, tint = if (prominent) AppPalette.Warning else settingsGreen, modifier = Modifier.size(18.dp))
             Text(text, style = MaterialTheme.typography.bodySmall, color = settingsInk, modifier = Modifier.weight(1f))
         }
     }
@@ -107,7 +107,7 @@ internal fun SettingsSecondaryButton(label: String, icon: ImageVector, enabled: 
 
 @Composable
 internal fun SettingsDangerButton(label: String, icon: ImageVector, enabled: Boolean = true, onClick: () -> Unit) {
-    OutlinedButton(onClick = onClick, enabled = enabled, modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp), shape = RoundedCornerShape(14.dp), border = BorderStroke(1.dp, Color(0xFFECCFCB)), colors = ButtonDefaults.outlinedButtonColors(contentColor = settingsError)) {
+    OutlinedButton(onClick = onClick, enabled = enabled, modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp), shape = RoundedCornerShape(14.dp), border = BorderStroke(1.dp, AppPalette.Danger.copy(alpha = 0.55f)), colors = ButtonDefaults.outlinedButtonColors(contentColor = settingsError)) {
         Icon(icon, contentDescription = null, modifier = Modifier.size(19.dp))
         Spacer(Modifier.width(9.dp))
         Text(label, fontWeight = FontWeight.SemiBold)

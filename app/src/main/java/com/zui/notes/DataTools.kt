@@ -20,7 +20,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 @Composable fun DataToolsScreen(notes: NoteDao, calendar: CalendarDao, library: LibraryDao, sessions: SessionDao) {
-    val textMuted = Color(0xFF68716D); val accentColor = Color(0xFF286A54)
+    val textMuted = AppPalette.TextMuted; val accentColor = AppPalette.Accent
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var status by remember { mutableStateOf("") }
@@ -59,7 +59,7 @@ import org.json.JSONObject
         Text("LOCAL DATA", color = textMuted, style = MaterialTheme.typography.labelSmall)
         Text("Back up or restore", style = MaterialTheme.typography.headlineSmall)
         Text("Export your notes, calendar, library, drawings and session history as JSON. Restore merges records into this device. Backup files can contain private information.", color = textMuted)
-        Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(20.dp)) { Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Card(colors = CardDefaults.cardColors(containerColor = AppPalette.Surface), shape = RoundedCornerShape(20.dp)) { Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Button(onClick = { exporter.launch("notepad-backup.json") }, modifier = Modifier.fillMaxWidth()) { Icon(Icons.Default.CloudUpload, null); Text("  Export backup") }
             OutlinedButton(onClick = { importer.launch(arrayOf("application/json", "text/*")) }, modifier = Modifier.fillMaxWidth()) { Icon(Icons.Default.CloudDownload, null); Text("  Restore backup") }
         } }

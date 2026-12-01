@@ -165,7 +165,11 @@ internal suspend fun phoneAiChat(
     require(secret.isNotBlank() && !secret.contains('\n') && !secret.contains('\r')) { "Enter a valid phone key." }
     val last = messages.getJSONObject(messages.length() - 1)
     val question = last.getString("content")
-    val sources = if (webSearch) phoneSearch(question) else emptyList()
+    val sources = if (webSearch) {
+        try { phoneSearch(question) }
+        catch (e: CancellationException) { throw e }
+        catch (_: Exception) { emptyList() } // Search is an enhancement; it must never block ordinary chat.
+    } else emptyList()
     val promptText = buildString {
         append(question)
         if (sources.isNotEmpty()) {
