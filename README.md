@@ -20,13 +20,13 @@ The VM tab integrates the supplied ShitJumpingVM Android app-virtualization engi
 
 ## Build APK
 
-Requirements: JDK 17, Android SDK platform 35, build tools 35, NDK 27.1.12297006 and CMake 3.22.1. Open the repository root in Android Studio or run:
+Requirements: JDK 17 (used in Linux CI) or JDK 21, Android SDK platform 35, build tools 35, NDK 27.1.12297006 and CMake 3.22.1. The Gradle 8.9 wrapper cannot run on Java 8 or Java 25. In Android Studio, select JDK 17 or 21 under **Settings → Build, Execution, Deployment → Build Tools → Gradle → Gradle JDK**; this selection can differ from the IDE's own runtime. For terminal builds, set `JAVA_HOME` to that JDK and check `java -version` and `./gradlew --version`. If Gradle was already running with another JDK, run `./gradlew --stop` before rebuilding. Do not commit a machine-specific JDK path. Open the repository root in Android Studio or run:
 
 ```sh
 ./gradlew :app:assembleDebug
 ```
 
-On Windows use `gradlew.bat assembleDebug`. Output: `app/build/outputs/apk/debug/app-debug.apk`. It is debug-signed, not suitable as a release APK. The GitHub Actions workflow builds a debug APK when configured on GitHub.
+On Windows use `gradlew.bat :app:assembleDebug`. The native CMake configuration removes `-no-canonical-prefixes` on Windows to work around NDK C++ runtime resolution with paths containing spaces. Output: `app/build/outputs/apk/debug/app-debug.apk`. It is debug-signed, not suitable as a release APK. The GitHub Actions workflow builds a debug APK when configured on GitHub.
 
 ## Privacy and known limitations
 

@@ -99,6 +99,35 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  windows-path-build:
+    if: ${{ inputs.diagnostic_run == '' }}
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: project with spaces
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - uses: android-actions/setup-android@v4
+        with:
+          cmdline-tools-version: 15859902
+          accept-android-sdk-licenses: true
+      - name: Install SDK, NDK and CMake
+        shell: pwsh
+        run: |
+          sdkmanager.bat --install 'platforms;android-35' 'build-tools;35.0.0' 'ndk;27.1.12297006' 'cmake;3.22.1'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Assemble app from a path with spaces using JDK 21
+        working-directory: project with spaces
+        shell: pwsh
+        run: |
+          java -version
+          .\gradlew.bat :app:assembleDebug --stacktrace --console=plain
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
   inspect-vm:
     if: ${{ inputs.diagnostic_run != '' }}
     permissions:

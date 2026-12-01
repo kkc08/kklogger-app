@@ -1,6 +1,17 @@
 cmake_minimum_required(VERSION 3.22)
 project(nextvm-native-hook LANGUAGES C CXX)
 
+# On Windows, a project path containing spaces can make the NDK invoke Clang
+# through an 8.3 short path. With -no-canonical-prefixes Clang can then fail
+# to locate its C++ runtime, leaving std::__ndk1 symbols unresolved at link.
+# Remove the toolchain-supplied flag after project() initializes the C/C++
+# flags, so Clang can canonicalize its path and find the static libc++.
+if(ANDROID AND CMAKE_HOST_WIN32)
+    foreach(flag_var CMAKE_C_FLAGS CMAKE_CXX_FLAGS)
+        string(REPLACE "-no-canonical-prefixes" "" ${flag_var} "${${flag_var}}")
+    endforeach()
+endif()
+
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
