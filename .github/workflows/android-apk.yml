@@ -52,7 +52,12 @@ jobs:
           api-level: 35
           arch: x86_64
           disable-animations: true
-          script: bash scripts/run-android-smoke.sh
+          script: |
+            status=0
+            bash scripts/run-android-smoke.sh || status=1
+            pwsh -NoProfile -File scripts/test-disposable-emulator.ps1 -Serial "$(adb get-serialno)" -DisposableEmulator -BundletoolJar "$PWD/bundletool.jar" > local-emulator.log 2>&1 || status=1
+            cat local-emulator.log
+            exit "$status"
       - name: Surface compiler diagnostics
         if: failure()
         run: |
@@ -87,6 +92,7 @@ jobs:
           path: |
             build.log
             vm-smoke.log
+            local-emulator.log
             vm-logcat.log
             app/build/reports/androidTests/
           if-no-files-found: ignore

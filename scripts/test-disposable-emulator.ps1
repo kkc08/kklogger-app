@@ -33,11 +33,16 @@ try {
         if (-not (Test-Path -LiteralPath $BundletoolJar -PathType Leaf)) { throw 'Bundletool JAR not found.' }
     }
     Write-Host 'WARNING: clearing com.zui.notes on the selected disposable emulator.'
-    & .\gradlew.bat verifyLocalBuild --console=plain
+    if ($env:OS -eq 'Windows_NT') {
+        & .\gradlew.bat verifyLocalBuild --console=plain
+    } else {
+        & ./gradlew verifyLocalBuild --console=plain
+    }
     if ($LASTEXITCODE -ne 0) { throw 'Gradle build or JVM tests failed.' }
     Invoke-Adb install -r 'app/build/outputs/apk/debug/app-debug.apk' | Out-Null
     Invoke-Adb install -r 'app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk' | Out-Null
-    Invoke-Adb shell pm clear com.zui.notes | Out-Null
+    $clearResult = Invoke-Adb shell pm clear com.zui.notes
+    if ($clearResult.Trim() -ne 'Success') { throw "Could not clear test app data: $clearResult" }
     Invoke-Test 'com.zui.notes.NotepadSmokeTest' @('-e', 'stage', 'create')
     Invoke-Adb shell am force-stop com.zui.notes | Out-Null
     Invoke-Test 'com.zui.notes.NotepadSmokeTest' @('-e', 'stage', 'verify')
