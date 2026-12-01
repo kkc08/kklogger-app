@@ -11,7 +11,7 @@ Native Kotlin + Jetpack Compose app with application ID `com.zui.notes`. Open th
 - The app now uses a dark theme across the lock screen, mode chooser, login, notes, calendar, study, AI Chat, settings, and Zenith.
 - **VM is shelved and not included in the Notepad app or its Android build.** Its source and guest fixture are retained in `shelved-vm/`, `core/`, `feature/`, and `vm-smoke-guest/` for future repair; VM-only permissions, manifest components, and startup hooks are not part of the app.
 - In **AI Chat**, use **Attach file** for PNG/JPEG/WebP images up to 3 MiB or text/JSON/XML files up to 128 KiB. Attachments are sent directly to the selected AI provider from the phone with the next prompt, not through the Notepad server. File bodies are held in memory for that request; chat history retains only the filename, so attach it again for later questions. PDFs and other file types are not supported; image support depends on the chosen model and provider.
-- **Drawing:** Notes → Draw opens the full Inklus canvas editor (stylus pressure, palm rejection, pens/highlighters, eraser, lasso, shapes, layers, ruler, templates, pages, text, image insertion, export, undo/redo, and other editor tools). Each Notepad note gets its own local Inklus notebook; legacy simple sketches are imported on first open. Inklus is GPL-3.0-or-later; its source and license are retained in `inklus_module/`. Drawings are stored locally by Inklus and are not included in Notepad server sync.
+- **Drawing:** Notes → Draw opens the full Inklus canvas editor (stylus pressure, palm rejection, pens/highlighters, eraser, lasso, shapes, layers, ruler, templates, pages, text, image insertion, export, undo/redo, and other editor tools). Each Notepad note gets its own local Inklus notebook; legacy simple sketches are imported on first open. Drawings are stored locally by Inklus and are not included in Notepad server sync. The embedded editor gets support and temporary directories from the host Android activity, with a `path_provider` fallback for standalone module runs. Inklus is GPL-3.0-or-later; its source and license are retained in `inklus_module/`.
 - **Camera:** Notes photos, AI Chat photo attachments, and Study videos use the embedded open-source AndroidX CameraX preview/capture pipeline; no separate camera app is required. The first capture asks for camera permission. Study videos can be previewed in the active session before saving. Camera hardware must still be present and enabled.
 - In **Study**, record an optional video while a focus session is active. Saved history items can be played, have only their video removed, or be deleted entirely with their session data. Deleting a session also removes its app-managed local video when it is not shared; external files are left untouched. Online sync propagates the deletion, but the current server does not garbage-collect completed media blobs, so an unreferenced server copy can remain.
 - In online **Settings → Telegram bots**, choose **Send study video** to upload a saved Study video to one of that bot's configured chats. This is a direct phone-to-Telegram upload using the encrypted phone token, limited to 50 MiB. It is separate from scheduled calendar reports; uncertain network timeouts may result in duplicates if manually retried.
@@ -24,14 +24,14 @@ The server package, source and working plan are in `server set up details/`. The
 
 ## Build APK
 
-Requirements: JDK 17, Android SDK platform 36/build tools 36.0.0, Flutter 3.50.1 (Dart 3.14), and the Flutter SDK on `PATH`. The module pins Android storage plugins to their platform-channel builds to avoid a `libdartjni.so` load failure in the embedded engine. The first build generates the Flutter Android module wrapper and checks that the JNI loader dependency is absent:
+See [`BUILDING.md`](BUILDING.md) for the full step-by-step guide to build and install a debug APK from the source ZIP. In brief, install JDK 17, Flutter 3.50.1, and Android SDK Platform 36 / Build-Tools 36.0.0, extract the ZIP, then run:
 
 ```sh
 bash scripts/prepare-inklus-module.sh
-./gradlew assembleDebug
+./gradlew :app:assembleDebug
 ```
 
-On Windows run the setup script from Git Bash/WSL, then use `gradlew.bat assembleDebug`. Output: `app/build/outputs/apk/debug/app-debug.apk`. It is debug-signed, not suitable as a release APK. The GitHub Actions workflow also needs Flutter setup before Gradle.
+The APK is written to `app/build/outputs/apk/debug/app-debug.apk`. It is debug-signed, not a production release. The source ZIP includes `BUILDING.md` and the preparation script; generated Flutter wrapper/cache and Android build output are created locally.
 
 ## Privacy and known limitations
 

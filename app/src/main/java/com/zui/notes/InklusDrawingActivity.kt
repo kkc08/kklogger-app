@@ -13,11 +13,17 @@ class InklusDrawingActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL).setMethodCallHandler { call, result ->
-            if (call.method == "close") {
-                result.success(null)
-                finish()
-            } else {
-                result.notImplemented()
+            when (call.method) {
+                // Use Android's app-private directories directly for embedded storage.
+                // This is the same backing location as path_provider_android, and avoids
+                // relying on a separate plugin channel during cold FlutterEngine startup.
+                "getApplicationSupportPath" -> result.success(filesDir.absolutePath)
+                "getTemporaryPath" -> result.success(cacheDir.absolutePath)
+                "close" -> {
+                    result.success(null)
+                    finish()
+                }
+                else -> result.notImplemented()
             }
         }
     }

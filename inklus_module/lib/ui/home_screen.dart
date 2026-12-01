@@ -7,7 +7,6 @@ import 'dart:ui' as ui;
 import 'package:file_picker/file_picker.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
-import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -668,7 +667,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         sheetSize: _c.sheetSize,
         imageCache: await _exportImages(_c.page),
       );
-      final dir = await getTemporaryDirectory();
+      final dir = await AppPaths.temporaryDirectory();
       final file = File('${dir.path}/inklus_pagina_${_c.pageIndex + 1}.png');
       await file.writeAsBytes(bytes);
       await SharePlus.instance.share(ShareParams(files: [XFile(file.path)], text: _l10n.shareTextPage));
@@ -684,7 +683,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         sheetSize: _c.sheetSize,
         imageCache: await _exportImages(_c.page),
       );
-      final dir = await getTemporaryDirectory();
+      final dir = await AppPaths.temporaryDirectory();
       final file = File('${dir.path}/inklus_pagina_${_c.pageIndex + 1}.pdf');
       await file.writeAsBytes(bytes);
       await SharePlus.instance.share(ShareParams(files: [XFile(file.path)], text: _l10n.shareTextPage));
@@ -696,7 +695,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Future<void> _shareInklus() async {
     try {
       final bytes = await InklusFormat.exportNoteBytes(_c.note);
-      final dir = await getTemporaryDirectory();
+      final dir = await AppPaths.temporaryDirectory();
       final name = '${_safeName(_c.note.title)}.inklus';
       final file = File('${dir.path}/$name');
       await file.writeAsBytes(bytes);

@@ -7,9 +7,8 @@ import 'package:flutter/foundation.dart';
 import 'package:google_mlkit_digital_ink_recognition/google_mlkit_digital_ink_recognition.dart'
     as ink;
 import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart';
-import 'package:path_provider/path_provider.dart';
-
 import '../constants.dart';
+import 'app_paths.dart';
 import '../models/page.dart';
 import '../models/stroke.dart';
 import 'export_service.dart';
@@ -232,7 +231,7 @@ class OcrService {
     );
 
     // 2) Guardar en archivo temporal.
-    final dir = await getTemporaryDirectory();
+    final dir = await AppPaths.temporaryDirectory();
     final file = File('${dir.path}/inklus_ocr_temp.png');
     await file.writeAsBytes(pngBytes);
 
