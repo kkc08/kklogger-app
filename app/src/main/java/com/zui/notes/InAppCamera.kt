@@ -186,7 +186,12 @@ internal fun InAppCameraDialog(
                         }
                     }
                 }
-                Row(Modifier.fillMaxWidth().background(Color.Black).padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
+                // Keep capture controls clear of Android's gesture/nav bar area.
+                Row(
+                    Modifier.fillMaxWidth().background(Color.Black).navigationBarsPadding().padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                ) {
                     if (mode == InAppCameraMode.PHOTO) {
                         FilledIconButton(
                             enabled = hasCameraPermission && imageCapture != null,
