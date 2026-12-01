@@ -7,7 +7,7 @@ TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
 if ! command -v flutter >/dev/null 2>&1; then
-  echo "Flutter SDK is required. Install Flutter 3.50 (Dart 3.13) and add flutter to PATH." >&2
+  echo "Flutter SDK is required. Install Flutter 3.50.1 (Dart 3.14) and add flutter to PATH." >&2
   exit 1
 fi
 
