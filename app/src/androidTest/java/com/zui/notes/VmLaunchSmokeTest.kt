@@ -56,6 +56,10 @@ class VmLaunchSmokeTest {
             assertTrue("Clone did not retain the language split", guest.splitNames.contains("config.en"))
             assertEquals(guest.splitNames.size, guest.splitApkPaths.size)
             assertTrue("Clone must use copied split APKs", guest.splitApkPaths.all { File(it).isFile && it.startsWith(app.filesDir.absolutePath) })
+            val result = instrumentation.uiAutomation.executeShellCommand("pm uninstall com.zui.vmguest").use { descriptor ->
+                android.os.ParcelFileDescriptor.AutoCloseInputStream(descriptor).bufferedReader().use { it.readText() }
+            }
+            assertTrue("Could not remove original fixture before launching clone: $result", result.contains("Success"))
         }
         val instance = guest.instanceId
         try {
