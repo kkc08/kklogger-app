@@ -343,7 +343,11 @@ class VirtualEngine @Inject constructor(
     /**
      * Install an APK into the virtual environment.
      */
-    fun installApp(apkPath: String, installedSplitPaths: List<String>? = null): VmResult<VirtualApp> {
+    fun installApp(
+        apkPath: String,
+        installedSplitPaths: List<String>? = null,
+        installedSplitNames: List<String>? = null
+    ): VmResult<VirtualApp> {
         ensureInitialized()
 
         Timber.tag(TAG).i("Installing APK: $apkPath")
@@ -458,7 +462,11 @@ class VirtualEngine @Inject constructor(
                 splitApkPaths = virtualSplitPaths.ifEmpty {
                     parseResult.packageLite?.splitApkPaths ?: emptyList()
                 },
-                splitNames = parseResult.packageLite?.splitNames ?: emptyList(),
+                // PackageManager reports names and paths in the same order.
+                // A base-only archive parse does not carry installed split names.
+                splitNames = installedSplitNames?.takeIf { it.size == virtualSplitPaths.size }
+                    ?: parseResult.packageLite?.splitNames?.takeIf { it.size == virtualSplitPaths.size }
+                    ?: emptyList(),
                 hasSplitApks = virtualSplitPaths.isNotEmpty(),
                 isolatedSplits = parseResult.apkLite?.isolatedSplits ?: false,
                 applicationClassName = parseResult.applicationClassName,
@@ -1021,8 +1029,10 @@ class VirtualEngine @Inject constructor(
                     // splitSourceDirs; the VPMS copy leaves it null,
                     // which NPEs inside LoadedApk.getClassLoader for
                     // split guests. Prefer the install-parse names.
-                    splitNames = serviceManager.packageManager
-                        .getRecord(app.packageName)?.packageInfo?.splitNames
+                    splitNames = app.splitNames.takeIf { it.size == app.splitApkPaths.size }
+                        ?.toTypedArray()
+                        ?: serviceManager.packageManager.getRecord(app.packageName)?.packageInfo?.splitNames
+                            ?.takeIf { it.size == app.splitApkPaths.size }
                         ?: app.splitApkPaths.map { path ->
                             path.substringAfterLast('/')
                                 .removeSuffix(".apk")

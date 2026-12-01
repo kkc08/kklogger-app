@@ -23,7 +23,7 @@ The VM tab integrates the supplied ShitJumpingVM Android app-virtualization engi
 Requirements: JDK 17, Android SDK platform 35, build tools 35, NDK 27.1.12297006 and CMake 3.22.1. Open the repository root in Android Studio or run:
 
 ```sh
-./gradlew assembleDebug
+./gradlew :app:assembleDebug
 ```
 
 On Windows use `gradlew.bat assembleDebug`. Output: `app/build/outputs/apk/debug/app-debug.apk`. It is debug-signed, not suitable as a release APK. The GitHub Actions workflow builds a debug APK when configured on GitHub.

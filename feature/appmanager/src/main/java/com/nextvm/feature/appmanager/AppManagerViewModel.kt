@@ -39,6 +39,7 @@ data class DeviceAppInfo(
     val icon: Drawable?,
     val apkPath: String,
     val splitApkPaths: List<String>,
+    val splitNames: List<String>,
     val versionName: String,
     val isSystemApp: Boolean
 )
@@ -141,6 +142,7 @@ class AppManagerViewModel @Inject constructor(
                             icon = null, // Skip icon for now
                             apkPath = appInfo.sourceDir,
                             splitApkPaths = appInfo.splitSourceDirs?.toList() ?: emptyList(),
+                            splitNames = appInfo.splitNames?.toList() ?: emptyList(),
                             versionName = "",
                             isSystemApp = false
                         )
@@ -229,7 +231,7 @@ class AppManagerViewModel @Inject constructor(
             try {
                 _uiState.update { it.copy(installProgress = 0.3f, installStatus = "Copying APK...") }
 
-                when (val result = withContext(Dispatchers.IO) { engine.installApp(deviceApp.apkPath, deviceApp.splitApkPaths) }) {
+                when (val result = withContext(Dispatchers.IO) { engine.installApp(deviceApp.apkPath, deviceApp.splitApkPaths, deviceApp.splitNames) }) {
                     is VmResult.Success -> {
                         _uiState.update {
                             it.copy(isInstalling = false, installProgress = 1f, installStatus = "Complete!")

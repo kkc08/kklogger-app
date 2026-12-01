@@ -40,7 +40,7 @@ class VmLaunchSmokeTest {
             @Suppress("DEPRECATION")
             val installed = app.packageManager.getInstalledApplications(0)
                 .first { it.packageName == "com.zui.vmguest" }
-            engine.installApp(installed.sourceDir, installed.splitSourceDirs?.toList() ?: emptyList())
+            engine.installApp(installed.sourceDir, installed.splitSourceDirs?.toList() ?: emptyList(), installed.splitNames?.toList() ?: emptyList())
         } else {
             engine.installApp(apk.absolutePath)
         }
