@@ -258,6 +258,7 @@ private fun AppGridItem(
     onUninstall: () -> Unit
 ) {
     var showMenu by remember { mutableStateOf(false) }
+    var confirmUninstall by remember { mutableStateOf(false) }
 
     ElevatedCard(
         modifier = Modifier
@@ -302,27 +303,6 @@ private fun AppGridItem(
                     )
                 }
 
-                // Running indicator
-                if (app.isRunning) {
-                    val infiniteTransition = rememberInfiniteTransition(label = "pulse")
-                    val pulseAlpha by infiniteTransition.animateFloat(
-                        initialValue = 0.5f,
-                        targetValue = 1f,
-                        animationSpec = infiniteRepeatable(
-                            tween(600, easing = FastOutSlowInEasing),
-                            RepeatMode.Reverse
-                        ),
-                        label = "pulseAlpha"
-                    )
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .offset(x = 2.dp, y = (-2).dp)
-                            .size(10.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.tertiary.copy(alpha = pulseAlpha))
-                    )
-                }
             }
 
             Spacer(modifier = Modifier.height(8.dp))
@@ -346,11 +326,22 @@ private fun AppGridItem(
                     text = { Text("Uninstall") },
                     onClick = {
                         showMenu = false
-                        onUninstall()
+                        confirmUninstall = true
                     }
                 )
             }
         }
+    }
+    if (confirmUninstall) {
+        AlertDialog(
+            onDismissRequest = { confirmUninstall = false },
+            title = { Text("Remove ${app.appName}?") },
+            text = { Text("This permanently deletes this virtual copy and its local data. The original app on your phone is not removed.") },
+            confirmButton = {
+                TextButton(onClick = { confirmUninstall = false; onUninstall() }) { Text("Remove virtual copy") }
+            },
+            dismissButton = { TextButton(onClick = { confirmUninstall = false }) { Text("Cancel") } }
+        )
     }
 }
 
@@ -555,6 +546,15 @@ private fun InitializingScreen(status: EngineStatus) {
                 textAlign = TextAlign.Center
             )
 
+            if (status == EngineStatus.ERROR) {
+                Spacer(modifier = Modifier.height(16.dp))
+                Text(
+                    text = "Close and reopen Notepad and try again. Your notes and virtual apps are not removed. If it keeps failing, collect a logcat around startup; logs may contain private information.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
+                )
+            }
             if (status != EngineStatus.ERROR) {
                 Spacer(modifier = Modifier.height(32.dp))
 

@@ -120,12 +120,21 @@ jobs:
         run: |
           sdkmanager.bat --install 'platforms;android-35' 'build-tools;35.0.0' 'ndk;27.1.12297006' 'cmake;3.22.1'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Assemble app from a path with spaces using JDK 21
+      - name: Check the local emulator script syntax and safety guard
+        working-directory: project with spaces
+        shell: pwsh
+        run: |
+          $tokens = $null; $parseErrors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path 'scripts/test-disposable-emulator.ps1').Path, [ref]$tokens, [ref]$parseErrors) | Out-Null
+          if ($parseErrors.Count -gt 0) { $parseErrors | ForEach-Object { Write-Error $_ }; exit 1 }
+          try { & ./scripts/test-disposable-emulator.ps1 -Serial 'physical-device' -DisposableEmulator; throw 'Unsafe serial was accepted' }
+          catch { if ($_.Exception.Message -notmatch 'disposable emulator serial') { throw } }
+      - name: Assemble and verify app from a path with spaces using JDK 21
         working-directory: project with spaces
         shell: pwsh
         run: |
           java -version
-          .\gradlew.bat :app:assembleDebug --stacktrace --console=plain
+          .\gradlew.bat verifyLocalBuild --stacktrace --console=plain
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   inspect-vm:

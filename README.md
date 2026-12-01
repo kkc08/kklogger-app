@@ -28,6 +28,26 @@ Requirements: JDK 17 (used in Linux CI) or JDK 21, Android SDK platform 35, buil
 
 On Windows use `gradlew.bat :app:assembleDebug`. The native CMake configuration removes `-no-canonical-prefixes` on Windows to work around NDK C++ runtime resolution with paths containing spaces. Output: `app/build/outputs/apk/debug/app-debug.apk`. It is debug-signed, not suitable as a release APK. The GitHub Actions workflow builds a debug APK when configured on GitHub.
 
+## Verify locally in Android Studio or a terminal
+
+The build does not require GitHub. Choose Gradle JDK 17 or 21, then run the **verifyLocalBuild** Gradle task from Android Studio's Gradle panel, or in a terminal:
+
+```powershell
+.\gradlew.bat verifyLocalBuild
+```
+
+This builds the debug APK, Android test APK and test app bundle, and runs the existing Notepad and VM JVM tests. It does **not** run on a device or prove that guest apps launch. Your debug APK is still `app/build/outputs/apk/debug/app-debug.apk`. On macOS/Linux use `./gradlew verifyLocalBuild`.
+
+### Optional emulator tests (Windows)
+
+**Use only a disposable Android Studio emulator.** The test script clears all Notepad data and replaces/uninstalls the `com.zui.vmguest` fixture on the selected emulator. Never run it on an emulator containing notes, virtual apps or other valuable data. Start an English-language Android 15 (API 35) emulator, ensure `adb` is on PATH, check `adb devices`, then explicitly supply its serial:
+
+```powershell
+.\scripts\test-disposable-emulator.ps1 -Serial emulator-5554 -DisposableEmulator
+```
+
+To also test a real language-split APK, download the official bundletool JAR separately and pass `-BundletoolJar "C:\path\to\bundletool.jar"`; without it the split test is skipped and the script says so. The script builds locally; it tests PIN/offline note persistence, tag Book view and a minimal installed guest's visible launch. The split fixture test uninstalls the original fixture before launching its virtual clone. These checks are limited and may expose intermittent failures; they do not verify your particular apps, online sync, upgrades or physical devices. The script does not automatically collect or upload logcat. If you choose to collect logs for troubleshooting, review them for personal data before sharing.
+
 ## Privacy and known limitations
 
 The server stores notes/calendar, media and chat IDs in its SQLite database without application-level encryption. Provider keys and bot tokens are encrypted at rest with a separately stored server key. An authenticated account can retrieve its own secrets for restoration to a signed-in phone; server/account compromise could expose them. HTTPS and credentials are required for online operations. Experimental automatic sign-in stores the session token (not the password) in Android Keystore-backed encrypted preferences, validates it with the server when the app restarts, and resumes foreground sync when online. An outage offers retry or separate offline mode; expiry or revocation requires signing in again. Settings sign-out revokes the current server session. Exiting to the mode selector clears the phone's saved session but does not revoke the server session, which expires after seven days. No new sync work is scheduled in offline mode, although an already in-flight network request may finish after switching modes. Automatic sign-in has not yet been tested on a device.
