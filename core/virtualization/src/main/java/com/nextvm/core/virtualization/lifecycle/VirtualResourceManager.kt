@@ -537,7 +537,7 @@ class VirtualResourceManager @Inject constructor() {
             // LSPosed HiddenApiBypass: invoke hidden methods when standard reflection is blocked
             if (Build.VERSION.SDK_INT >= 28) {
                 Timber.tag(TAG).d("Standard reflection failed for ApkAssets, trying HiddenApiBypass...")
-                
+
                 // Try loadFromPath(String, int) via HiddenApiBypass
                 val resultWithFlags = runSafe(TAG) {
                     val flags = if (isSystem) 1 else 0

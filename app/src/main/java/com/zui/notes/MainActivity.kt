@@ -2,27 +2,23 @@ package com.zui.notes
 
 import android.os.Bundle
 import android.app.Activity
-import android.content.ClipData
 import android.content.Context
 import android.content.Intent
-import android.provider.MediaStore
-import android.graphics.Bitmap
+import android.widget.MediaController
+import android.widget.VideoView
 import java.io.File
-import java.io.FileOutputStream
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.FileProvider
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.Canvas
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
-import android.graphics.BitmapFactory
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
@@ -213,7 +209,6 @@ class StudyViewModel : ViewModel() {
     var breakUntil by mutableLongStateOf(0L)
     var completedBreakSeconds by mutableLongStateOf(0L)
     var recordedVideo by mutableStateOf<String?>(null)
-    var pendingVideo by mutableStateOf<String?>(null)
     var pendingVideoPath by mutableStateOf<String?>(null)
     var status by mutableStateOf("")
     var saving by mutableStateOf(false)
@@ -266,12 +261,12 @@ private val accent = AppPalette.Accent
         Scaffold(containerColor = AppPalette.Background, topBar = {
             Column(Modifier.fillMaxWidth().background(AppPalette.Background).padding(horizontal = 22.dp, vertical = if (tab == "AI Chat") 8.dp else 18.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) { Text("ZUI / NOTEBOOK", color = muted, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold); Text(when (tab) { "Zenith" -> "Zenith"; "VM" -> "Virtual apps"; else -> "Notepad" }, style = if (tab in setOf("AI Chat", "Zenith", "VM")) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = ink); if (sync != null && tab !in setOf("AI Chat", "Zenith", "VM")) Text(if (sync.busy) "Syncing…" else if (sync.conflicts.isNotEmpty()) "Sync needs review in Settings" else sync.status, maxLines = 2, color = muted, style = MaterialTheme.typography.labelSmall) }
+                    Column(Modifier.weight(1f)) { Text("ZUI / NOTEBOOK", color = muted, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold); Text(if (tab == "Zenith") "Zenith" else "Notepad", style = if (tab in setOf("AI Chat", "Zenith")) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = ink); if (sync != null && tab !in setOf("AI Chat", "Zenith")) Text(if (sync.busy) "Syncing…" else if (sync.conflicts.isNotEmpty()) "Sync needs review in Settings" else sync.status, maxLines = 2, color = muted, style = MaterialTheme.typography.labelSmall) }
                     TextButton(onClick = onExit) { Text(if (online == null) "Offline · Exit" else "${online.username} · Exit") }
                 }
                 Spacer(Modifier.height(if (tab == "AI Chat") 4.dp else 16.dp))
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("Notes", "Calendar", "Study", "Zenith", "AI Chat", "VM", "Settings").forEach { name -> FilterChip(selected = tab == name, onClick = { tab = name }, label = { Text(name) }, leadingIcon = when (name) { "Notes" -> ({ Icon(Icons.Default.EditNote, null, Modifier.size(18.dp)) }); "Zenith" -> ({ Icon(Icons.Default.School, null, Modifier.size(18.dp)) }); else -> null }) }
+                    listOf("Notes", "Calendar", "Study", "Zenith", "AI Chat", "Settings").forEach { name -> FilterChip(selected = tab == name, onClick = { tab = name }, label = { Text(name) }, leadingIcon = when (name) { "Notes" -> ({ Icon(Icons.Default.EditNote, null, Modifier.size(18.dp)) }); "Zenith" -> ({ Icon(Icons.Default.School, null, Modifier.size(18.dp)) }); else -> null }) }
                 }
             }
         }, floatingActionButton = { if (tab == "Notes") FloatingActionButton(onClick = { draft.open(null) }, containerColor = accent, contentColor = Color.White) { Icon(Icons.Default.Add, "New note") } }) { pad ->
@@ -303,7 +298,6 @@ private val accent = AppPalette.Accent
                     "Study" -> StudyScreen(db, online?.id, viewModel(key = "study-${online?.id ?: "offline"}"))
                     "Zenith" -> ZenithScreen(db.zenith(), scope)
                     "AI Chat" -> if (online == null) EmptyCard("AI Chat is online only", "Choose online mode and sign in to use your AI keys and web search.") else AiChatScreen(online, chat, scope, secretRestore?.revision ?: 0, onOpenSettings = { tab = "Settings" })
-                    "VM" -> if (android.os.Build.VERSION.SDK_INT >= 26) com.nextvm.core.designsystem.theme.NextVmTheme(darkTheme = true) { com.nextvm.app.NextVmApp() } else EmptyCard("VM requires Android 8 or later", "Notes and other features remain available on this device.")
                     else -> if (online == null || sync == null || secretRestore == null) OfflineSettings() else OnlineSettings(online, sync, secretRestore, db, onExit)
                 }
             }
@@ -378,19 +372,8 @@ private val accent = AppPalette.Accent
             catch (_: Exception) { draft.status = "Image access may not persist; check the attachment after restarting." }
         }
     }
-    val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicturePreview()) { bitmap ->
-        if (bitmap != null) try {
-            val file = File(context.filesDir, "note-${UUID.randomUUID()}.jpg")
-            FileOutputStream(file).use { check(bitmap.compress(Bitmap.CompressFormat.JPEG, 90, it)) }
-            draft.imageUri = Uri.fromFile(file).toString()
-        } catch (_: Exception) { draft.status = "Could not save captured photo" }
-    }
-    val cameraPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) {
-            try { camera.launch(null) }
-            catch (_: Exception) { draft.status = "Could not start a camera app. Check that a camera app is installed and enabled." }
-        } else draft.status = "Camera permission is required. Allow camera access in Android Settings and try again."
-    }
+    var showInAppCamera by remember { mutableStateOf(false) }
+    var cameraOutputFile by remember { mutableStateOf<File?>(null) }
     AlertDialog(onDismissRequest = close, title = { Text(if (draft.original == null) "New note" else "Edit note") }, text = {
         Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             OutlinedTextField(draft.title, { draft.title = it }, label = { Text("Title") }, singleLine = true, enabled = !draft.saving)
@@ -399,10 +382,8 @@ private val accent = AppPalette.Accent
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(enabled = !draft.saving, onClick = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }) { Icon(Icons.Default.Image, null); Text(" Add image") }
                 OutlinedButton(enabled = !draft.saving, onClick = {
-                    if (androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.CAMERA) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                        try { camera.launch(null) }
-                        catch (_: Exception) { draft.status = "Could not start a camera app. Check that a camera app is installed and enabled." }
-                    } else cameraPermission.launch(android.Manifest.permission.CAMERA)
+                    cameraOutputFile = File(context.filesDir, "note-${UUID.randomUUID()}.jpg")
+                    showInAppCamera = true
                 }) { Icon(Icons.Default.CameraAlt, null); Text(" Camera") }
                 OutlinedButton(enabled = !draft.saving, onClick = { draft.showDrawing = true }) { Icon(Icons.Default.Draw, null); Text(" Draw") }
                 if (draft.imageUri != null) OutlinedButton(enabled = !draft.saving && !draft.reading, onClick = {
@@ -437,6 +418,15 @@ private val accent = AppPalette.Accent
         save(Note(draft.original?.id ?: UUID.randomUUID().toString(), draft.title, draft.body, draft.tags, imageUri = draft.imageUri, drawingData = draft.drawingData, libraryId = draft.libraryId))
     }) { Text(if (draft.saving) "Saving…" else "Save") } }, dismissButton = { TextButton(enabled = !draft.saving, onClick = close) { Text("Cancel") } })
     if (draft.showDrawing) DrawingDialog(draft.drawingData, onClose = { draft.showDrawing = false }, onSave = { draft.drawingData = it; draft.showDrawing = false })
+    if (showInAppCamera) {
+        val output = cameraOutputFile ?: File(context.filesDir, "note-${UUID.randomUUID()}.jpg").also { cameraOutputFile = it }
+        InAppCameraDialog(
+            mode = InAppCameraMode.PHOTO,
+            outputFile = output,
+            onPhotoCaptured = { file -> draft.imageUri = Uri.fromFile(file).toString(); draft.status = "Photo added to this note."; showInAppCamera = false; cameraOutputFile = null },
+            onDismiss = { output.delete(); showInAppCamera = false; cameraOutputFile = null },
+        )
+    }
 }
 
 private fun decodeStrokes(data: String?): List<MutableList<Offset>> = data.orEmpty().split('|').mapNotNull { stroke ->
@@ -507,13 +497,6 @@ private fun encodeStrokes(strokes: List<List<Offset>>): String = strokes.joinToS
     )
 }
 
-internal fun buildStudyVideoCaptureIntent(uri: Uri): Intent = Intent(MediaStore.ACTION_VIDEO_CAPTURE).apply {
-    putExtra(MediaStore.EXTRA_OUTPUT, uri)
-    clipData = ClipData.newRawUri("Study video", uri)
-    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-    putExtra(MediaStore.EXTRA_VIDEO_QUALITY, 1)
-}
-
 private fun managedStudyVideoFile(context: Context, uriText: String, accountId: String?): File? {
     return try {
         val uri = Uri.parse(uriText)
@@ -547,33 +530,7 @@ private fun deleteManagedStudyVideo(context: Context, uriText: String, accountId
     var deleteSession by remember { mutableStateOf<StudySession?>(null) }
     var deletingSession by remember { mutableStateOf(false) }
     var tick by remember { mutableLongStateOf(System.currentTimeMillis()) }; var showBreak by remember { mutableStateOf(false) }
-    val videoCapture = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        val path = study.pendingVideoPath
-        val capturedFile = path?.let(::File)
-        if (result.resultCode == Activity.RESULT_OK && study.pendingVideo != null && capturedFile?.isFile == true && capturedFile.length() > 0L) {
-            recordedVideo = study.pendingVideo
-            status = "Video saved with this study session."
-        } else {
-            capturedFile?.delete()
-            status = if (result.resultCode == Activity.RESULT_CANCELED) "Video capture cancelled." else "Camera did not save a video. Try another camera app or check its permissions."
-        }
-        study.pendingVideo = null; study.pendingVideoPath = null
-    }
-    val cameraPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        val pending = study.pendingVideo
-        if (granted && pending != null) {
-            try { videoCapture.launch(buildStudyVideoCaptureIntent(Uri.parse(pending))) }
-            catch (_: Exception) {
-                study.pendingVideoPath?.let { File(it).delete() }
-                study.pendingVideo = null; study.pendingVideoPath = null
-                status = "Could not open the camera app. Check that a video-capable camera app is installed."
-            }
-        } else {
-            study.pendingVideoPath?.let { File(it).delete() }
-            study.pendingVideo = null; study.pendingVideoPath = null
-            status = "Camera permission is required. Allow camera access in Android Settings and try again."
-        }
-    }
+    var showStudyCamera by remember { mutableStateOf(false) }
     LaunchedEffect(start, breakUntil) { while (start != 0L) { tick = System.currentTimeMillis(); kotlinx.coroutines.delay(1000) } }
     val active = start != 0L
     val elapsed = if (active) (((tick - start) / 1000) - study.completedBreakSeconds - elapsedBreakSeconds(study.breakStartedAt, breakUntil, tick)).coerceAtLeast(0) else 0
@@ -583,7 +540,7 @@ private fun deleteManagedStudyVideo(context: Context, uriText: String, accountId
         Text("Make focus time count.", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
         Text("Focus sessions and break history are saved on this device. During a session, you can optionally record a video clip and keep or remove it before saving.", color = muted)
         OutlinedTextField(title, { title = it }, Modifier.fillMaxWidth(), label = { Text("Session title") }, singleLine = true, enabled = !active)
-        Text("Video quality is controlled by your camera app.", color = muted, style = MaterialTheme.typography.bodySmall)
+        Text("Video quality is selected automatically by CameraX based on the available hardware.", color = muted, style = MaterialTheme.typography.bodySmall)
         if (active) {
             Text(if (onBreak) "BREAK · ${((breakUntil - tick).coerceAtLeast(0) / 60000)} min left" else "FOCUS · ${elapsed / 60} min ${elapsed % 60} sec", color = accent, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -593,15 +550,11 @@ private fun deleteManagedStudyVideo(context: Context, uriText: String, accountId
                         val dir = File(context.filesDir, "recordings")
                         check(dir.isDirectory || dir.mkdirs()) { "Could not create private video storage." }
                         val file = File(dir, "study-${UUID.randomUUID()}.mp4")
-                        check(file.createNewFile()) { "Could not prepare a video file." }
-                        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-                        study.pendingVideo = uri.toString(); study.pendingVideoPath = file.absolutePath
-                        if (androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.CAMERA) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                            videoCapture.launch(buildStudyVideoCaptureIntent(uri))
-                        } else cameraPermission.launch(android.Manifest.permission.CAMERA)
+                        study.pendingVideoPath = file.absolutePath
+                        showStudyCamera = true
                     } catch (_: Exception) {
                         study.pendingVideoPath?.let { File(it).delete() }
-                        study.pendingVideo = null; study.pendingVideoPath = null; status = "Could not open a camera app or prepare private video storage."
+                        study.pendingVideoPath = null; status = "Could not prepare private video storage for the in-app camera."
                     }
                 }) { Icon(Icons.Default.Videocam, null); Text(" Video") }
                 Button(enabled = !study.saving, onClick = {
@@ -621,13 +574,26 @@ private fun deleteManagedStudyVideo(context: Context, uriText: String, accountId
                 }, modifier = Modifier.weight(1f)) { Icon(Icons.Default.Stop, null); Text(if (study.saving) " Saving…" else " End session") }
             }
             recordedVideo?.let { video ->
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Video ready to save with this session.", Modifier.weight(1f), color = accent, style = MaterialTheme.typography.bodySmall)
-                    TextButton(enabled = !study.saving, onClick = {
-                        deleteManagedStudyVideo(context, video, accountId)
-                        recordedVideo = null
-                        status = "Recorded video removed."
-                    }) { Icon(Icons.Default.DeleteOutline, null); Text("Remove") }
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Preview · video will be saved with this session.", Modifier.weight(1f), color = accent, style = MaterialTheme.typography.bodySmall)
+                        TextButton(enabled = !study.saving, onClick = {
+                            deleteManagedStudyVideo(context, video, accountId)
+                            recordedVideo = null
+                            status = "Recorded video removed."
+                        }) { Icon(Icons.Default.DeleteOutline, null); Text("Remove") }
+                    }
+                    AndroidView(
+                        factory = { viewContext ->
+                            VideoView(viewContext).apply {
+                                setVideoURI(Uri.parse(video))
+                                setMediaController(MediaController(viewContext))
+                                setOnPreparedListener { player -> player.isLooping = true; start() }
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth().height(210.dp),
+                        update = { },
+                    )
                 }
             }
         } else Button(onClick = { start = System.currentTimeMillis(); study.completedBreakSeconds = 0; study.breakStartedAt = 0; breakUntil = 0 }, modifier = Modifier.fillMaxWidth()) { Icon(Icons.Default.PlayArrow, null); Text(" Start study session") }
@@ -734,6 +700,26 @@ private fun deleteManagedStudyVideo(context: Context, uriText: String, accountId
         study.completedBreakSeconds += elapsedBreakSeconds(study.breakStartedAt, breakUntil, now)
         study.breakStartedAt = now; breakUntil = now + mins * 60_000L; showBreak = false
     }) { Text("${mins}m") } } } } }, confirmButton = { TextButton(onClick = { showBreak = false }) { Text("Cancel") } })
+    if (showStudyCamera) {
+        val output = study.pendingVideoPath?.let(::File)
+        if (output != null) InAppCameraDialog(
+            mode = InAppCameraMode.VIDEO,
+            outputFile = output,
+            onVideoCaptured = { file ->
+                if (file.isFile && file.length() > 0L) {
+                    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                    recordedVideo = uri.toString()
+                    status = "Video captured. Preview it below before saving the session."
+                } else status = "The camera did not produce a video file. Try recording again."
+                study.pendingVideoPath = null; showStudyCamera = false
+            },
+            onDismiss = {
+                output.delete()
+                study.pendingVideoPath = null; showStudyCamera = false
+                status = "Video recording cancelled."
+            },
+        )
+    }
 }
 
 @Composable private fun NoteCard(note: Note, onOpen: () -> Unit, onMove: () -> Unit, onDelete: () -> Unit) {

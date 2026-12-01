@@ -5,7 +5,7 @@ import com.nextvm.core.model.VirtualConstants
 import timber.log.Timber
 
 /**
- * VirtualProcessManager manages the allocation and lifecycle 
+ * VirtualProcessManager manages the allocation and lifecycle
  * of virtual process slots.
  *
  * Each guest app runs in its own process slot (:p0, :p1, :p2...),

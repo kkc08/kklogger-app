@@ -174,7 +174,8 @@ private fun messagesForRequest(lines: List<ChatLine>, question: String): JSONArr
     var showClearConfirmation by remember { mutableStateOf(false) }
     var showChatSettings by remember { mutableStateOf(false) }
     var showHistory by remember { mutableStateOf(false) }
-    var cameraUri by remember { mutableStateOf<android.net.Uri?>(null) }
+    var showInAppCamera by remember { mutableStateOf(false) }
+    var cameraOutputFile by remember { mutableStateOf<java.io.File?>(null) }
     val configured = remember(state.selectedId, keyVersion, restoreRevision) { try { state.selectedId.isNotBlank() && phoneKeys?.get(session.id, state.selectedId) != null } catch (_: Exception) { false } }
     val listState = rememberLazyListState()
     val attachmentPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -190,25 +191,6 @@ private fun messagesForRequest(lines: List<ChatLine>, question: String): JSONArr
                 finally { state.loadingAttachment = false }
             }
         }
-    }
-    val cameraCapture = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { captured ->
-        val uri = cameraUri
-        if (captured && uri != null) {
-            state.loadingAttachment = true
-            scope.launch {
-                try { state.attachment = readCapturedPhonePhoto(context, uri); state.status = "Photo attached. It will be sent to the selected AI provider with your next message." }
-                catch (e: CancellationException) { throw e }
-                catch (e: Exception) { state.status = e.message ?: "Could not attach the photo." }
-                finally { state.loadingAttachment = false; cameraUri = null }
-            }
-        } else cameraUri = null
-    }
-    val cameraPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        val uri = cameraUri
-        if (granted && uri != null) {
-            try { cameraCapture.launch(uri) }
-            catch (_: Exception) { cameraUri = null; state.status = "Could not start a camera app. Check that a camera app is installed and enabled." }
-        } else { cameraUri = null; state.status = "Camera permission is required to take a photo. Allow it in Android Settings and try again." }
     }
     fun loadKeys() {
         if (state.loadingKeys || state.busy) return
@@ -367,12 +349,9 @@ private fun messagesForRequest(lines: List<ChatLine>, question: String): JSONArr
                         onClick = {
                             try {
                                 val captureDir = java.io.File(context.cacheDir, "ai-chat").apply { mkdirs() }
-                                val photo = java.io.File(captureDir, "${java.util.UUID.randomUUID()}.jpg")
-                                cameraUri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", photo)
-                                if (androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.CAMERA) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                                    cameraCapture.launch(requireNotNull(cameraUri))
-                                } else cameraPermission.launch(android.Manifest.permission.CAMERA)
-                            } catch (e: Exception) { state.status = "Could not open the camera. Check that a camera app is available." }
+                                cameraOutputFile = java.io.File(captureDir, "${java.util.UUID.randomUUID()}.jpg")
+                                showInAppCamera = true
+                            } catch (e: Exception) { state.status = "Could not prepare in-app camera storage." }
                         },
                         contentPadding = PaddingValues(horizontal = 6.dp),
                     ) {
@@ -423,6 +402,26 @@ private fun messagesForRequest(lines: List<ChatLine>, question: String): JSONArr
                     phoneKeys!!.save(session.id, target, secret.trim()); keyVersion++; state.status = "Phone key saved."; phoneKeyTarget = null
                 } catch (_: Exception) { state.status = "Could not save the phone key. Check the selected key and try again."; phoneKeyTarget = null }
             }) { Text("Save") } }, dismissButton = { TextButton(onClick = { phoneKeyTarget = null }) { Text("Cancel") } })
+    }
+    if (showInAppCamera) {
+        val output = cameraOutputFile ?: java.io.File(context.cacheDir, "ai-chat/${java.util.UUID.randomUUID()}.jpg").also { cameraOutputFile = it }
+        InAppCameraDialog(
+            mode = InAppCameraMode.PHOTO,
+            outputFile = output,
+            onPhotoCaptured = { file ->
+                state.loadingAttachment = true
+                scope.launch {
+                    try {
+                        val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                        state.attachment = readCapturedPhonePhoto(context, uri)
+                        state.status = "Photo attached. It will be sent to the selected AI provider with your next message."
+                    } catch (e: CancellationException) { throw e }
+                    catch (e: Exception) { state.status = e.message ?: "Could not attach the captured photo." }
+                    finally { state.loadingAttachment = false; showInAppCamera = false; cameraOutputFile = null }
+                }
+            },
+            onDismiss = { output.delete(); showInAppCamera = false; cameraOutputFile = null },
+        )
     }
 }
 

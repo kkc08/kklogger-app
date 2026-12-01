@@ -32,7 +32,7 @@ import javax.inject.Singleton
  *   Main process (com.nextvm.app) — UI, launcher
  *   Service process (:x) — Engine daemon, BinderProvider
  *   Guest process :p0 — Guest app #1 main process
- *   Guest process :p1 — Guest app #2 main process  
+ *   Guest process :p1 — Guest app #2 main process
  *   Guest process :p2..N — Additional apps or sub-processes
  *
  * When a guest app declares android:process=":remote", we allocate

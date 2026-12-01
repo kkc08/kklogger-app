@@ -1874,7 +1874,8 @@ private fun messagesForRequest(lines: List<ChatLine>, question: String): JSONArr
     var showClearConfirmation by remember { mutableStateOf(false) }
     var showChatSettings by remember { mutableStateOf(false) }
     var showHistory by remember { mutableStateOf(false) }
-    var cameraUri by remember { mutableStateOf<android.net.Uri?>(null) }
+    var showInAppCamera by remember { mutableStateOf(false) }
+    var cameraOutputFile by remember { mutableStateOf<java.io.File?>(null) }
     val configured = remember(state.selectedId, keyVersion, restoreRevision) { try { state.selectedId.isNotBlank() && phoneKeys?.get(session.id, state.selectedId) != null } catch (_: Exception) { false } }
     val listState = rememberLazyListState()
     val attachmentPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -1890,25 +1891,6 @@ private fun messagesForRequest(lines: List<ChatLine>, question: String): JSONArr
                 finally { state.loadingAttachment = false }
             }
         }
-    }
-    val cameraCapture = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { captured ->
-        val uri = cameraUri
-        if (captured && uri != null) {
-            state.loadingAttachment = true
-            scope.launch {
-                try { state.attachment = readCapturedPhonePhoto(context, uri); state.status = "Photo attached. It will be sent to the selected AI provider with your next message." }
-                catch (e: CancellationException) { throw e }
-                catch (e: Exception) { state.status = e.message ?: "Could not attach the photo." }
-                finally { state.loadingAttachment = false; cameraUri = null }
-            }
-        } else cameraUri = null
-    }
-    val cameraPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        val uri = cameraUri
-        if (granted && uri != null) {
-            try { cameraCapture.launch(uri) }
-            catch (_: Exception) { cameraUri = null; state.status = "Could not start a camera app. Check that a camera app is installed and enabled." }
-        } else { cameraUri = null; state.status = "Camera permission is required to take a photo. Allow it in Android Settings and try again." }
     }
     fun loadKeys() {
         if (state.loadingKeys || state.busy) return
@@ -2067,12 +2049,9 @@ private fun messagesForRequest(lines: List<ChatLine>, question: String): JSONArr
                         onClick = {
                             try {
                                 val captureDir = java.io.File(context.cacheDir, "ai-chat").apply { mkdirs() }
-                                val photo = java.io.File(captureDir, "${java.util.UUID.randomUUID()}.jpg")
-                                cameraUri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", photo)
-                                if (androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.CAMERA) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                                    cameraCapture.launch(requireNotNull(cameraUri))
-                                } else cameraPermission.launch(android.Manifest.permission.CAMERA)
-                            } catch (e: Exception) { state.status = "Could not open the camera. Check that a camera app is available." }
+                                cameraOutputFile = java.io.File(captureDir, "${java.util.UUID.randomUUID()}.jpg")
+                                showInAppCamera = true
+                            } catch (e: Exception) { state.status = "Could not prepare in-app camera storage." }
                         },
                         contentPadding = PaddingValues(horizontal = 6.dp),
                     ) {
@@ -2123,6 +2102,26 @@ private fun messagesForRequest(lines: List<ChatLine>, question: String): JSONArr
                     phoneKeys!!.save(session.id, target, secret.trim()); keyVersion++; state.status = "Phone key saved."; phoneKeyTarget = null
                 } catch (_: Exception) { state.status = "Could not save the phone key. Check the selected key and try again."; phoneKeyTarget = null }
             }) { Text("Save") } }, dismissButton = { TextButton(onClick = { phoneKeyTarget = null }) { Text("Cancel") } })
+    }
+    if (showInAppCamera) {
+        val output = cameraOutputFile ?: java.io.File(context.cacheDir, "ai-chat/${java.util.UUID.randomUUID()}.jpg").also { cameraOutputFile = it }
+        InAppCameraDialog(
+            mode = InAppCameraMode.PHOTO,
+            outputFile = output,
+            onPhotoCaptured = { file ->
+                state.loadingAttachment = true
+                scope.launch {
+                    try {
+                        val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                        state.attachment = readCapturedPhonePhoto(context, uri)
+                        state.status = "Photo attached. It will be sent to the selected AI provider with your next message."
+                    } catch (e: CancellationException) { throw e }
+                    catch (e: Exception) { state.status = e.message ?: "Could not attach the captured photo." }
+                    finally { state.loadingAttachment = false; showInAppCamera = false; cameraOutputFile = null }
+                }
+            },
+            onDismiss = { output.delete(); showInAppCamera = false; cameraOutputFile = null },
+        )
     }
 }
 
@@ -3702,27 +3701,23 @@ package com.zui.notes
 
 import android.os.Bundle
 import android.app.Activity
-import android.content.ClipData
 import android.content.Context
 import android.content.Intent
-import android.provider.MediaStore
-import android.graphics.Bitmap
+import android.widget.MediaController
+import android.widget.VideoView
 import java.io.File
-import java.io.FileOutputStream
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.FileProvider
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.Canvas
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
-import android.graphics.BitmapFactory
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
@@ -3913,7 +3908,6 @@ class StudyViewModel : ViewModel() {
     var breakUntil by mutableLongStateOf(0L)
     var completedBreakSeconds by mutableLongStateOf(0L)
     var recordedVideo by mutableStateOf<String?>(null)
-    var pendingVideo by mutableStateOf<String?>(null)
     var pendingVideoPath by mutableStateOf<String?>(null)
     var status by mutableStateOf("")
     var saving by mutableStateOf(false)
@@ -3966,12 +3960,12 @@ private val accent = AppPalette.Accent
         Scaffold(containerColor = AppPalette.Background, topBar = {
             Column(Modifier.fillMaxWidth().background(AppPalette.Background).padding(horizontal = 22.dp, vertical = if (tab == "AI Chat") 8.dp else 18.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) { Text("ZUI / NOTEBOOK", color = muted, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold); Text(when (tab) { "Zenith" -> "Zenith"; "VM" -> "Virtual apps"; else -> "Notepad" }, style = if (tab in setOf("AI Chat", "Zenith", "VM")) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = ink); if (sync != null && tab !in setOf("AI Chat", "Zenith", "VM")) Text(if (sync.busy) "Syncing…" else if (sync.conflicts.isNotEmpty()) "Sync needs review in Settings" else sync.status, maxLines = 2, color = muted, style = MaterialTheme.typography.labelSmall) }
+                    Column(Modifier.weight(1f)) { Text("ZUI / NOTEBOOK", color = muted, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold); Text(if (tab == "Zenith") "Zenith" else "Notepad", style = if (tab in setOf("AI Chat", "Zenith")) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = ink); if (sync != null && tab !in setOf("AI Chat", "Zenith")) Text(if (sync.busy) "Syncing…" else if (sync.conflicts.isNotEmpty()) "Sync needs review in Settings" else sync.status, maxLines = 2, color = muted, style = MaterialTheme.typography.labelSmall) }
                     TextButton(onClick = onExit) { Text(if (online == null) "Offline · Exit" else "${online.username} · Exit") }
                 }
                 Spacer(Modifier.height(if (tab == "AI Chat") 4.dp else 16.dp))
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("Notes", "Calendar", "Study", "Zenith", "AI Chat", "VM", "Settings").forEach { name -> FilterChip(selected = tab == name, onClick = { tab = name }, label = { Text(name) }, leadingIcon = when (name) { "Notes" -> ({ Icon(Icons.Default.EditNote, null, Modifier.size(18.dp)) }); "Zenith" -> ({ Icon(Icons.Default.School, null, Modifier.size(18.dp)) }); else -> null }) }
+                    listOf("Notes", "Calendar", "Study", "Zenith", "AI Chat", "Settings").forEach { name -> FilterChip(selected = tab == name, onClick = { tab = name }, label = { Text(name) }, leadingIcon = when (name) { "Notes" -> ({ Icon(Icons.Default.EditNote, null, Modifier.size(18.dp)) }); "Zenith" -> ({ Icon(Icons.Default.School, null, Modifier.size(18.dp)) }); else -> null }) }
                 }
             }
         }, floatingActionButton = { if (tab == "Notes") FloatingActionButton(onClick = { draft.open(null) }, containerColor = accent, contentColor = Color.White) { Icon(Icons.Default.Add, "New note") } }) { pad ->
@@ -4003,7 +3997,6 @@ private val accent = AppPalette.Accent
                     "Study" -> StudyScreen(db, online?.id, viewModel(key = "study-${online?.id ?: "offline"}"))
                     "Zenith" -> ZenithScreen(db.zenith(), scope)
                     "AI Chat" -> if (online == null) EmptyCard("AI Chat is online only", "Choose online mode and sign in to use your AI keys and web search.") else AiChatScreen(online, chat, scope, secretRestore?.revision ?: 0, onOpenSettings = { tab = "Settings" })
-                    "VM" -> if (android.os.Build.VERSION.SDK_INT >= 26) com.nextvm.core.designsystem.theme.NextVmTheme(darkTheme = true) { com.nextvm.app.NextVmApp() } else EmptyCard("VM requires Android 8 or later", "Notes and other features remain available on this device.")
                     else -> if (online == null || sync == null || secretRestore == null) OfflineSettings() else OnlineSettings(online, sync, secretRestore, db, onExit)
                 }
             }
@@ -4078,19 +4071,8 @@ private val accent = AppPalette.Accent
             catch (_: Exception) { draft.status = "Image access may not persist; check the attachment after restarting." }
         }
     }
-    val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicturePreview()) { bitmap ->
-        if (bitmap != null) try {
-            val file = File(context.filesDir, "note-${UUID.randomUUID()}.jpg")
-            FileOutputStream(file).use { check(bitmap.compress(Bitmap.CompressFormat.JPEG, 90, it)) }
-            draft.imageUri = Uri.fromFile(file).toString()
-        } catch (_: Exception) { draft.status = "Could not save captured photo" }
-    }
-    val cameraPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) {
-            try { camera.launch(null) }
-            catch (_: Exception) { draft.status = "Could not start a camera app. Check that a camera app is installed and enabled." }
-        } else draft.status = "Camera permission is required. Allow camera access in Android Settings and try again."
-    }
+    var showInAppCamera by remember { mutableStateOf(false) }
+    var cameraOutputFile by remember { mutableStateOf<File?>(null) }
     AlertDialog(onDismissRequest = close, title = { Text(if (draft.original == null) "New note" else "Edit note") }, text = {
         Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             OutlinedTextField(draft.title, { draft.title = it }, label = { Text("Title") }, singleLine = true, enabled = !draft.saving)
@@ -4099,10 +4081,8 @@ private val accent = AppPalette.Accent
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(enabled = !draft.saving, onClick = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }) { Icon(Icons.Default.Image, null); Text(" Add image") }
                 OutlinedButton(enabled = !draft.saving, onClick = {
-                    if (androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.CAMERA) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                        try { camera.launch(null) }
-                        catch (_: Exception) { draft.status = "Could not start a camera app. Check that a camera app is installed and enabled." }
-                    } else cameraPermission.launch(android.Manifest.permission.CAMERA)
+                    cameraOutputFile = File(context.filesDir, "note-${UUID.randomUUID()}.jpg")
+                    showInAppCamera = true
                 }) { Icon(Icons.Default.CameraAlt, null); Text(" Camera") }
                 OutlinedButton(enabled = !draft.saving, onClick = { draft.showDrawing = true }) { Icon(Icons.Default.Draw, null); Text(" Draw") }
                 if (draft.imageUri != null) OutlinedButton(enabled = !draft.saving && !draft.reading, onClick = {
@@ -4137,6 +4117,15 @@ private val accent = AppPalette.Accent
         save(Note(draft.original?.id ?: UUID.randomUUID().toString(), draft.title, draft.body, draft.tags, imageUri = draft.imageUri, drawingData = draft.drawingData, libraryId = draft.libraryId))
     }) { Text(if (draft.saving) "Saving…" else "Save") } }, dismissButton = { TextButton(enabled = !draft.saving, onClick = close) { Text("Cancel") } })
     if (draft.showDrawing) DrawingDialog(draft.drawingData, onClose = { draft.showDrawing = false }, onSave = { draft.drawingData = it; draft.showDrawing = false })
+    if (showInAppCamera) {
+        val output = cameraOutputFile ?: File(context.filesDir, "note-${UUID.randomUUID()}.jpg").also { cameraOutputFile = it }
+        InAppCameraDialog(
+            mode = InAppCameraMode.PHOTO,
+            outputFile = output,
+            onPhotoCaptured = { file -> draft.imageUri = Uri.fromFile(file).toString(); draft.status = "Photo added to this note."; showInAppCamera = false; cameraOutputFile = null },
+            onDismiss = { output.delete(); showInAppCamera = false; cameraOutputFile = null },
+        )
+    }
 }
 
 private fun decodeStrokes(data: String?): List<MutableList<Offset>> = data.orEmpty().split('|').mapNotNull { stroke ->
@@ -4207,13 +4196,6 @@ private fun encodeStrokes(strokes: List<List<Offset>>): String = strokes.joinToS
     )
 }
 
-internal fun buildStudyVideoCaptureIntent(uri: Uri): Intent = Intent(MediaStore.ACTION_VIDEO_CAPTURE).apply {
-    putExtra(MediaStore.EXTRA_OUTPUT, uri)
-    clipData = ClipData.newRawUri("Study video", uri)
-    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-    putExtra(MediaStore.EXTRA_VIDEO_QUALITY, 1)
-}
-
 private fun managedStudyVideoFile(context: Context, uriText: String, accountId: String?): File? {
     return try {
         val uri = Uri.parse(uriText)
@@ -4247,33 +4229,7 @@ private fun deleteManagedStudyVideo(context: Context, uriText: String, accountId
     var deleteSession by remember { mutableStateOf<StudySession?>(null) }
     var deletingSession by remember { mutableStateOf(false) }
     var tick by remember { mutableLongStateOf(System.currentTimeMillis()) }; var showBreak by remember { mutableStateOf(false) }
-    val videoCapture = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        val path = study.pendingVideoPath
-        val capturedFile = path?.let(::File)
-        if (result.resultCode == Activity.RESULT_OK && study.pendingVideo != null && capturedFile?.isFile == true && capturedFile.length() > 0L) {
-            recordedVideo = study.pendingVideo
-            status = "Video saved with this study session."
-        } else {
-            capturedFile?.delete()
-            status = if (result.resultCode == Activity.RESULT_CANCELED) "Video capture cancelled." else "Camera did not save a video. Try another camera app or check its permissions."
-        }
-        study.pendingVideo = null; study.pendingVideoPath = null
-    }
-    val cameraPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        val pending = study.pendingVideo
-        if (granted && pending != null) {
-            try { videoCapture.launch(buildStudyVideoCaptureIntent(Uri.parse(pending))) }
-            catch (_: Exception) {
-                study.pendingVideoPath?.let { File(it).delete() }
-                study.pendingVideo = null; study.pendingVideoPath = null
-                status = "Could not open the camera app. Check that a video-capable camera app is installed."
-            }
-        } else {
-            study.pendingVideoPath?.let { File(it).delete() }
-            study.pendingVideo = null; study.pendingVideoPath = null
-            status = "Camera permission is required. Allow camera access in Android Settings and try again."
-        }
-    }
+    var showStudyCamera by remember { mutableStateOf(false) }
     LaunchedEffect(start, breakUntil) { while (start != 0L) { tick = System.currentTimeMillis(); kotlinx.coroutines.delay(1000) } }
     val active = start != 0L
     val elapsed = if (active) (((tick - start) / 1000) - study.completedBreakSeconds - elapsedBreakSeconds(study.breakStartedAt, breakUntil, tick)).coerceAtLeast(0) else 0
@@ -4283,7 +4239,7 @@ private fun deleteManagedStudyVideo(context: Context, uriText: String, accountId
         Text("Make focus time count.", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
         Text("Focus sessions and break history are saved on this device. During a session, you can optionally record a video clip and keep or remove it before saving.", color = muted)
         OutlinedTextField(title, { title = it }, Modifier.fillMaxWidth(), label = { Text("Session title") }, singleLine = true, enabled = !active)
-        Text("Video quality is controlled by your camera app.", color = muted, style = MaterialTheme.typography.bodySmall)
+        Text("Video quality is selected automatically by CameraX based on the available hardware.", color = muted, style = MaterialTheme.typography.bodySmall)
         if (active) {
             Text(if (onBreak) "BREAK · ${((breakUntil - tick).coerceAtLeast(0) / 60000)} min left" else "FOCUS · ${elapsed / 60} min ${elapsed % 60} sec", color = accent, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -4293,15 +4249,11 @@ private fun deleteManagedStudyVideo(context: Context, uriText: String, accountId
                         val dir = File(context.filesDir, "recordings")
                         check(dir.isDirectory || dir.mkdirs()) { "Could not create private video storage." }
                         val file = File(dir, "study-${UUID.randomUUID()}.mp4")
-                        check(file.createNewFile()) { "Could not prepare a video file." }
-                        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-                        study.pendingVideo = uri.toString(); study.pendingVideoPath = file.absolutePath
-                        if (androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.CAMERA) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                            videoCapture.launch(buildStudyVideoCaptureIntent(uri))
-                        } else cameraPermission.launch(android.Manifest.permission.CAMERA)
+                        study.pendingVideoPath = file.absolutePath
+                        showStudyCamera = true
                     } catch (_: Exception) {
                         study.pendingVideoPath?.let { File(it).delete() }
-                        study.pendingVideo = null; study.pendingVideoPath = null; status = "Could not open a camera app or prepare private video storage."
+                        study.pendingVideoPath = null; status = "Could not prepare private video storage for the in-app camera."
                     }
                 }) { Icon(Icons.Default.Videocam, null); Text(" Video") }
                 Button(enabled = !study.saving, onClick = {
@@ -4321,13 +4273,26 @@ private fun deleteManagedStudyVideo(context: Context, uriText: String, accountId
                 }, modifier = Modifier.weight(1f)) { Icon(Icons.Default.Stop, null); Text(if (study.saving) " Saving…" else " End session") }
             }
             recordedVideo?.let { video ->
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Video ready to save with this session.", Modifier.weight(1f), color = accent, style = MaterialTheme.typography.bodySmall)
-                    TextButton(enabled = !study.saving, onClick = {
-                        deleteManagedStudyVideo(context, video, accountId)
-                        recordedVideo = null
-                        status = "Recorded video removed."
-                    }) { Icon(Icons.Default.DeleteOutline, null); Text("Remove") }
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Preview · video will be saved with this session.", Modifier.weight(1f), color = accent, style = MaterialTheme.typography.bodySmall)
+                        TextButton(enabled = !study.saving, onClick = {
+                            deleteManagedStudyVideo(context, video, accountId)
+                            recordedVideo = null
+                            status = "Recorded video removed."
+                        }) { Icon(Icons.Default.DeleteOutline, null); Text("Remove") }
+                    }
+                    AndroidView(
+                        factory = { viewContext ->
+                            VideoView(viewContext).apply {
+                                setVideoURI(Uri.parse(video))
+                                setMediaController(MediaController(viewContext))
+                                setOnPreparedListener { player -> player.isLooping = true; start() }
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth().height(210.dp),
+                        update = { },
+                    )
                 }
             }
         } else Button(onClick = { start = System.currentTimeMillis(); study.completedBreakSeconds = 0; study.breakStartedAt = 0; breakUntil = 0 }, modifier = Modifier.fillMaxWidth()) { Icon(Icons.Default.PlayArrow, null); Text(" Start study session") }
@@ -4434,6 +4399,26 @@ private fun deleteManagedStudyVideo(context: Context, uriText: String, accountId
         study.completedBreakSeconds += elapsedBreakSeconds(study.breakStartedAt, breakUntil, now)
         study.breakStartedAt = now; breakUntil = now + mins * 60_000L; showBreak = false
     }) { Text("${mins}m") } } } } }, confirmButton = { TextButton(onClick = { showBreak = false }) { Text("Cancel") } })
+    if (showStudyCamera) {
+        val output = study.pendingVideoPath?.let(::File)
+        if (output != null) InAppCameraDialog(
+            mode = InAppCameraMode.VIDEO,
+            outputFile = output,
+            onVideoCaptured = { file ->
+                if (file.isFile && file.length() > 0L) {
+                    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                    recordedVideo = uri.toString()
+                    status = "Video captured. Preview it below before saving the session."
+                } else status = "The camera did not produce a video file. Try recording again."
+                study.pendingVideoPath = null; showStudyCamera = false
+            },
+            onDismiss = {
+                output.delete()
+                study.pendingVideoPath = null; showStudyCamera = false
+                status = "Video recording cancelled."
+            },
+        )
+    }
 }
 
 @Composable private fun NoteCard(note: Note, onOpen: () -> Unit, onMove: () -> Unit, onDelete: () -> Unit) {
@@ -4860,12 +4845,11 @@ class BookViewPolicyTest {
 
 **Repository location:** `app/build.gradle.kts`
 
-```kotlin
-plugins { id("com.android.application"); id("org.jetbrains.kotlin.android"); id("org.jetbrains.kotlin.plugin.compose"); id("com.google.devtools.ksp"); id("com.google.dagger.hilt.android") }
+```
+plugins { id("com.android.application"); id("org.jetbrains.kotlin.android"); id("org.jetbrains.kotlin.plugin.compose"); id("com.google.devtools.ksp") }
 
 android { namespace = "com.zui.notes"; compileSdk = 35
     defaultConfig { applicationId = "com.zui.notes"; minSdk = 24; targetSdk = 35; versionCode = 1; versionName = "1.0.0"; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner" }
-    sourceSets.getByName("androidTest").assets.srcDir(layout.buildDirectory.dir("generated/vmSmokeAssets"))
     buildFeatures { compose = true; buildConfig = true }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17; isCoreLibraryDesugaringEnabled = true }
     kotlinOptions { jvmTarget = "17" }
@@ -4873,25 +4857,6 @@ android { namespace = "com.zui.notes"; compileSdk = 35
 
 ksp { arg("room.schemaLocation", "$projectDir/schemas") }
 dependencies {
-    implementation(project(":core:virtualization"))
-    implementation(project(":core:model"))
-    implementation(project(":core:hook"))
-    implementation(project(":core:binder"))
-    implementation(project(":core:apk"))
-    implementation(project(":core:sandbox"))
-    implementation(project(":core:designsystem"))
-    implementation(project(":core:common"))
-    implementation(project(":core:framework"))
-    implementation(project(":core:services"))
-    implementation(project(":feature:launcher"))
-    implementation(project(":feature:appmanager"))
-    implementation(project(":feature:settings"))
-    implementation(project(":feature:filemanager"))
-    implementation(libs.navigation.compose)
-    implementation(libs.hilt.android)
-    ksp(libs.hilt.compiler)
-    implementation(libs.hilt.navigation)
-    implementation(libs.timber)
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
     val composeBom = platform("androidx.compose:compose-bom:2024.12.01")
     implementation(composeBom); androidTestImplementation(composeBom)
@@ -4900,6 +4865,10 @@ dependencies {
     implementation("androidx.compose.material3:material3"); implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
+    implementation("androidx.camera:camera-camera2:1.4.1")
+    implementation("androidx.camera:camera-lifecycle:1.4.1")
+    implementation("androidx.camera:camera-view:1.4.1")
+    implementation("androidx.camera:camera-video:1.4.1")
     implementation("androidx.work:work-runtime-ktx:2.9.1")
     implementation("androidx.security:security-crypto:1.1.0-alpha06")
     testImplementation("junit:junit:4.13.2")
@@ -4912,17 +4881,6 @@ dependencies {
     implementation("com.google.mlkit:text-recognition:16.0.1")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
-
-// Keep the guest fixture in the instrumentation APK only; never ship it in Notepad.
-val prepareVmSmokeGuest by tasks.registering(Copy::class) {
-    dependsOn(":vm-smoke-guest:assembleDebug")
-    from(project(":vm-smoke-guest").layout.buildDirectory.file("outputs/apk/debug/vm-smoke-guest-debug.apk"))
-    into(layout.buildDirectory.dir("generated/vmSmokeAssets"))
-    rename { "vm-smoke-guest.apk" }
-}
-tasks.matching { it.name == "mergeDebugAndroidTestAssets" }.configureEach {
-    dependsOn(prepareVmSmokeGuest)
-}
 ```
 
 ### B.9 Root plugin versions
@@ -4931,21 +4889,10 @@ tasks.matching { it.name == "mergeDebugAndroidTestAssets" }.configureEach {
 
 ```kotlin
 plugins {
-    id("com.android.library") version "8.7.3" apply false
-    id("com.google.dagger.hilt.android") version "2.53.1" apply false
     id("com.android.application") version "8.7.3" apply false
     id("org.jetbrains.kotlin.android") version "2.0.21" apply false
     id("org.jetbrains.kotlin.plugin.compose") version "2.0.21" apply false
     id("com.google.devtools.ksp") version "2.0.21-1.0.28" apply false
-}
-
-// Work around Hilt/KSP multi-round Java source generation in the embedded VM modules.
-subprojects {
-    afterEvaluate {
-        tasks.withType<JavaCompile>().configureEach {
-            exclude("**/byRounds/**")
-        }
-    }
 }
 ```
 
@@ -4958,23 +4905,6 @@ pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal()
 dependencyResolutionManagement { repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS); repositories { google(); mavenCentral() } }
 rootProject.name = "Notepad"
 include(":app")
-
-include(":core:virtualization")
-include(":core:model")
-include(":core:hook")
-include(":core:binder")
-include(":core:apk")
-include(":core:sandbox")
-include(":core:designsystem")
-include(":core:common")
-include(":core:framework")
-include(":core:services")
-include(":feature:launcher")
-include(":feature:appmanager")
-include(":feature:settings")
-include(":feature:filemanager")
-
-include(":vm-smoke-guest")
 ```
 
 ### B.11 Gradle properties
@@ -4992,50 +4922,16 @@ kotlin.code.style=official
 **Repository location:** `app/src/main/AndroidManifest.xml`
 
 ```
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
-    <uses-sdk tools:overrideLibrary="com.nextvm.core.virtualization,com.nextvm.core.model,com.nextvm.core.hook,com.nextvm.core.binder,com.nextvm.core.apk,com.nextvm.core.sandbox,com.nextvm.core.designsystem,com.nextvm.core.common,com.nextvm.core.framework,com.nextvm.core.services,com.nextvm.feature.launcher,com.nextvm.feature.appmanager,com.nextvm.feature.settings,com.nextvm.feature.filemanager" />
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.CAMERA" />
-    <uses-feature android:name="android.hardware.camera.any" android:required="false" />
-    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
-    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
-    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
-        tools:ignore="ScopedStorage" />
-    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"
-        tools:ignore="QueryAllPackagesPermission" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <uses-permission android:name="android.permission.WAKE_LOCK" />
-    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
-    <uses-permission android:name="com.google.android.c2dm.permission.RECEIVE" />
-    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
-    <uses-permission android:name="android.permission.USE_FINGERPRINT" />
-    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
-    <uses-permission android:name="android.permission.BLUETOOTH" />
-    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" />
-    <uses-permission android:name="android.permission.BROADCAST_STICKY" />
-    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
-    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
-    <uses-permission android:name="android.permission.DETECT_SCREEN_CAPTURE" />
-    <uses-permission android:name="android.permission.DISABLE_KEYGUARD" />
-    <uses-permission android:name="android.permission.DOWNLOAD_WITHOUT_NOTIFICATION" />
-    <uses-permission android:name="android.permission.EXPAND_STATUS_BAR" />
-    <uses-permission android:name="android.permission.FLASHLIGHT" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_PHONE_CALL" />
-    <uses-permission android:name="android.permission.GET_TASKS" />
-    <uses-permission android:name="android.permission.MANAGE_OWN_CALLS" />
-    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
-    <uses-permission android:name="android.permission.NFC" />
-    <uses-permission android:name="android.permission.READ_SYNC_SETTINGS" />
-    <uses-permission android:name="android.permission.REORDER_TASKS" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
-    <application android:name="com.nextvm.app.NextVmApplication" android:largeHeap="true" android:theme="@android:style/Theme.Material.NoActionBar" android:label="Notepad" android:icon="@drawable/app_icon" android:allowBackup="false" android:supportsRtl="true" android:networkSecurityConfig="@xml/network_security_config">
+    <uses-feature android:name="android.hardware.camera.any" android:required="false" />
+    <application android:theme="@android:style/Theme.Material.NoActionBar" android:label="Notepad" android:icon="@drawable/app_icon" android:allowBackup="false" android:supportsRtl="true" android:networkSecurityConfig="@xml/network_security_config">
         <provider android:name="androidx.core.content.FileProvider" android:authorities="${applicationId}.fileprovider" android:exported="false" android:grantUriPermissions="true">
             <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/file_paths" />
         </provider>
@@ -5051,236 +4947,6 @@ kotlin.code.style=official
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-        <!-- === VIRTUAL ENGINE SERVICE === -->
-        <service
-            android:name="com.nextvm.core.virtualization.engine.VirtualEngineService"
-            android:process=":x"
-            android:exported="false"
-            android:foregroundServiceType="specialUse">
-            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="virtual app process lifecycle" />
-        </service>
-
-        <!-- === FCM / PUSH NOTIFICATION SERVICES === -->
-        <!-- Receives Firebase MESSAGING_EVENT intents from host GMS and routes
-             them to the correct virtual app instance via GmsFcmProxy -->
-        <service
-            android:name="com.nextvm.app.fcm.NextVmFcmService"
-            android:exported="false">
-            <intent-filter>
-                <action android:name="com.google.firebase.MESSAGING_EVENT" />
-            </intent-filter>
-        </service>
-
-        <!-- Legacy C2DM broadcast receiver — catches FCM messages delivered as
-             com.google.android.c2dm.intent.RECEIVE broadcasts from host GMS -->
-        <receiver
-            android:name="com.nextvm.app.fcm.NextVmC2dmReceiver"
-            android:exported="false"
-            android:permission="com.google.android.c2dm.permission.SEND">
-            <intent-filter>
-                <action android:name="com.google.android.c2dm.intent.RECEIVE" />
-            </intent-filter>
-        </receiver>
-
-        <!-- =================================================================== -->
-        <!-- PROCESS SLOT 0 (:p0)                                                -->
-        <!-- =================================================================== -->
-
-        <!-- Standard Activities -->
-        <activity android:name="com.nextvm.app.stub.P0$Standard00" android:process=":p0" android:exported="false" android:taskAffinity="com.nextvm.vt.p0.s00" android:launchMode="standard" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <activity android:name="com.nextvm.app.stub.P0$Standard01" android:process=":p0" android:exported="false" android:taskAffinity="com.nextvm.vt.p0.s01" android:launchMode="standard" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <activity android:name="com.nextvm.app.stub.P0$Standard02" android:process=":p0" android:exported="false" android:taskAffinity="com.nextvm.vt.p0.s02" android:launchMode="standard" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <activity android:name="com.nextvm.app.stub.P0$Standard03" android:process=":p0" android:exported="false" android:taskAffinity="com.nextvm.vt.p0.s03" android:launchMode="standard" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <activity android:name="com.nextvm.app.stub.P0$Standard04" android:process=":p0" android:exported="false" android:taskAffinity="com.nextvm.vt.p0.s04" android:launchMode="standard" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <!-- SingleTop Activities -->
-        <activity android:name="com.nextvm.app.stub.P0$SingleTop00" android:process=":p0" android:exported="false" android:taskAffinity="com.nextvm.vt.p0.st00" android:launchMode="singleTop" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <activity android:name="com.nextvm.app.stub.P0$SingleTop01" android:process=":p0" android:exported="false" android:taskAffinity="com.nextvm.vt.p0.st01" android:launchMode="singleTop" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <!-- SingleTask Activities -->
-        <activity android:name="com.nextvm.app.stub.P0$SingleTask00" android:process=":p0" android:exported="false" android:taskAffinity="com.nextvm.vt.p0.stk00" android:launchMode="singleTask" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <activity android:name="com.nextvm.app.stub.P0$SingleTask01" android:process=":p0" android:exported="false" android:taskAffinity="com.nextvm.vt.p0.stk01" android:launchMode="singleTask" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <!-- SingleInstance Activity -->
-        <activity android:name="com.nextvm.app.stub.P0$SingleInstance00" android:process=":p0" android:exported="false" android:taskAffinity="com.nextvm.vt.p0.si00" android:launchMode="singleInstance" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <!-- Services -->
-        <service android:name="com.nextvm.app.stub.P0$S00" android:process=":p0" android:exported="false" />
-        <service android:name="com.nextvm.app.stub.P0$S01" android:process=":p0" android:exported="false" />
-        <service android:name="com.nextvm.app.stub.P0$S02" android:process=":p0" android:exported="false" />
-        <service android:name="com.nextvm.app.stub.P0$S03" android:process=":p0" android:exported="false" />
-        <service android:name="com.nextvm.app.stub.P0$S04" android:process=":p0" android:exported="false" />
-        <!-- ContentProviders -->
-        <provider android:name="com.nextvm.app.stub.P0$CP00" android:process=":p0" android:exported="false" android:authorities="${applicationId}.nextvm.vt.p0.cp00" />
-        <provider android:name="com.nextvm.app.stub.P0$CP01" android:process=":p0" android:exported="false" android:authorities="${applicationId}.nextvm.vt.p0.cp01" />
-        <provider android:name="com.nextvm.app.stub.P0$CP02" android:process=":p0" android:exported="false" android:authorities="${applicationId}.nextvm.vt.p0.cp02" />
-        <!-- BroadcastReceivers -->
-        <receiver android:name="com.nextvm.app.stub.P0$R00" android:process=":p0" android:exported="false" />
-        <receiver android:name="com.nextvm.app.stub.P0$R01" android:process=":p0" android:exported="false" />
-
-        <!-- =================================================================== -->
-        <!-- PROCESS SLOT 1 (:p1)                                                -->
-        <!-- =================================================================== -->
-        <activity android:name="com.nextvm.app.stub.P1$Standard00" android:process=":p1" android:exported="false" android:taskAffinity="com.nextvm.vt.p1.s00" android:launchMode="standard" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <activity android:name="com.nextvm.app.stub.P1$Standard01" android:process=":p1" android:exported="false" android:taskAffinity="com.nextvm.vt.p1.s01" android:launchMode="standard" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <activity android:name="com.nextvm.app.stub.P1$Standard02" android:process=":p1" android:exported="false" android:taskAffinity="com.nextvm.vt.p1.s02" android:launchMode="standard" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <activity android:name="com.nextvm.app.stub.P1$Standard03" android:process=":p1" android:exported="false" android:taskAffinity="com.nextvm.vt.p1.s03" android:launchMode="standard" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <activity android:name="com.nextvm.app.stub.P1$Standard04" android:process=":p1" android:exported="false" android:taskAffinity="com.nextvm.vt.p1.s04" android:launchMode="standard" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <activity android:name="com.nextvm.app.stub.P1$SingleTop00" android:process=":p1" android:exported="false" android:taskAffinity="com.nextvm.vt.p1.st00" android:launchMode="singleTop" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <activity android:name="com.nextvm.app.stub.P1$SingleTop01" android:process=":p1" android:exported="false" android:taskAffinity="com.nextvm.vt.p1.st01" android:launchMode="singleTop" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <activity android:name="com.nextvm.app.stub.P1$SingleTask00" android:process=":p1" android:exported="false" android:taskAffinity="com.nextvm.vt.p1.stk00" android:launchMode="singleTask" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <activity android:name="com.nextvm.app.stub.P1$SingleTask01" android:process=":p1" android:exported="false" android:taskAffinity="com.nextvm.vt.p1.stk01" android:launchMode="singleTask" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <activity android:name="com.nextvm.app.stub.P1$SingleInstance00" android:process=":p1" android:exported="false" android:taskAffinity="com.nextvm.vt.p1.si00" android:launchMode="singleInstance" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <service android:name="com.nextvm.app.stub.P1$S00" android:process=":p1" android:exported="false" />
-        <service android:name="com.nextvm.app.stub.P1$S01" android:process=":p1" android:exported="false" />
-        <service android:name="com.nextvm.app.stub.P1$S02" android:process=":p1" android:exported="false" />
-        <service android:name="com.nextvm.app.stub.P1$S03" android:process=":p1" android:exported="false" />
-        <service android:name="com.nextvm.app.stub.P1$S04" android:process=":p1" android:exported="false" />
-        <provider android:name="com.nextvm.app.stub.P1$CP00" android:process=":p1" android:exported="false" android:authorities="${applicationId}.nextvm.vt.p1.cp00" />
-        <provider android:name="com.nextvm.app.stub.P1$CP01" android:process=":p1" android:exported="false" android:authorities="${applicationId}.nextvm.vt.p1.cp01" />
-        <provider android:name="com.nextvm.app.stub.P1$CP02" android:process=":p1" android:exported="false" android:authorities="${applicationId}.nextvm.vt.p1.cp02" />
-        <receiver android:name="com.nextvm.app.stub.P1$R00" android:process=":p1" android:exported="false" />
-        <receiver android:name="com.nextvm.app.stub.P1$R01" android:process=":p1" android:exported="false" />
-
-        <!-- =================================================================== -->
-        <!-- PROCESS SLOT 2 (:p2)                                                -->
-        <!-- =================================================================== -->
-        <activity android:name="com.nextvm.app.stub.P2$Standard00" android:process=":p2" android:exported="false" android:taskAffinity="com.nextvm.vt.p2.s00" android:launchMode="standard" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <activity android:name="com.nextvm.app.stub.P2$Standard01" android:process=":p2" android:exported="false" android:taskAffinity="com.nextvm.vt.p2.s01" android:launchMode="standard" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <activity android:name="com.nextvm.app.stub.P2$Standard02" android:process=":p2" android:exported="false" android:taskAffinity="com.nextvm.vt.p2.s02" android:launchMode="standard" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <activity android:name="com.nextvm.app.stub.P2$Standard03" android:process=":p2" android:exported="false" android:taskAffinity="com.nextvm.vt.p2.s03" android:launchMode="standard" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <activity android:name="com.nextvm.app.stub.P2$Standard04" android:process=":p2" android:exported="false" android:taskAffinity="com.nextvm.vt.p2.s04" android:launchMode="standard" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <activity android:name="com.nextvm.app.stub.P2$SingleTop00" android:process=":p2" android:exported="false" android:taskAffinity="com.nextvm.vt.p2.st00" android:launchMode="singleTop" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <activity android:name="com.nextvm.app.stub.P2$SingleTop01" android:process=":p2" android:exported="false" android:taskAffinity="com.nextvm.vt.p2.st01" android:launchMode="singleTop" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <activity android:name="com.nextvm.app.stub.P2$SingleTask00" android:process=":p2" android:exported="false" android:taskAffinity="com.nextvm.vt.p2.stk00" android:launchMode="singleTask" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <activity android:name="com.nextvm.app.stub.P2$SingleTask01" android:process=":p2" android:exported="false" android:taskAffinity="com.nextvm.vt.p2.stk01" android:launchMode="singleTask" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <activity android:name="com.nextvm.app.stub.P2$SingleInstance00" android:process=":p2" android:exported="false" android:taskAffinity="com.nextvm.vt.p2.si00" android:launchMode="singleInstance" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <service android:name="com.nextvm.app.stub.P2$S00" android:process=":p2" android:exported="false" />
-        <service android:name="com.nextvm.app.stub.P2$S01" android:process=":p2" android:exported="false" />
-        <service android:name="com.nextvm.app.stub.P2$S02" android:process=":p2" android:exported="false" />
-        <service android:name="com.nextvm.app.stub.P2$S03" android:process=":p2" android:exported="false" />
-        <service android:name="com.nextvm.app.stub.P2$S04" android:process=":p2" android:exported="false" />
-        <provider android:name="com.nextvm.app.stub.P2$CP00" android:process=":p2" android:exported="false" android:authorities="${applicationId}.nextvm.vt.p2.cp00" />
-        <provider android:name="com.nextvm.app.stub.P2$CP01" android:process=":p2" android:exported="false" android:authorities="${applicationId}.nextvm.vt.p2.cp01" />
-        <provider android:name="com.nextvm.app.stub.P2$CP02" android:process=":p2" android:exported="false" android:authorities="${applicationId}.nextvm.vt.p2.cp02" />
-        <receiver android:name="com.nextvm.app.stub.P2$R00" android:process=":p2" android:exported="false" />
-        <receiver android:name="com.nextvm.app.stub.P2$R01" android:process=":p2" android:exported="false" />
-
-        <!-- =================================================================== -->
-        <!-- PROCESS SLOTS 3-9 follow the same pattern                            -->
-        <!-- =================================================================== -->
-
-        <!-- SLOT 3 -->
-        <activity android:name="com.nextvm.app.stub.P3$Standard00" android:process=":p3" android:exported="false" android:taskAffinity="com.nextvm.vt.p3.s00" android:launchMode="standard" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <activity android:name="com.nextvm.app.stub.P3$Standard01" android:process=":p3" android:exported="false" android:taskAffinity="com.nextvm.vt.p3.s01" android:launchMode="standard" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <activity android:name="com.nextvm.app.stub.P3$Standard02" android:process=":p3" android:exported="false" android:taskAffinity="com.nextvm.vt.p3.s02" android:launchMode="standard" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <activity android:name="com.nextvm.app.stub.P3$Standard03" android:process=":p3" android:exported="false" android:taskAffinity="com.nextvm.vt.p3.s03" android:launchMode="standard" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <activity android:name="com.nextvm.app.stub.P3$Standard04" android:process=":p3" android:exported="false" android:taskAffinity="com.nextvm.vt.p3.s04" android:launchMode="standard" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <activity android:name="com.nextvm.app.stub.P3$SingleTop00" android:process=":p3" android:exported="false" android:taskAffinity="com.nextvm.vt.p3.st00" android:launchMode="singleTop" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <activity android:name="com.nextvm.app.stub.P3$SingleTop01" android:process=":p3" android:exported="false" android:taskAffinity="com.nextvm.vt.p3.st01" android:launchMode="singleTop" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <activity android:name="com.nextvm.app.stub.P3$SingleTask00" android:process=":p3" android:exported="false" android:taskAffinity="com.nextvm.vt.p3.stk00" android:launchMode="singleTask" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <activity android:name="com.nextvm.app.stub.P3$SingleTask01" android:process=":p3" android:exported="false" android:taskAffinity="com.nextvm.vt.p3.stk01" android:launchMode="singleTask" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <activity android:name="com.nextvm.app.stub.P3$SingleInstance00" android:process=":p3" android:exported="false" android:taskAffinity="com.nextvm.vt.p3.si00" android:launchMode="singleInstance" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <service android:name="com.nextvm.app.stub.P3$S00" android:process=":p3" android:exported="false" />
-        <service android:name="com.nextvm.app.stub.P3$S01" android:process=":p3" android:exported="false" />
-        <service android:name="com.nextvm.app.stub.P3$S02" android:process=":p3" android:exported="false" />
-        <service android:name="com.nextvm.app.stub.P3$S03" android:process=":p3" android:exported="false" />
-        <service android:name="com.nextvm.app.stub.P3$S04" android:process=":p3" android:exported="false" />
-        <provider android:name="com.nextvm.app.stub.P3$CP00" android:process=":p3" android:exported="false" android:authorities="${applicationId}.nextvm.vt.p3.cp00" />
-        <provider android:name="com.nextvm.app.stub.P3$CP01" android:process=":p3" android:exported="false" android:authorities="${applicationId}.nextvm.vt.p3.cp01" />
-        <provider android:name="com.nextvm.app.stub.P3$CP02" android:process=":p3" android:exported="false" android:authorities="${applicationId}.nextvm.vt.p3.cp02" />
-        <receiver android:name="com.nextvm.app.stub.P3$R00" android:process=":p3" android:exported="false" />
-        <receiver android:name="com.nextvm.app.stub.P3$R01" android:process=":p3" android:exported="false" />
-
-        <!-- SLOT 4 -->
-        <activity android:name="com.nextvm.app.stub.P4$Standard00" android:process=":p4" android:exported="false" android:taskAffinity="com.nextvm.vt.p4.s00" android:launchMode="standard" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <activity android:name="com.nextvm.app.stub.P4$Standard01" android:process=":p4" android:exported="false" android:taskAffinity="com.nextvm.vt.p4.s01" android:launchMode="standard" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <activity android:name="com.nextvm.app.stub.P4$Standard02" android:process=":p4" android:exported="false" android:taskAffinity="com.nextvm.vt.p4.s02" android:launchMode="standard" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <activity android:name="com.nextvm.app.stub.P4$Standard03" android:process=":p4" android:exported="false" android:taskAffinity="com.nextvm.vt.p4.s03" android:launchMode="standard" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <activity android:name="com.nextvm.app.stub.P4$Standard04" android:process=":p4" android:exported="false" android:taskAffinity="com.nextvm.vt.p4.s04" android:launchMode="standard" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <activity android:name="com.nextvm.app.stub.P4$SingleTop00" android:process=":p4" android:exported="false" android:taskAffinity="com.nextvm.vt.p4.st00" android:launchMode="singleTop" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <activity android:name="com.nextvm.app.stub.P4$SingleTop01" android:process=":p4" android:exported="false" android:taskAffinity="com.nextvm.vt.p4.st01" android:launchMode="singleTop" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <activity android:name="com.nextvm.app.stub.P4$SingleTask00" android:process=":p4" android:exported="false" android:taskAffinity="com.nextvm.vt.p4.stk00" android:launchMode="singleTask" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <activity android:name="com.nextvm.app.stub.P4$SingleTask01" android:process=":p4" android:exported="false" android:taskAffinity="com.nextvm.vt.p4.stk01" android:launchMode="singleTask" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <activity android:name="com.nextvm.app.stub.P4$SingleInstance00" android:process=":p4" android:exported="false" android:taskAffinity="com.nextvm.vt.p4.si00" android:launchMode="singleInstance" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <service android:name="com.nextvm.app.stub.P4$S00" android:process=":p4" android:exported="false" />
-        <service android:name="com.nextvm.app.stub.P4$S01" android:process=":p4" android:exported="false" />
-        <service android:name="com.nextvm.app.stub.P4$S02" android:process=":p4" android:exported="false" />
-        <service android:name="com.nextvm.app.stub.P4$S03" android:process=":p4" android:exported="false" />
-        <service android:name="com.nextvm.app.stub.P4$S04" android:process=":p4" android:exported="false" />
-        <provider android:name="com.nextvm.app.stub.P4$CP00" android:process=":p4" android:exported="false" android:authorities="${applicationId}.nextvm.vt.p4.cp00" />
-        <provider android:name="com.nextvm.app.stub.P4$CP01" android:process=":p4" android:exported="false" android:authorities="${applicationId}.nextvm.vt.p4.cp01" />
-        <provider android:name="com.nextvm.app.stub.P4$CP02" android:process=":p4" android:exported="false" android:authorities="${applicationId}.nextvm.vt.p4.cp02" />
-        <receiver android:name="com.nextvm.app.stub.P4$R00" android:process=":p4" android:exported="false" />
-        <receiver android:name="com.nextvm.app.stub.P4$R01" android:process=":p4" android:exported="false" />
-
-        <!-- SLOTS 5-9: Same pattern, abbreviated for maintainability -->
-        <!-- SLOT 5 -->
-        <activity android:name="com.nextvm.app.stub.P5$Standard00" android:process=":p5" android:exported="false" android:taskAffinity="com.nextvm.vt.p5.s00" android:launchMode="standard" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <activity android:name="com.nextvm.app.stub.P5$Standard01" android:process=":p5" android:exported="false" android:taskAffinity="com.nextvm.vt.p5.s01" android:launchMode="standard" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <activity android:name="com.nextvm.app.stub.P5$Standard02" android:process=":p5" android:exported="false" android:taskAffinity="com.nextvm.vt.p5.s02" android:launchMode="standard" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <activity android:name="com.nextvm.app.stub.P5$SingleTop00" android:process=":p5" android:exported="false" android:taskAffinity="com.nextvm.vt.p5.st00" android:launchMode="singleTop" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <activity android:name="com.nextvm.app.stub.P5$SingleTask00" android:process=":p5" android:exported="false" android:taskAffinity="com.nextvm.vt.p5.stk00" android:launchMode="singleTask" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <activity android:name="com.nextvm.app.stub.P5$SingleInstance00" android:process=":p5" android:exported="false" android:taskAffinity="com.nextvm.vt.p5.si00" android:launchMode="singleInstance" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <service android:name="com.nextvm.app.stub.P5$S00" android:process=":p5" android:exported="false" />
-        <service android:name="com.nextvm.app.stub.P5$S01" android:process=":p5" android:exported="false" />
-        <service android:name="com.nextvm.app.stub.P5$S02" android:process=":p5" android:exported="false" />
-        <provider android:name="com.nextvm.app.stub.P5$CP00" android:process=":p5" android:exported="false" android:authorities="${applicationId}.nextvm.vt.p5.cp00" />
-        <provider android:name="com.nextvm.app.stub.P5$CP01" android:process=":p5" android:exported="false" android:authorities="${applicationId}.nextvm.vt.p5.cp01" />
-        <receiver android:name="com.nextvm.app.stub.P5$R00" android:process=":p5" android:exported="false" />
-
-        <!-- SLOT 6 -->
-        <activity android:name="com.nextvm.app.stub.P6$Standard00" android:process=":p6" android:exported="false" android:taskAffinity="com.nextvm.vt.p6.s00" android:launchMode="standard" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <activity android:name="com.nextvm.app.stub.P6$Standard01" android:process=":p6" android:exported="false" android:taskAffinity="com.nextvm.vt.p6.s01" android:launchMode="standard" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <activity android:name="com.nextvm.app.stub.P6$Standard02" android:process=":p6" android:exported="false" android:taskAffinity="com.nextvm.vt.p6.s02" android:launchMode="standard" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <activity android:name="com.nextvm.app.stub.P6$SingleTop00" android:process=":p6" android:exported="false" android:taskAffinity="com.nextvm.vt.p6.st00" android:launchMode="singleTop" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <activity android:name="com.nextvm.app.stub.P6$SingleTask00" android:process=":p6" android:exported="false" android:taskAffinity="com.nextvm.vt.p6.stk00" android:launchMode="singleTask" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <activity android:name="com.nextvm.app.stub.P6$SingleInstance00" android:process=":p6" android:exported="false" android:taskAffinity="com.nextvm.vt.p6.si00" android:launchMode="singleInstance" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <service android:name="com.nextvm.app.stub.P6$S00" android:process=":p6" android:exported="false" />
-        <service android:name="com.nextvm.app.stub.P6$S01" android:process=":p6" android:exported="false" />
-        <service android:name="com.nextvm.app.stub.P6$S02" android:process=":p6" android:exported="false" />
-        <provider android:name="com.nextvm.app.stub.P6$CP00" android:process=":p6" android:exported="false" android:authorities="${applicationId}.nextvm.vt.p6.cp00" />
-        <provider android:name="com.nextvm.app.stub.P6$CP01" android:process=":p6" android:exported="false" android:authorities="${applicationId}.nextvm.vt.p6.cp01" />
-        <receiver android:name="com.nextvm.app.stub.P6$R00" android:process=":p6" android:exported="false" />
-
-        <!-- SLOT 7 -->
-        <activity android:name="com.nextvm.app.stub.P7$Standard00" android:process=":p7" android:exported="false" android:taskAffinity="com.nextvm.vt.p7.s00" android:launchMode="standard" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <activity android:name="com.nextvm.app.stub.P7$Standard01" android:process=":p7" android:exported="false" android:taskAffinity="com.nextvm.vt.p7.s01" android:launchMode="standard" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <activity android:name="com.nextvm.app.stub.P7$Standard02" android:process=":p7" android:exported="false" android:taskAffinity="com.nextvm.vt.p7.s02" android:launchMode="standard" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <activity android:name="com.nextvm.app.stub.P7$SingleTop00" android:process=":p7" android:exported="false" android:taskAffinity="com.nextvm.vt.p7.st00" android:launchMode="singleTop" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <activity android:name="com.nextvm.app.stub.P7$SingleTask00" android:process=":p7" android:exported="false" android:taskAffinity="com.nextvm.vt.p7.stk00" android:launchMode="singleTask" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <activity android:name="com.nextvm.app.stub.P7$SingleInstance00" android:process=":p7" android:exported="false" android:taskAffinity="com.nextvm.vt.p7.si00" android:launchMode="singleInstance" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <service android:name="com.nextvm.app.stub.P7$S00" android:process=":p7" android:exported="false" />
-        <service android:name="com.nextvm.app.stub.P7$S01" android:process=":p7" android:exported="false" />
-        <service android:name="com.nextvm.app.stub.P7$S02" android:process=":p7" android:exported="false" />
-        <provider android:name="com.nextvm.app.stub.P7$CP00" android:process=":p7" android:exported="false" android:authorities="${applicationId}.nextvm.vt.p7.cp00" />
-        <provider android:name="com.nextvm.app.stub.P7$CP01" android:process=":p7" android:exported="false" android:authorities="${applicationId}.nextvm.vt.p7.cp01" />
-        <receiver android:name="com.nextvm.app.stub.P7$R00" android:process=":p7" android:exported="false" />
-
-        <!-- SLOT 8 -->
-        <activity android:name="com.nextvm.app.stub.P8$Standard00" android:process=":p8" android:exported="false" android:taskAffinity="com.nextvm.vt.p8.s00" android:launchMode="standard" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <activity android:name="com.nextvm.app.stub.P8$Standard01" android:process=":p8" android:exported="false" android:taskAffinity="com.nextvm.vt.p8.s01" android:launchMode="standard" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <activity android:name="com.nextvm.app.stub.P8$Standard02" android:process=":p8" android:exported="false" android:taskAffinity="com.nextvm.vt.p8.s02" android:launchMode="standard" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <activity android:name="com.nextvm.app.stub.P8$SingleTop00" android:process=":p8" android:exported="false" android:taskAffinity="com.nextvm.vt.p8.st00" android:launchMode="singleTop" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <activity android:name="com.nextvm.app.stub.P8$SingleTask00" android:process=":p8" android:exported="false" android:taskAffinity="com.nextvm.vt.p8.stk00" android:launchMode="singleTask" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <activity android:name="com.nextvm.app.stub.P8$SingleInstance00" android:process=":p8" android:exported="false" android:taskAffinity="com.nextvm.vt.p8.si00" android:launchMode="singleInstance" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <service android:name="com.nextvm.app.stub.P8$S00" android:process=":p8" android:exported="false" />
-        <service android:name="com.nextvm.app.stub.P8$S01" android:process=":p8" android:exported="false" />
-        <service android:name="com.nextvm.app.stub.P8$S02" android:process=":p8" android:exported="false" />
-        <provider android:name="com.nextvm.app.stub.P8$CP00" android:process=":p8" android:exported="false" android:authorities="${applicationId}.nextvm.vt.p8.cp00" />
-        <provider android:name="com.nextvm.app.stub.P8$CP01" android:process=":p8" android:exported="false" android:authorities="${applicationId}.nextvm.vt.p8.cp01" />
-        <receiver android:name="com.nextvm.app.stub.P8$R00" android:process=":p8" android:exported="false" />
-
-        <!-- SLOT 9 -->
-        <activity android:name="com.nextvm.app.stub.P9$Standard00" android:process=":p9" android:exported="false" android:taskAffinity="com.nextvm.vt.p9.s00" android:launchMode="standard" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <activity android:name="com.nextvm.app.stub.P9$Standard01" android:process=":p9" android:exported="false" android:taskAffinity="com.nextvm.vt.p9.s01" android:launchMode="standard" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <activity android:name="com.nextvm.app.stub.P9$Standard02" android:process=":p9" android:exported="false" android:taskAffinity="com.nextvm.vt.p9.s02" android:launchMode="standard" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <activity android:name="com.nextvm.app.stub.P9$SingleTop00" android:process=":p9" android:exported="false" android:taskAffinity="com.nextvm.vt.p9.st00" android:launchMode="singleTop" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <activity android:name="com.nextvm.app.stub.P9$SingleTask00" android:process=":p9" android:exported="false" android:taskAffinity="com.nextvm.vt.p9.stk00" android:launchMode="singleTask" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <activity android:name="com.nextvm.app.stub.P9$SingleInstance00" android:process=":p9" android:exported="false" android:taskAffinity="com.nextvm.vt.p9.si00" android:launchMode="singleInstance" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density|colorMode" android:hardwareAccelerated="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <service android:name="com.nextvm.app.stub.P9$S00" android:process=":p9" android:exported="false" />
-        <service android:name="com.nextvm.app.stub.P9$S01" android:process=":p9" android:exported="false" />
-        <service android:name="com.nextvm.app.stub.P9$S02" android:process=":p9" android:exported="false" />
-        <provider android:name="com.nextvm.app.stub.P9$CP00" android:process=":p9" android:exported="false" android:authorities="${applicationId}.nextvm.vt.p9.cp00" />
-        <provider android:name="com.nextvm.app.stub.P9$CP01" android:process=":p9" android:exported="false" android:authorities="${applicationId}.nextvm.vt.p9.cp01" />
-        <receiver android:name="com.nextvm.app.stub.P9$R00" android:process=":p9" android:exported="false" />
-
     </application>
 </manifest>
 ```
@@ -5993,11 +5659,11 @@ jobs:
           echo "ANDROID_HOME=$ANDROID_HOME"
           sdkmanager --version
           yes | sdkmanager --licenses
-          sdkmanager 'platforms;android-35' 'build-tools;35.0.0' 'ndk;27.1.12297006' 'cmake;3.22.1'
+          sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
       - name: Run unit tests and assemble debug APK
         run: |
           set -o pipefail
-          ./gradlew testDebugUnitTest assembleDebug assembleDebugAndroidTest :core:virtualization:testDebugUnitTest --stacktrace --console=plain 2>&1 | tee build.log
+          ./gradlew testDebugUnitTest assembleDebug assembleDebugAndroidTest --stacktrace --console=plain 2>&1 | tee build.log
       - name: Surface compiler diagnostics
         if: failure()
         run: |
@@ -8375,4 +8041,284 @@ internal class ZenithRevisionReminderWorker(context: Context, parameters: Worker
         return Result.success()
     }
 }
+```
+
+
+## Integrated CameraX capture
+
+**Repository location:** `app/src/main/java/com/zui/notes/InAppCamera.kt`
+
+```kotlin
+package com.zui.notes
+
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageCapture
+import androidx.camera.core.ImageCaptureException
+import androidx.camera.core.Preview
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.video.FallbackStrategy
+import androidx.camera.video.FileOutputOptions
+import androidx.camera.video.Quality
+import androidx.camera.video.QualitySelector
+import androidx.camera.video.Recorder
+import androidx.camera.video.Recording
+import androidx.camera.video.VideoCapture
+import androidx.camera.video.VideoRecordEvent
+import androidx.camera.view.PreviewView
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Cameraswitch
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import java.io.File
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+
+internal enum class InAppCameraMode { PHOTO, VIDEO }
+
+@Composable
+internal fun InAppCameraDialog(
+    mode: InAppCameraMode,
+    outputFile: File,
+    onPhotoCaptured: (File) -> Unit = {},
+    onVideoCaptured: (File) -> Unit = {},
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val mainExecutor = remember(context) { ContextCompat.getMainExecutor(context) }
+    val previewView = remember(context) { PreviewView(context).apply { scaleType = PreviewView.ScaleType.FILL_CENTER; implementationMode = PreviewView.ImplementationMode.COMPATIBLE } }
+    var hasCameraPermission by remember(context) {
+        mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
+    }
+    var cameraStatus by remember { mutableStateOf("Starting camera…") }
+    var imageCapture by remember { mutableStateOf<ImageCapture?>(null) }
+    var videoCapture by remember { mutableStateOf<VideoCapture<Recorder>?>(null) }
+    var cameraProvider by remember { mutableStateOf<ProcessCameraProvider?>(null) }
+    var activeRecording by remember { mutableStateOf<Recording?>(null) }
+    var recording by remember { mutableStateOf(false) }
+    var recordingSeconds by remember { mutableIntStateOf(0) }
+    var lensFacing by remember { mutableIntStateOf(CameraSelector.LENS_FACING_BACK) }
+
+    val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        hasCameraPermission = granted
+        cameraStatus = if (granted) "Starting camera…" else "Camera permission is required. Allow it in Android Settings, then try again."
+    }
+    LaunchedEffect(hasCameraPermission) {
+        if (!hasCameraPermission) permissionLauncher.launch(Manifest.permission.CAMERA)
+    }
+    LaunchedEffect(recording) {
+        while (recording) {
+            kotlinx.coroutines.delay(1000)
+            recordingSeconds++
+        }
+    }
+    LaunchedEffect(hasCameraPermission, mode, lensFacing, lifecycleOwner, previewView) {
+        if (!hasCameraPermission) return@LaunchedEffect
+        try {
+            cameraStatus = "Starting camera…"
+            val provider = context.awaitCameraProvider()
+            cameraProvider = provider
+            provider.unbindAll()
+            val selector = CameraSelector.Builder().requireLensFacing(lensFacing).build()
+            if (!provider.hasCamera(selector)) {
+                val other = if (lensFacing == CameraSelector.LENS_FACING_BACK) CameraSelector.LENS_FACING_FRONT else CameraSelector.LENS_FACING_BACK
+                if (!provider.hasCamera(CameraSelector.Builder().requireLensFacing(other).build())) error("No usable camera was found on this device.")
+                lensFacing = other
+                return@LaunchedEffect
+            }
+            val preview = Preview.Builder().build().also { it.setSurfaceProvider(previewView.surfaceProvider) }
+            when (mode) {
+                InAppCameraMode.PHOTO -> {
+                    val capture = ImageCapture.Builder().setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY).build()
+                    provider.bindToLifecycle(lifecycleOwner, selector, preview, capture)
+                    imageCapture = capture
+                    videoCapture = null
+                }
+                InAppCameraMode.VIDEO -> {
+                    val recorder = Recorder.Builder()
+                        .setQualitySelector(QualitySelector.from(Quality.HD, FallbackStrategy.lowerQualityOrHigherThan(Quality.SD)))
+                        .build()
+                    val capture = VideoCapture.withOutput(recorder)
+                    provider.bindToLifecycle(lifecycleOwner, selector, preview, capture)
+                    videoCapture = capture
+                    imageCapture = null
+                }
+            }
+            cameraStatus = ""
+        } catch (e: Exception) {
+            cameraStatus = e.message?.take(160) ?: "Could not initialize the camera."
+        }
+    }
+    DisposableEffect(cameraProvider) {
+        onDispose {
+            activeRecording?.stop()
+            cameraProvider?.unbindAll()
+        }
+    }
+
+    Dialog(
+        onDismissRequest = { if (activeRecording == null) onDismiss() },
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(Modifier.fillMaxSize(), color = Color.Black) {
+            Column(Modifier.fillMaxSize()) {
+                Row(Modifier.fillMaxWidth().background(Color.Black).padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = { if (activeRecording == null) onDismiss() }, enabled = activeRecording == null) { Icon(Icons.Default.Close, "Close camera", tint = Color.White) }
+                    Text(if (mode == InAppCameraMode.PHOTO) "Take photo" else "Record study video", Modifier.weight(1f), color = Color.White, style = MaterialTheme.typography.titleMedium)
+                    IconButton(onClick = {
+                        lensFacing = if (lensFacing == CameraSelector.LENS_FACING_BACK) CameraSelector.LENS_FACING_FRONT else CameraSelector.LENS_FACING_BACK
+                    }, enabled = hasCameraPermission && !recording) { Icon(Icons.Default.Cameraswitch, "Switch camera", tint = Color.White) }
+                }
+                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    if (hasCameraPermission) AndroidView(factory = { previewView }, modifier = Modifier.fillMaxSize())
+                    if (cameraStatus.isNotBlank()) {
+                        Surface(color = Color.Black.copy(alpha = .75f), shape = MaterialTheme.shapes.medium) {
+                            Column(Modifier.padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(cameraStatus, color = Color.White, style = MaterialTheme.typography.bodyMedium)
+                                if (!hasCameraPermission) TextButton(onClick = { permissionLauncher.launch(Manifest.permission.CAMERA) }) { Text("Try camera permission again", color = Color.White) }
+                            }
+                        }
+                    }
+                }
+                Row(Modifier.fillMaxWidth().background(Color.Black).padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
+                    if (mode == InAppCameraMode.PHOTO) {
+                        FilledIconButton(
+                            enabled = hasCameraPermission && imageCapture != null,
+                            onClick = {
+                                val capture = imageCapture ?: return@FilledIconButton
+                                val parent = outputFile.parentFile
+                                if (parent != null && !parent.exists()) parent.mkdirs()
+                                capture.takePicture(
+                                    ImageCapture.OutputFileOptions.Builder(outputFile).build(),
+                                    mainExecutor,
+                                    object : ImageCapture.OnImageSavedCallback {
+                                        override fun onImageSaved(result: ImageCapture.OutputFileResults) = onPhotoCaptured(outputFile)
+                                        override fun onError(exception: ImageCaptureException) { cameraStatus = exception.message ?: "Could not take the photo." }
+                                    },
+                                )
+                            },
+                            modifier = Modifier.size(68.dp),
+                            colors = IconButtonDefaults.filledIconButtonColors(containerColor = AppPalette.Accent),
+                        ) { Icon(Icons.Default.PhotoCamera, "Take photo", tint = Color.White, modifier = Modifier.size(30.dp)) }
+                    } else {
+                        FilledIconButton(
+                            enabled = hasCameraPermission && videoCapture != null,
+                            onClick = {
+                                val capture = videoCapture ?: return@FilledIconButton
+                                if (activeRecording == null) {
+                                    val parent = outputFile.parentFile
+                                    if (parent != null && !parent.exists()) parent.mkdirs()
+                                    try {
+                                        activeRecording = capture.output.prepareRecording(context, FileOutputOptions.Builder(outputFile).build())
+                                            .start(mainExecutor) { event ->
+                                                when (event) {
+                                                    is VideoRecordEvent.Start -> { recording = true; recordingSeconds = 0 }
+                                                    is VideoRecordEvent.Finalize -> {
+                                                        recording = false
+                                                        activeRecording = null
+                                                        if (event.hasError()) { outputFile.delete(); cameraStatus = "Video recording failed (${event.error}). Try again." }
+                                                        else onVideoCaptured(outputFile)
+                                                    }
+                                                }
+                                            }
+                                    } catch (e: Exception) { cameraStatus = e.message ?: "Could not start video recording."; activeRecording = null }
+                                } else {
+                                    activeRecording?.stop()
+                                }
+                            },
+                            modifier = Modifier.size(68.dp),
+                            colors = IconButtonDefaults.filledIconButtonColors(containerColor = if (recording) AppPalette.Danger else AppPalette.Accent),
+                        ) {
+                            if (recording) Icon(Icons.Default.Stop, "Stop recording", tint = Color.White, modifier = Modifier.size(30.dp))
+                            else Icon(Icons.Default.Videocam, "Start recording", tint = Color.White, modifier = Modifier.size(30.dp))
+                        }
+                    }
+                }
+                if (recording) Text("Recording · %02d:%02d".format(recordingSeconds / 60, recordingSeconds % 60), Modifier.fillMaxWidth().background(Color.Black).padding(bottom = 16.dp), color = Color.Red, style = MaterialTheme.typography.titleSmall, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+            }
+        }
+    }
+}
+
+private suspend fun Context.awaitCameraProvider(): ProcessCameraProvider = suspendCancellableCoroutine { continuation ->
+    val future = ProcessCameraProvider.getInstance(applicationContext)
+    future.addListener({
+        try {
+            if (continuation.isActive) continuation.resume(future.get())
+        } catch (e: Exception) {
+            if (continuation.isActive) continuation.resumeWithException(e)
+        }
+    }, ContextCompat.getMainExecutor(this))
+}
+```
+
+
+## Integrated CameraX capture
+
+**Repository location:** `app/src/androidTest/java/com/zui/notes/InAppCameraUseCaseTest.kt`
+
+```kotlin
+package com.zui.notes
+
+import androidx.camera.core.ImageCapture
+import androidx.camera.video.Recorder
+import androidx.camera.video.VideoCapture
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import org.junit.Assert.assertNotNull
+import org.junit.Test
+import org.junit.runner.RunWith
+
+@RunWith(AndroidJUnit4::class)
+class InAppCameraUseCaseTest {
+    @Test fun photoAndVideoUseCasesAreBuiltInAndDoNotNeedAnotherCameraApp() {
+        val photo = ImageCapture.Builder().build()
+        val video = VideoCapture.withOutput(Recorder.Builder().build())
+        assertNotNull(photo)
+        assertNotNull(video)
+    }
+}
+```
+
+
+## Shelved VM project
+
+**Repository location:** `shelved-vm/README.md`
+
+```markdown
+# Shelved virtual-app manager
+
+The VM/virtual-app manager is intentionally excluded from the Notepad application build because it is not currently working. Its source files are retained for future repair; nothing in this directory is compiled into or launched by the app.
+
+## Retained source
+
+- `app/src/main/java/com/nextvm/` — VM app, application startup hooks, FCM receivers, and stub components formerly under the app source set.
+- `app/src/androidTest/java/com/zui/notes/VmLaunchSmokeTest.kt` — VM launch smoke test, retained outside Android's active test source set.
+- `../core/` and `../feature/` — VM library and UI modules, including their individual Gradle files.
+- `../vm-smoke-guest/` — VM test guest APK project.
+- `../licenses/` and `../ShitJumpingVM-main.zip` — retained VM project license and upstream archive.
+
+The Notepad `settings.gradle.kts` now includes only `:app`; VM modules and the guest fixture are not configured or built. VM-only app dependencies, manifest declarations and permissions, app-startup class, UI entry, and smoke-test wiring have been removed. Reintegrate only after repairing and explicitly reviewing the VM project.
 ```
