@@ -17,3 +17,9 @@ Builds now also require NDK 27.1.12297006 and CMake 3.22.1 in addition to JDK 17
 CI run [46537374605](https://github.com/kkc08/kklogger-app/actions/runs/46537374605) passed unit tests, a debug build, and Android 15 x86_64 emulator checks of PIN unlock, offline mode, creating and reopening a note, saving a calendar entry, navigating to Study, and reading the note and calendar entry again after force-stopping and restarting the app. It also passed the simple guest launch smoke test in that run. An earlier run [46535997869](https://github.com/kkc08/kklogger-app/actions/runs/46535997869) passed both Notepad stages but the guest activity crashed, so guest launch is intermittent and not yet reliable.
 
 These checks do not verify upgrade from an existing installation or database, online authentication/sync, attachments, all calendar/study operations, or real Android devices. Back up important data before testing this experimental build.
+
+## Installed-app clone check
+
+The engine's installed-app source path was tested on an Android 15 x86_64 emulator with a simple guest already installed on the emulator. Runs [46546160012](https://github.com/kkc08/kklogger-app/actions/runs/46546160012) and [46547393920](https://github.com/kkc08/kklogger-app/actions/runs/46547393920) passed; the test checks that the guest activity appears. It does not test the Device Apps UI, split APKs, physical devices, or arbitrary apps. A third run failed in a Notepad UI step before the guest test. Compatibility remains experimental.
+
+A launch request being accepted does not mean a guest has started successfully. The UI now says “launch requested” rather than “launched”. Clones created before the split-copy fix may need to be removed and reinstalled inside the VM; removing a clone deletes its VM data. If a guest still fails, record the guest app name/version, phone model and Android version, and capture logcat around the launch (logs can contain personal information).
