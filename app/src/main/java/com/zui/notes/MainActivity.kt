@@ -269,15 +269,15 @@ private val accent = AppPalette.Accent
                     Column(Modifier.weight(1f)) {
                         Text("ZUI  /  YOUR NOTEBOOK", color = muted, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
                         AnimatedContent(targetState = tab, label = "active-section-title") { activeSection ->
-                            Text(if (activeSection == "Zenith") "Zenith" else if (activeSection == "Files") "Files" else "Notepad", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = ink)
+                            Text(if (activeSection == "Zenith") "Zenith" else if (activeSection == "Files") "Files" else if (activeSection == "PW") "PW" else "Notepad", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = ink)
                         }
-                        if (sync != null && tab !in setOf("AI Chat", "Zenith", "Files")) Text(if (sync.busy) "Syncing…" else if (sync.conflicts.isNotEmpty()) "Sync needs review in Settings" else sync.status, maxLines = 1, color = muted, style = MaterialTheme.typography.labelSmall)
+                        if (sync != null && tab !in setOf("AI Chat", "Zenith", "Files", "PW")) Text(if (sync.busy) "Syncing…" else if (sync.conflicts.isNotEmpty()) "Sync needs review in Settings" else sync.status, maxLines = 1, color = muted, style = MaterialTheme.typography.labelSmall)
                     }
                     TextButton(onClick = onExit) { Text(if (online == null) "Offline · Exit" else "${online.username} · Exit") }
                 }
                 Spacer(Modifier.height(if (tab == "AI Chat") 4.dp else 16.dp))
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("Notes", "Files", "Calendar", "Study", "Zenith", "AI Chat", "Settings").forEach { name ->
+                    listOf("Notes", "Files", "PW", "Calendar", "Study", "Zenith", "AI Chat", "Settings").forEach { name ->
                         FilterChip(
                             selected = tab == name,
                             onClick = {
@@ -288,6 +288,7 @@ private val accent = AppPalette.Accent
                             leadingIcon = when (name) {
                                 "Notes" -> ({ Icon(Icons.Default.EditNote, null, Modifier.size(18.dp)) })
                                 "Files" -> ({ Icon(Icons.Default.FolderOpen, null, Modifier.size(18.dp)) })
+                                "PW" -> ({ Icon(Icons.Default.Language, null, Modifier.size(18.dp)) })
                                 "Zenith" -> ({ Icon(Icons.Default.School, null, Modifier.size(18.dp)) })
                                 else -> null
                             },
@@ -316,6 +317,7 @@ private val accent = AppPalette.Accent
                     "Files" -> FilesTabScreen {
                         context.startActivity(Intent(context, com.twig.app.MainActivity::class.java))
                     }
+                    "PW" -> PwTabScreen()
                     "Notes" -> {
                         // AnimatedContent hosts a single layout root. Keep the search controls and
                         // note list in a Column so they cannot overlap or drift in portrait layouts.
