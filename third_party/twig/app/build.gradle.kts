@@ -71,6 +71,7 @@ dependencies {
     implementation("com.github.termux.termux-app:terminal-view:v0.118.0")
     implementation("com.github.termux.termux-app:terminal-emulator:v0.118.0")
     implementation("org.bouncycastle:bcprov-jdk18on:1.78.1")
+    implementation(libs.okhttp)
 
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.appcompat)
