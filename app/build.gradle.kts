@@ -26,6 +26,9 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
         isCoreLibraryDesugaringEnabled = true
     }
+    packaging {
+        jniLibs.pickFirsts += "**/libtermux.so"
+    }
 }
 
 kotlin {
