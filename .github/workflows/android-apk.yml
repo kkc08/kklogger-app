@@ -54,8 +54,8 @@ jobs:
           cmdline-tools-version: 15859902
           accept-android-sdk-licenses: true
 
-      # The build does not use an emulator or compile native C/C++ plugins.
-      # Free runner image space before Flutter/Gradle expand their caches.
+      # Install only the pinned platforms/build-tools/NDK/CMake needed by Notepad and Twig.
+      # Remove other preinstalled SDK versions and emulator images to preserve runner disk space.
       - name: Free unused runner SDK components
         shell: bash
         run: |
@@ -67,7 +67,7 @@ jobs:
           fi
           echo "Disk space before cleanup:"
           df -h /
-          for component in ndk cmake system-images emulator; do
+          for component in platforms build-tools ndk cmake system-images emulator; do
             if [[ -e "$sdk_root/$component" ]]; then
               sudo rm -rf "$sdk_root/$component"
             fi
@@ -76,7 +76,7 @@ jobs:
           df -h /
 
       - name: Install Android SDK packages
-        run: sdkmanager 'platforms;android-36' 'build-tools;36.0.0'
+        run: sdkmanager 'platforms;android-34' 'platforms;android-36' 'build-tools;36.0.0' 'ndk;26.1.10909125' 'cmake;3.22.1'
 
       - name: Prepare embedded Inklus Flutter module
         run: bash scripts/prepare-inklus-module.sh

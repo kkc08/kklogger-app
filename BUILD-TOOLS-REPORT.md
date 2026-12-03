@@ -1,13 +1,13 @@
 # Android APK build tools and failure report
 
-**Project:** Notepad for Android (`com.zui.notes`) with the Inklus drawing editor embedded as a Flutter module.
+**Project:** Notepad for Android (`com.zui.notes`) with the Inklus drawing editor embedded as a Flutter module and Twig's full file manager integrated as an Android library.
 **Purpose:** Explain the complete toolchain, minimum practical computer requirements, repeatable build steps, and common reasons a low-spec or generic online compiler may fail.
 
 ## Quick answer
 
-There is no paid compiler requirement. Use the included **Gradle wrapper** with **JDK 17**, **Flutter 3.50.1 stable (Dart 3.14)**, **Android SDK Platform 36**, and **Android Build-Tools 36.0.0**. Prepare the embedded Flutter module first with the included script, then run the wrapper task to build the debug APK.
+There is no paid compiler requirement. Use the included **Gradle wrapper** with **JDK 17**, **Flutter 3.50.1 stable (Dart 3.14)**, **Android SDK Platform 36**, **Android Build-Tools 36.0.0**, **NDK 26.1.10909125**, and **CMake 3.22.1**. Prepare the embedded Flutter module first with the included script, then run the wrapper task to build the debug APK. Twig's native NFS, SMB, Zstandard, terminal, and file-operation components use the pinned NDK/CMake pair.
 
-A low-cost computer can compile this project, but a 4 GB RAM machine, very little free storage, unstable internet, or an online compiler that cannot install Android SDK components is likely to run out of memory, stall on dependency downloads, or fail before compilation. Recommended practical baseline: **64-bit Windows/macOS/Linux, 4 CPU cores, 16 GB RAM, and at least 25 GB free disk space**. Eight GB RAM can work if other apps are closed and Gradle stays at its configured 4 GB heap, but is less reliable. These are practical recommendations, not official Android minimums.
+A low-cost computer can compile this project, but a 4 GB RAM machine, very little free storage, unstable internet, or an online compiler that cannot install Android SDK components is likely to run out of memory, stall on dependency downloads, or fail before compilation. Recommended practical baseline: **64-bit Windows/macOS/Linux, 4 CPU cores, 16 GB RAM, and at least 35 GB free disk space**. Eight GB RAM can work if other apps are closed and Gradle stays at its configured 4 GB heap, but is less reliable. These are practical recommendations, not official Android minimums.
 
 ## Required tools and pinned versions
 
@@ -18,6 +18,8 @@ A low-cost computer can compile this project, but a 4 GB RAM machine, very littl
 | Flutter SDK | **Flutter 3.50.1 stable**, with its bundled **Dart 3.14** SDK | Resolves and prepares the embedded Inklus Flutter module and its Android project. Keep Flutter on `PATH`. |
 | Android SDK Platform | **API 36** | The app uses `compileSdk = 36`. This is the compile platform; the app's minimum install API is 24 (Android 7.0) and target API is 35. |
 | Android SDK Build-Tools | **36.0.0** | Required by the configured Android build workflow. |
+| Android NDK | **26.1.10909125** | Compiles Twig's native NFS/SMB/Zstandard/terminal helpers. |
+| CMake | **3.22.1** | Configures Twig's native Android libraries. |
 | Android SDK command-line tools | Recent command-line tools / SDK Manager | Needed to install Platform 36, Build-Tools 36.0.0, and accept SDK licences. Android Studio includes these tools. |
 | Gradle | Use the included wrapper: **Gradle 9.5.1** | `gradlew` / `gradlew.bat` downloads and runs the pinned distribution automatically. Do not substitute a system Gradle installation. |
 | Android Gradle Plugin | **9.3.1**, configured in the project | Gradle plugin that builds the Android application and Flutter module. It is resolved automatically by Gradle. |
@@ -31,14 +33,14 @@ A low-cost computer can compile this project, but a 4 GB RAM machine, very littl
 
 The first build needs an internet connection. Flutter and Gradle download dependencies and the Android module wrapper from their configured repositories. A firewall, proxy, captive portal, DNS issue, or restricted hosted compiler can cause dependency-resolution failures even when the source code is valid. After a complete successful download, many dependencies are cached, but a clean environment still needs network access.
 
-Allow downloads from the Flutter/Dart package repository and the Google/Maven/Gradle repositories used by the project, including Google Maven, Maven Central, Gradle Plugin Portal, Flutter's Android Maven repository, and Flutter's package source. The Gradle wrapper itself also downloads Gradle 9.5.1.
+Allow downloads from the Flutter/Dart package repository and the Google/Maven/Gradle repositories used by the project, including Google Maven, Maven Central, Gradle Plugin Portal, Flutter's Android Maven repository, Flutter's package source, and JitPack for Twig's terminal artifacts. The Gradle wrapper itself also downloads Gradle 9.5.1.
 
-Plan for **25 GB or more free space** on a small/clean build machine. Space is used by the Flutter SDK, Android SDK, Gradle distribution and caches, pub cache, temporary build data, and final APK. Low disk space can present as a Gradle, Kotlin, Flutter, or ZIP write error.
+Plan for **35 GB or more free space** on a small/clean build machine. Space is used by the Flutter SDK, Android SDK and NDK/CMake toolchains, Gradle distribution and caches, pub cache, native build outputs, temporary build data, and final APK. Low disk space can present as a Gradle, Kotlin, Flutter, or ZIP write error.
 
 ## Repeatable source-ZIP build steps
 
 1. Extract `Notepad-current-app-source.zip` completely. Open a terminal in the extracted `Notepad-current-app` project root (the directory containing `gradlew`, `settings.gradle.kts`, `app/`, and `inklus_module/`). Do not try to compile from inside the ZIP viewer.
-2. Install JDK 17, Flutter 3.50.1 stable, Android SDK Platform 36, and Android Build-Tools 36.0.0. Accept Android licences:
+2. Install JDK 17, Flutter 3.50.1 stable, Android SDK Platform 36, Android Build-Tools 36.0.0, NDK 26.1.10909125, and CMake 3.22.1. Accept Android licences:
 
    ```sh
    flutter doctor --android-licenses
@@ -89,12 +91,12 @@ Plan for **25 GB or more free space** on a small/clean build machine. Space is u
 - **Very low RAM:** Gradle is configured with a 4 GB JVM heap. With only 4 GB total system memory, Android Studio, a browser, antivirus, and Gradle compete for memory; the OS may kill the daemon or the build may report an out-of-memory error. Close other programs and use terminal-only builds. If possible use 8 GB minimum and 16 GB recommended; avoid reducing the configured Gradle heap unless you are prepared for slower or failed builds.
 - **Slow CPU:** the first build compiles Kotlin, Compose, Android resources, and Flutter artifacts. A two-core budget laptop may eventually build, but the first build can take considerably longer. Keep the computer powered and prevent sleep during dependency downloads/build.
 - **Small disk:** clean CI runners or low-capacity laptops can run out of space while installing the SDK and caches. Free disk space before retrying; deleting the generated `.android` wrapper before compilation means you must run the preparation script again.
-- **Generic online compilers:** many browser compilers only support plain Java/Kotlin or a standard Gradle project. This app needs Flutter SDK 3.50.1, the Flutter module preparation step, Android SDK API 36, Build-Tools 36.0.0, JDK 17, Gradle 9.5.1, and outbound access to multiple dependency repositories. A service without all of those capabilities will fail regardless of whether the source is correct. Some hosted builders also have RAM, disk, timeout, or download quotas.
+- **Generic online compilers:** many browser compilers only support plain Java/Kotlin or a standard Gradle project. This app needs Flutter SDK 3.50.1, the Flutter module preparation step, Android SDK API 36, Build-Tools 36.0.0, NDK 26.1.10909125, CMake 3.22.1, JDK 17, Gradle 9.5.1, and outbound access to multiple dependency repositories. A service without all of those capabilities will fail regardless of whether the source is correct. Some hosted builders also have RAM, disk, timeout, or download quotas.
 - **Phone-only compilation:** this ZIP is intended for a desktop/laptop or a hosted Android builder with the complete toolchain. It is not designed to be compiled by tapping the ZIP on an Android phone.
 - **Wrong Java/Flutter versions:** old system Java, another Flutter version earlier on `PATH`, or a mismatched Dart SDK can break Gradle startup, Kotlin/Compose compilation, or package resolution. Check `java -version`, `flutter --version`, and `where java` (Windows) / `which java` (macOS/Linux) when versions look wrong.
 - **Unprepared Flutter module:** Gradle deliberately fails if `inklus_module/.android/include_flutter.groovy` is missing. Run the preparation script before Gradle.
 - **JNI package drift:** the module pins compatible Android storage plugin versions and the preparation script checks the resolved package graph. If a developer removes those overrides or upgrades packages, `jni`/`jni_flutter` may reappear and can cause `libdartjni.so` loading problems in the embedded Flutter engine at runtime.
-- **SDK licences or missing SDK packages:** install Android Platform 36 and Build-Tools 36.0.0 with Android Studio SDK Manager or `sdkmanager`, then accept licences. `compileSdk` missing and license errors are environment setup issues, not Kotlin source errors.
+- **SDK licences or missing SDK packages:** install Android Platform 36, Build-Tools 36.0.0, NDK 26.1.10909125, and CMake 3.22.1 with Android Studio SDK Manager or `sdkmanager`, then accept licences. `compileSdk` missing and license errors are environment setup issues, not Kotlin source errors.
 - **Download/proxy failure:** retry with stable internet, check proxy/firewall configuration, and do not use offline mode on the first build. Gradle's wrapper distribution and pub dependencies must be downloaded before the offline cache is usable.
 - **Filesystem/extraction issues:** extract to a normal local folder with write access and a short path. Do not build from inside a compressed-archive viewer, read-only folder, network share with flaky locking, or a path whose permissions block Gradle from writing `.gradle`, `build/`, or the Flutter module output.
 

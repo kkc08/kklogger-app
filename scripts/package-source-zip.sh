@@ -9,11 +9,11 @@ import sys
 root = Path(sys.argv[1])
 out = root / "Notepad-current-app-source.zip"
 root_files = [
-    "README.md", "BUILDING.md", "BUILD-TOOLS-REPORT.md", "GITHUB-ACTIONS-APK.md", "CHANGELOG.md", "build.gradle.kts",
+    "README.md", "BUILDING.md", "BUILD-TOOLS-REPORT.md", "GITHUB-ACTIONS-APK.md", "CHANGELOG.md", "LICENSE", "build.gradle.kts",
     "settings.gradle.kts", "gradle.properties", "gradlew", "gradlew.bat",
     ".github/workflows/android-apk.yml",
 ]
-source_dirs = ["app", "gradle", "inklus_module", "scripts"]
+source_dirs = ["app", "gradle", "inklus_module", "scripts", "third_party/twig"]
 excluded = {".git", ".dart_tool", ".android", ".ios", "build", "coverage", "node_modules"}
 files = set()
 for name in root_files:

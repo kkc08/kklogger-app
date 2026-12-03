@@ -8,7 +8,7 @@ Install these before building:
 
 - **JDK 17** (set `JAVA_HOME` and make sure `java` is on `PATH`).
 - **Flutter 3.50.1 stable**, including its matching Dart SDK, and add `flutter/bin` to `PATH`.
-- **Android SDK Platform 36** and **Android SDK Build-Tools 36.0.0**. Android Studio's SDK Manager can install these. Accept the Android SDK licences (`flutter doctor --android-licenses`).
+- **Android SDK Platform 36**, **Android SDK Build-Tools 36.0.0**, **NDK 26.1.10909125**, and **CMake 3.22.1**. Android Studio's SDK Manager can install these. Accept the Android SDK licences (`flutter doctor --android-licenses`). NDK/CMake are needed for Twig's integrated native storage libraries.
 - A working internet connection for the first Flutter/Gradle dependency downloads.
 
 Check the installation:
@@ -67,13 +67,13 @@ Or copy the APK to the phone and allow installation from that file manager when 
 ./gradlew :app:testDebugUnitTest
 ```
 
-The source ZIP does not contain generated build outputs, the Flutter SDK, Android SDK, Gradle caches, or signing keys. It also does not contain the shelved VM project: those files remain in the repository but are unrelated to this app build.
+The source ZIP includes the pinned Twig source and its upstream license/third-party notices under `third_party/twig/`; it does not contain generated build outputs, the Flutter SDK, Android SDK, Gradle caches, or signing keys. It also does not contain the shelved VM project: those files remain in the repository but are unrelated to this app build.
 
 ## Troubleshooting
 
 - **`JAVA_HOME` is not set / Java not found:** install JDK 17, set `JAVA_HOME`, and reopen the terminal.
 - **`flutter: command not found`:** add the Flutter SDK's `bin` directory to `PATH` and check that `flutter --version` reports 3.50.1.
-- **Missing Android platform/build tools or licence error:** use Android Studio SDK Manager to install Platform 36 and Build-Tools 36.0.0, then accept licences.
+- **Missing Android platform/build tools, NDK/CMake, or licence error:** use Android Studio SDK Manager to install Platform 36, Build-Tools 36.0.0, NDK 26.1.10909125 and CMake 3.22.1, then accept licences.
 - **Gradle says the Flutter module is not prepared:** rerun `bash scripts/prepare-inklus-module.sh` from the extracted project root.
 - **Build starts but dependencies cannot download:** check internet/proxy access and rerun the Gradle command; dependency downloads are cached after a successful attempt.
 - **Cannot overwrite/install the APK:** close the app first. If Android reports a signature conflict, uninstall the old build before installing this debug build.

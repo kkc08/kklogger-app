@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/cell"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical"
+    android:focusable="true"
+    android:descendantFocusability="beforeDescendants"
+    android:background="@drawable/row_bg"
+    android:padding="2dp">
+
+    <FrameLayout
+        android:id="@+id/thumb_box"
+        android:layout_width="match_parent"
+        android:layout_height="96dp">
+
+        <com.twig.app.ui.ThumbnailImageView
+            android:id="@+id/thumb"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:contentDescription="@null" />
+
+        <ImageButton
+            android:id="@+id/info_toggle"
+            android:layout_width="32dp"
+            android:layout_height="32dp"
+            android:layout_gravity="top|start"
+            android:minWidth="0dp"
+            android:minHeight="0dp"
+            android:padding="0dp"
+            android:background="@drawable/info_button_bg"
+            android:contentDescription="@string/file_info" />
+
+        <ImageView
+            android:id="@+id/cell_check"
+            android:layout_width="30dp"
+            android:layout_height="30dp"
+            android:layout_gravity="top|end"
+            android:padding="6dp"
+            android:src="@drawable/ic_sel_check"
+            android:background="@drawable/selection_button_bg"
+            android:contentDescription="@string/action_select" />
+    </FrameLayout>
+
+    <TextView
+        android:id="@+id/cell_name"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:maxLines="2"
+        android:ellipsize="end"
+        android:gravity="center_horizontal"
+        android:paddingTop="2dp"
+        android:textColor="@color/text_primary"
+        android:textSize="11sp" />
+    <TextView
+        android:id="@+id/link_target"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:singleLine="true"
+        android:ellipsize="middle"
+        android:gravity="center_horizontal"
+        android:textColor="@color/text_secondary"
+        android:textSize="10sp"
+        android:visibility="gone" />
+</LinearLayout>
