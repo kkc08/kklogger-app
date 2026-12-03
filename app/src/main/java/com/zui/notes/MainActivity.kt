@@ -317,24 +317,41 @@ private val accent = AppPalette.Accent
                         context.startActivity(Intent(context, com.twig.app.MainActivity::class.java))
                     }
                     "Notes" -> {
-                        OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), placeholder = { Text("Search notes or tags") }, leadingIcon = { Icon(Icons.Default.Search, null) }, shape = RoundedCornerShape(18.dp), singleLine = true)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilterChip(selected = !bookView, onClick = { bookView = false }, label = { Text("All notes") })
-                            FilterChip(selected = bookView, onClick = { bookView = true }, label = { Text("Book view") })
-                        }
-                        val filtered = notes.filter { (it.title + it.body + it.tags).contains(query, true) }
-                        if (bookView) {
-                            BooksScreen(libraryDao, libraryItems, notes, filtered,
-                                onOpen = { draft.open(it) }, onNew = { draft.open(null, it) },
-                                onMove = { moveError = ""; moveNote = it }, onDelete = { deleteError = ""; deleteNote = it })
-                        } else {
-                            Text("YOUR SPACE     ·     ${notes.size} NOTES", style = MaterialTheme.typography.labelSmall, color = muted, fontWeight = FontWeight.Bold)
-                            LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(vertical = 12.dp)) {
-                                items(filtered, key = { it.id }) { note ->
-                                    NoteCard(note, onOpen = { draft.open(note) }, onMove = { moveError = ""; moveNote = note }, onDelete = { deleteError = ""; deleteNote = note })
+                        // AnimatedContent hosts a single layout root. Keep the search controls and
+                        // note list in a Column so they cannot overlap or drift in portrait layouts.
+                        Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = query,
+                                onValueChange = { query = it },
+                                modifier = Modifier.fillMaxWidth(),
+                                placeholder = { Text("Search notes or tags") },
+                                leadingIcon = { Icon(Icons.Default.Search, null) },
+                                shape = RoundedCornerShape(18.dp),
+                                singleLine = true,
+                            )
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                FilterChip(selected = !bookView, onClick = { bookView = false }, label = { Text("All notes") })
+                                FilterChip(selected = bookView, onClick = { bookView = true }, label = { Text("Book view") })
+                            }
+                            val filtered = notes.filter { (it.title + it.body + it.tags).contains(query, true) }
+                            if (bookView) {
+                                BooksScreen(libraryDao, libraryItems, notes, filtered,
+                                    onOpen = { draft.open(it) }, onNew = { draft.open(null, it) },
+                                    onMove = { moveError = ""; moveNote = it }, onDelete = { deleteError = ""; deleteNote = it },
+                                    modifier = Modifier.weight(1f))
+                            } else {
+                                Text("YOUR SPACE     ·     ${notes.size} NOTES", style = MaterialTheme.typography.labelSmall, color = muted, fontWeight = FontWeight.Bold)
+                                LazyColumn(
+                                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                                    contentPadding = PaddingValues(vertical = 12.dp),
+                                ) {
+                                    items(filtered, key = { it.id }) { note ->
+                                        NoteCard(note, onOpen = { draft.open(note) }, onMove = { moveError = ""; moveNote = note }, onDelete = { deleteError = ""; deleteNote = note })
+                                    }
+                                    if (notes.isEmpty()) item { EmptyCard("A quiet place for your thoughts.", "Tap + to create your first note.") }
+                                    else if (filtered.isEmpty()) item { EmptyCard("No matching notes.", "Try another search.") }
                                 }
-                                if (notes.isEmpty()) item { EmptyCard("A quiet place for your thoughts.", "Tap + to create your first note.") }
-                                else if (filtered.isEmpty()) item { EmptyCard("No matching notes.", "Try another search.") }
                             }
                         }
                     }
@@ -798,6 +815,7 @@ private fun deleteManagedStudyVideo(context: Context, uriText: String, accountId
 @Composable private fun BooksScreen(
     dao: LibraryDao, libraryItems: List<LibraryItem>, allNotes: List<Note>, filtered: List<Note>,
     onOpen: (Note) -> Unit, onNew: (String?) -> Unit, onMove: (Note) -> Unit, onDelete: (Note) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val scope = rememberCoroutineScope()
     var createType by remember { mutableStateOf<String?>(null) }
@@ -809,7 +827,7 @@ private fun deleteManagedStudyVideo(context: Context, uriText: String, accountId
     val visibleIds = sections.map { it.node.id }.toSet()
     val bySection = filtered.filter { !noteIsUnfiled(it.libraryId, visibleIds) }.groupBy { it.libraryId }
     val unfiled = filtered.filter { noteIsUnfiled(it.libraryId, visibleIds) }
-    Column(Modifier.fillMaxSize()) {
+    Column(modifier.fillMaxSize()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) { Text("BOOK VIEW", color = muted, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold); Text("Notes by book", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold) }
             OutlinedButton(onClick = { status = ""; createType = "BOOK"; parent = null }) { Text("+ Book") }
