@@ -1,11 +1,17 @@
 package com.zui.notes
 
+import android.app.DownloadManager
+import android.net.Uri
 import android.net.http.SslError
+import android.webkit.CookieManager
 import android.webkit.DownloadListener
 import android.webkit.SslErrorHandler
 import android.webkit.WebResourceRequest
+import android.webkit.URLUtil
 import android.webkit.WebView
+import android.webkit.WebResourceError
 import android.webkit.WebViewClient
+import android.widget.Toast
 import android.webkit.WebChromeClient
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -38,6 +44,23 @@ import java.util.Locale
 
 private const val PW_HOME_URL = "https://pw.live"
 
+private fun returnToPwPage(view: WebView, fallbackUrl: String) {
+    if (isAllowedPwUrl(view.url.orEmpty())) {
+        view.visibility = WebView.VISIBLE
+        view.settings.javaScriptEnabled = true
+        return
+    }
+    val history = view.copyBackForwardList()
+    val current = history.currentIndex
+    val currentEntryIsPw = current >= 0 && isAllowedPwUrl(history.getItemAtIndex(current).url)
+    if (currentEntryIsPw) {
+        view.loadUrl(fallbackUrl)
+        return
+    }
+    val priorPwPage = (current - 1 downTo 0).firstOrNull { isAllowedPwUrl(history.getItemAtIndex(it).url) }
+    if (priorPwPage != null) view.goBackOrForward(priorPwPage - current) else view.loadUrl(fallbackUrl)
+}
+
 /** True only for HTTP(S) URLs hosted on pw.live or one of its own subdomains. */
 internal fun isAllowedPwUrl(rawUrl: String): Boolean {
     return try {
@@ -63,6 +86,8 @@ internal fun PwTabScreen(modifier: Modifier = Modifier) {
     var browser by remember { mutableStateOf<WebView?>(null) }
     var canGoBack by remember { mutableStateOf(false) }
     var blockedNavigation by remember { mutableStateOf(false) }
+    var downloadNotice by remember { mutableStateOf<String?>(null) }
+    var lastAllowedUrl by remember { mutableStateOf(PW_HOME_URL) }
 
     Column(modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         Row(
@@ -81,11 +106,11 @@ internal fun PwTabScreen(modifier: Modifier = Modifier) {
             }
             Text("PW · pw.live", fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
         }
-        if (blockedNavigation) {
+        if (blockedNavigation || downloadNotice != null) {
             Text(
-                "Navigation blocked. This tab only opens pw.live and its subdomains.",
+                text = if (blockedNavigation) "Navigation blocked. This tab only opens pw.live and its subdomains." else downloadNotice.orEmpty(),
                 modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
-                color = MaterialTheme.colorScheme.error,
+                color = if (blockedNavigation) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
                 style = MaterialTheme.typography.labelMedium,
             )
         }
@@ -103,6 +128,17 @@ internal fun PwTabScreen(modifier: Modifier = Modifier) {
                     webViewClient = object : WebViewClient() {
                         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                             if (isAllowedPwUrl(request.url.toString())) return false
+                            val scheme = request.url.scheme?.lowercase(Locale.ROOT)
+                            if (request.isForMainFrame && (scheme == "http" || scheme == "https")) {
+                                // Let WebView inspect the response so its DownloadListener can
+                                // hand external-hosted files to Android's Downloads service.
+                                // A non-PW page stays hidden and is discarded below.
+                                blockedNavigation = true
+                                downloadNotice = null
+                                view.visibility = WebView.INVISIBLE
+                                view.settings.javaScriptEnabled = false
+                                return false
+                            }
                             blockedNavigation = true
                             return true
                         }
@@ -118,24 +154,70 @@ internal fun PwTabScreen(modifier: Modifier = Modifier) {
                             super.onPageStarted(view, url, favicon)
                             if (!isAllowedPwUrl(url)) {
                                 blockedNavigation = true
-                                view.stopLoading()
+                                view.visibility = WebView.INVISIBLE
+                                view.settings.javaScriptEnabled = false
                                 return
                             }
+                            view.settings.javaScriptEnabled = true
+                            view.visibility = WebView.VISIBLE
                             blockedNavigation = false
+                            downloadNotice = null
+                            lastAllowedUrl = url
                             canGoBack = view.canGoBack()
                         }
 
                         override fun onPageFinished(view: WebView, url: String) {
                             super.onPageFinished(view, url)
+                            if (!isAllowedPwUrl(url)) {
+                                view.stopLoading()
+                                returnToPwPage(view, lastAllowedUrl)
+                                return
+                            }
                             canGoBack = view.canGoBack()
+                        }
+
+                        override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+                            super.onReceivedError(view, request, error)
+                            if (request.isForMainFrame && !isAllowedPwUrl(request.url.toString())) {
+                                view.stopLoading()
+                                returnToPwPage(view, lastAllowedUrl)
+                            }
                         }
 
                         override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
                             handler.cancel()
                             blockedNavigation = true
+                            if (!isAllowedPwUrl(view.url.orEmpty())) returnToPwPage(view, lastAllowedUrl)
                         }
                     }
-                    setDownloadListener(DownloadListener { _, _, _, _, _ -> blockedNavigation = true })
+                    setDownloadListener(DownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
+                        try {
+                            val downloadUri = Uri.parse(url)
+                            require(downloadUri.scheme.equals("http", ignoreCase = true) || downloadUri.scheme.equals("https", ignoreCase = true)) {
+                                "This download link is not an HTTP or HTTPS URL."
+                            }
+                            val fileName = URLUtil.guessFileName(url, contentDisposition, mimeType)
+                            val request = DownloadManager.Request(downloadUri)
+                                .setTitle(fileName)
+                                .setDescription("Downloading from PW")
+                                .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                            mimeType?.takeIf { it.isNotBlank() }?.let { request.setMimeType(it) }
+                            CookieManager.getInstance().getCookie(url)?.let { request.addRequestHeader("Cookie", it) }
+                            userAgent?.takeIf { it.isNotBlank() }?.let { request.addRequestHeader("User-Agent", it) }
+                            this.url?.let { request.addRequestHeader("Referer", it) }
+                            val downloads = viewContext.getSystemService(DownloadManager::class.java)
+                                ?: error("Android download service is unavailable.")
+                            downloads.enqueue(request)
+                            blockedNavigation = false
+                            downloadNotice = "Download started: $fileName. Check your Downloads."
+                            Toast.makeText(viewContext, "Download started: $fileName", Toast.LENGTH_LONG).show()
+                            if (!isAllowedPwUrl(this.url.orEmpty())) returnToPwPage(this, lastAllowedUrl)
+                        } catch (error: Exception) {
+                            downloadNotice = "Could not start download: ${error.message ?: "please try again."}"
+                            Toast.makeText(viewContext, "Could not start download", Toast.LENGTH_LONG).show()
+                            if (!isAllowedPwUrl(this.url.orEmpty())) returnToPwPage(this, lastAllowedUrl)
+                        }
+                    })
                     browser = this
                     loadUrl(PW_HOME_URL)
                 }
