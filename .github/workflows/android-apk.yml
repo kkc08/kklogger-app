@@ -109,10 +109,7 @@ jobs:
         shell: bash
         run: |
           if [[ -f build.log ]]; then
-            diagnostics="$(grep -E '(^e: |error:|FAILURE: Build failed|What went wrong:|Execution failed for task|Could not find|Could not resolve|CMake Error|NDK .* not found)' build.log | tail -n 12 | tr '\n' ';' | cut -c1-4000 || true)"
-            if [[ -z "$diagnostics" ]]; then
-              diagnostics="$(tail -n 18 build.log | tr '\n' ';' | cut -c1-4000)"
-            fi
+            diagnostics="$(tail -n 36 build.log | tr '\n' ';' | cut -c1-4000)"
             echo "::error title=Gradle build diagnostic::$diagnostics"
           fi
           {
