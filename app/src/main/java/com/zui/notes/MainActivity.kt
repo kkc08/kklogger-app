@@ -227,6 +227,7 @@ private val accent = AppPalette.Accent
     val dao = db.notes(); val calendarDao = db.calendar(); val libraryDao = db.library(); val sessionDao = db.sessions()
     val context = LocalContext.current
     var tab by remember { mutableStateOf(if ((context as? Activity)?.intent?.getBooleanExtra("openZenithRevision", false) == true) "Zenith" else "Notes") }
+    var pwFullscreen by remember { mutableStateOf(false) }
     val notes by dao.observe().collectAsState(initial = emptyList())
     val libraryItems by libraryDao.observe().collectAsState(initial = emptyList())
     val scope = rememberCoroutineScope()
@@ -263,7 +264,7 @@ private val accent = AppPalette.Accent
     }
     NotepadTheme {
         Scaffold(containerColor = AppPalette.Background, topBar = {
-            Column(Modifier.fillMaxWidth().background(AppPalette.Background).padding(horizontal = 22.dp, vertical = if (tab == "AI Chat") 8.dp else 18.dp)) {
+            if (tab != "PW" || !pwFullscreen) Column(Modifier.fillMaxWidth().background(AppPalette.Background).padding(horizontal = 22.dp, vertical = if (tab == "AI Chat") 8.dp else 18.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     AppBrandMark(diameter = 42.dp)
                     Column(Modifier.weight(1f)) {
@@ -303,7 +304,7 @@ private val accent = AppPalette.Accent
             icon = { Icon(Icons.Default.Add, contentDescription = null) },
             text = { Text("New note", fontWeight = FontWeight.Bold) },
         ) }) { pad ->
-            Column(Modifier.padding(pad).fillMaxSize().padding(horizontal = 20.dp)) {
+            Column(Modifier.padding(pad).fillMaxSize().padding(horizontal = if (tab == "PW" && pwFullscreen) 0.dp else 20.dp)) {
                 AnimatedContent(
                     targetState = tab,
                     modifier = Modifier.fillMaxSize(),
@@ -317,7 +318,10 @@ private val accent = AppPalette.Accent
                     "Files" -> FilesTabScreen {
                         context.startActivity(Intent(context, com.twig.app.MainActivity::class.java))
                     }
-                    "PW" -> PwTabScreen()
+                    "PW" -> PwTabScreen(
+                        isFullscreen = pwFullscreen,
+                        onFullscreenChange = { pwFullscreen = it },
+                    )
                     "Notes" -> {
                         // AnimatedContent hosts a single layout root. Keep the search controls and
                         // note list in a Column so they cannot overlap or drift in portrait layouts.

@@ -1,5 +1,6 @@
 package com.zui.notes
 
+import android.app.Activity
 import android.app.DownloadManager
 import android.net.Uri
 import android.net.http.SslError
@@ -13,8 +14,11 @@ import android.webkit.WebResourceError
 import android.webkit.WebViewClient
 import android.widget.Toast
 import android.webkit.WebChromeClient
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -22,11 +26,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -36,9 +43,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import java.net.URI
 import java.util.Locale
 
@@ -82,30 +91,35 @@ internal fun isAllowedPwUrl(rawUrl: String): Boolean {
 }
 
 @Composable
-internal fun PwTabScreen(modifier: Modifier = Modifier) {
+internal fun PwTabScreen(
+    isFullscreen: Boolean,
+    onFullscreenChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val activity = LocalContext.current as? Activity
     var browser by remember { mutableStateOf<WebView?>(null) }
     var canGoBack by remember { mutableStateOf(false) }
     var blockedNavigation by remember { mutableStateOf(false) }
     var downloadNotice by remember { mutableStateOf<String?>(null) }
     var lastAllowedUrl by remember { mutableStateOf(PW_HOME_URL) }
 
-    Column(modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            IconButton(onClick = { browser?.goBack() }, enabled = canGoBack) {
-                Icon(Icons.Default.ArrowBack, contentDescription = "Back within pw.live")
+    BackHandler(enabled = isFullscreen || canGoBack) {
+        if (isFullscreen) onFullscreenChange(false) else browser?.goBack()
+    }
+    DisposableEffect(activity, isFullscreen) {
+        val controller = activity?.window?.let { WindowInsetsControllerCompat(it, it.decorView) }
+        if (controller != null) {
+            if (isFullscreen) {
+                controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                controller.hide(WindowInsetsCompat.Type.systemBars())
+            } else {
+                controller.show(WindowInsetsCompat.Type.systemBars())
             }
-            IconButton(onClick = { browser?.reload() }) {
-                Icon(Icons.Default.Refresh, contentDescription = "Reload pw.live")
-            }
-            IconButton(onClick = { browser?.loadUrl(PW_HOME_URL) }) {
-                Icon(Icons.Default.Home, contentDescription = "Open pw.live home")
-            }
-            Text("PW · pw.live", fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
         }
+        onDispose { controller?.show(WindowInsetsCompat.Type.systemBars()) }
+    }
+
+    Column(modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         if (blockedNavigation || downloadNotice != null) {
             Text(
                 text = if (blockedNavigation) "Navigation blocked. This tab only opens pw.live and its subdomains." else downloadNotice.orEmpty(),
@@ -114,9 +128,10 @@ internal fun PwTabScreen(modifier: Modifier = Modifier) {
                 style = MaterialTheme.typography.labelMedium,
             )
         }
-        AndroidView(
-            modifier = Modifier.weight(1f).fillMaxWidth(),
-            factory = { viewContext ->
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { viewContext ->
                 WebView(viewContext).apply {
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true
@@ -221,8 +236,35 @@ internal fun PwTabScreen(modifier: Modifier = Modifier) {
                     browser = this
                     loadUrl(PW_HOME_URL)
                 }
-            },
-        )
+                },
+            )
+            Surface(
+                modifier = Modifier.align(Alignment.TopEnd).padding(12.dp),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                shape = CircleShape,
+                shadowElevation = 4.dp,
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (!isFullscreen) {
+                        IconButton(onClick = { browser?.goBack() }, enabled = canGoBack) {
+                            Icon(Icons.Default.ArrowBack, contentDescription = "Back within pw.live")
+                        }
+                        IconButton(onClick = { browser?.reload() }) {
+                            Icon(Icons.Default.Refresh, contentDescription = "Reload pw.live")
+                        }
+                        IconButton(onClick = { browser?.loadUrl(PW_HOME_URL) }) {
+                            Icon(Icons.Default.Home, contentDescription = "Open pw.live home")
+                        }
+                    }
+                    IconButton(onClick = { onFullscreenChange(!isFullscreen) }) {
+                        Icon(
+                            if (isFullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
+                            contentDescription = if (isFullscreen) "Exit fullscreen" else "Enter fullscreen",
+                        )
+                    }
+                }
+            }
+        }
     }
 
     DisposableEffect(Unit) {
