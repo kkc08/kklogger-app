@@ -14,14 +14,6 @@ android {
         externalNativeBuild { cmake { arguments("-DANDROID_STL=none") } }
     }
 
-    sourceSets.configureEach {
-        if (name == "main") {
-            java.srcDir("src/full/kotlin")
-            java.srcDir("src/withNfs/kotlin")
-            res.srcDir("src/withNfs/res")
-        }
-    }
-
     externalNativeBuild {
         cmake {
             path = file("src/main/cpp/CMakeLists.txt")
