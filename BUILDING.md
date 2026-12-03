@@ -1,6 +1,6 @@
 # Build the Android APK from this source ZIP
 
-This repository is the source for the Notepad Android app. The Inklus drawing editor is embedded as a Flutter module. The module's generated Android wrapper and downloaded package cache are intentionally not shipped in the ZIP; the preparation command creates them locally.
+This repository is the source for the Notepad Android app. The Inklus drawing editor is embedded as a Flutter module. The module's generated Android wrapper and downloaded package cache are intentionally not shipped in the ZIP; the preparation command creates them locally. For detailed exact versions, recommended low-cost computer specs, network/storage needs, and common compiler setup failures, see [`BUILD-TOOLS-REPORT.md`](BUILD-TOOLS-REPORT.md).
 
 ## 1. Install the build tools
 

@@ -9,7 +9,7 @@ import sys
 root = Path(sys.argv[1])
 out = root / "Notepad-current-app-source.zip"
 root_files = [
-    "README.md", "BUILDING.md", "CHANGELOG.md", "build.gradle.kts",
+    "README.md", "BUILDING.md", "BUILD-TOOLS-REPORT.md", "GITHUB-ACTIONS-APK.md", "CHANGELOG.md", "build.gradle.kts",
     "settings.gradle.kts", "gradle.properties", "gradlew", "gradlew.bat",
     ".github/workflows/android-apk.yml",
 ]

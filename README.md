@@ -24,7 +24,7 @@ The server package, source and working plan are in `server set up details/`. The
 
 ## Build APK
 
-See [`BUILDING.md`](BUILDING.md) for the full step-by-step guide to build and install a debug APK from the source ZIP. In brief, install JDK 17, Flutter 3.50.1, and Android SDK Platform 36 / Build-Tools 36.0.0, extract the ZIP, then run:
+To build and download the debug APK without installing a toolchain locally, follow [`GITHUB-ACTIONS-APK.md`](GITHUB-ACTIONS-APK.md) and run **Actions → Build Android APK → Run workflow**. GitHub uploads the APK as the `Notepad-debug-apk` artifact. For local compilation, see [`BUILDING.md`](BUILDING.md) and [`BUILD-TOOLS-REPORT.md`](BUILD-TOOLS-REPORT.md); the local build commands are:
 
 ```sh
 bash scripts/prepare-inklus-module.sh

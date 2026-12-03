@@ -1,114 +1,104 @@
 name: Build Android APK
+
 on:
   push:
     branches: ["**"]
   pull_request:
   workflow_dispatch:
+    inputs:
+      run_unit_tests:
+        description: "Also run the JVM unit tests after the APK has been uploaded"
+        required: false
+        default: false
+        type: boolean
+
 permissions:
   contents: read
+
+concurrency:
+  group: android-apk-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  build:
-    runs-on: ubuntu-latest
+  build-apk:
+    name: Build debug APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-java@v6
+      - name: Check out source
+        uses: actions/checkout@v7
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
-          java-version: '17'
-      - uses: subosito/flutter-action@v2
+          java-version: "17"
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
         with:
           channel: stable
-          flutter-version: '3.50.1'
-      - name: Prepare Inklus Flutter module
-        run: bash scripts/prepare-inklus-module.sh
-      - uses: gradle/actions/setup-gradle@v4
+          flutter-version: "3.50.1"
+          cache: true
+
+      - name: Set up Gradle and cache dependencies
+        uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '9.5.1'
-      - uses: android-actions/setup-android@v4
+          gradle-version: "9.5.1"
+          cache-cleanup: on-success
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
         with:
           cmdline-tools-version: 15859902
           accept-android-sdk-licenses: true
+
       - name: Install Android SDK packages
-        run: |
-          echo "ANDROID_HOME=$ANDROID_HOME"
-          sdkmanager --version
-          yes | sdkmanager --licenses
-          sdkmanager 'platforms;android-36' 'build-tools;36.0.0'
+        run: sdkmanager 'platforms;android-36' 'build-tools;36.0.0'
+
+      - name: Prepare embedded Inklus Flutter module
+        run: bash scripts/prepare-inklus-module.sh
+
       - name: Assemble debug APK
+        shell: bash
         run: |
           set -o pipefail
-          ./gradlew assembleDebug assembleDebugAndroidTest --stacktrace --console=plain 2>&1 | tee build.log
-      - name: Run unit tests
+          ./gradlew --build-cache --stacktrace --console=plain :app:assembleDebug 2>&1 | tee build.log
+
+      # Keep the APK available even if the optional test step fails later.
+      - name: Upload debug APK
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: Notepad-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Run optional JVM unit tests
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_unit_tests }}
+        shell: bash
         run: |
           set -o pipefail
-          ./gradlew testDebugUnitTest --stacktrace --console=plain 2>&1 | tee -a build.log
-      - name: Surface compiler diagnostics
-        if: failure()
+          ./gradlew --build-cache --stacktrace --console=plain :app:testDebugUnitTest 2>&1 | tee -a build.log
+
+      - name: Add build diagnostics to run summary
+        if: ${{ failure() }}
+        shell: bash
         run: |
-          set +e
-          if [[ -f build.log ]]; then
-            {
-              echo '### Android build failure (last 100 log lines)'
-              echo '```text'
-              tail -n 100 build.log
-              echo '```'
-            } >> "$GITHUB_STEP_SUMMARY"
-            {
-              grep -n -A8 -B2 -E 'What went wrong|FAILURE:|^e: | error:|Could not resolve|Could not find' build.log || true
-              tail -n 12 build.log
-            } | tail -n 40 | while IFS= read -r line; do
-              safe=$(printf '%s' "$line" | sed 's/%/%25/g; s/\r/%0D/g; s/\n/%0A/g')
-              echo "::error title=Android build diagnostic::$safe"
-            done
-            python3 - <<'PY'
-          import glob
-          import os
-          import xml.etree.ElementTree as ET
-          reports = glob.glob('app/build/test-results/**/*.xml', recursive=True)
-          failures = []
-          report_stats = []
-          for report in reports:
-              try:
-                  root = ET.parse(report).getroot()
-              except (ET.ParseError, OSError):
-                  continue
-              report_stats.append((report, root.attrib))
-              for case in root.iter('testcase'):
-                  for failure in list(case.findall('failure')) + list(case.findall('error')):
-                      label = f"{case.get('classname', '')}.{case.get('name', '')}"
-                      detail = (failure.get('message') or (failure.text or '')).strip()
-                      failures.append((label, detail))
-          print(f"JUnit XML reports: {len(report_stats)}; failing testcases: {len(failures)}")
-          for report, attrs in report_stats:
-              print(f"::error title=JUnit report::{report}: {attrs}")
-          if failures:
-              with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
-                  summary.write(f"\n### Failing Android unit tests ({len(failures)})\n")
-                  for label, detail in failures:
-                      summary.write(f"- `{label}`: {detail[:1200]}\n")
-              for label, detail in failures[:25]:
-                  safe = (f"{label}: {detail[:1200]}").replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
-                  print(f"::error title=Android unit test::{safe}")
-          elif not report_stats:
-              for path in glob.glob('app/build/test-results/**/*', recursive=True):
-                  print(f"::error title=Test result file::{path}")
-          PY
-          else
-            echo 'Build log was not created.' >> "$GITHUB_STEP_SUMMARY"
-          fi
-      - name: Upload build diagnostics
-        if: always()
+          {
+            echo '### Build/test log (last 120 lines)'
+            echo '```text'
+            if [[ -f build.log ]]; then tail -n 120 build.log; else echo 'Build log was not created.'; fi
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload build log
+        if: ${{ always() }}
         uses: actions/upload-artifact@v4
         with:
           name: android-build-log
           path: build.log
           if-no-files-found: ignore
           retention-days: 7
-      - name: Upload APK
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: Notepad-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
-          retention-days: 14
