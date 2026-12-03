@@ -30,6 +30,6 @@ The workflow does not currently build a signed production/release APK. The produ
 
 ## What GitHub installs and caches
 
-The workflow provisions JDK 17, Flutter 3.50.1 (Dart 3.14), Gradle 9.5.1, Android SDK Platform 36 and Build-Tools 36.0.0. It runs `scripts/prepare-inklus-module.sh`, which generates the local Flutter Android wrapper, resolves the Inklus module, and verifies that the JNI packages implicated in the previous embedded Draw crash are absent. GitHub Actions caches Flutter/pub and Gradle dependencies to reduce later build times. No repository secrets are needed for this debug build.
+The workflow provisions JDK 17, Flutter 3.50.1 (Dart 3.14), Gradle 9.5.1, Android SDK Platform 36 and Build-Tools 36.0.0. It removes the hosted runner's unused emulator images, NDK, and CMake installation before compiling to leave disk space for Flutter/Gradle; this project does not build a native C/C++ layer or run an emulator in CI. It runs `scripts/prepare-inklus-module.sh`, which generates the local Flutter Android wrapper, resolves the Inklus module, and verifies that the JNI packages implicated in the previous embedded Draw crash are absent. GitHub Actions caches Flutter/pub and Gradle dependencies to reduce later build times. No repository secrets are needed for this debug build.
 
 For local compilation or more details about toolchain failures, see [`BUILDING.md`](BUILDING.md) and [`BUILD-TOOLS-REPORT.md`](BUILD-TOOLS-REPORT.md).

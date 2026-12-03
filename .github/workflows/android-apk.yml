@@ -54,6 +54,27 @@ jobs:
           cmdline-tools-version: 15859902
           accept-android-sdk-licenses: true
 
+      # The build does not use an emulator or compile native C/C++ plugins.
+      # Free runner image space before Flutter/Gradle expand their caches.
+      - name: Free unused runner SDK components
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          if [[ -z "$sdk_root" ]]; then
+            echo "Android SDK location was not provided." >&2
+            exit 1
+          fi
+          echo "Disk space before cleanup:"
+          df -h /
+          for component in ndk cmake system-images emulator; do
+            if [[ -e "$sdk_root/$component" ]]; then
+              sudo rm -rf "$sdk_root/$component"
+            fi
+          done
+          echo "Disk space after cleanup:"
+          df -h /
+
       - name: Install Android SDK packages
         run: sdkmanager 'platforms;android-36' 'build-tools;36.0.0'
 
