@@ -109,7 +109,10 @@ jobs:
         shell: bash
         run: |
           if [[ -f build.log ]]; then
-            diagnostics="$(tail -n 36 build.log | tr '\n' ';' | cut -c1-4000)"
+            diagnostics="$(sed -n '/\* What went wrong:/,+24p' build.log | head -n 25 | tr '\n' ';' | cut -c1-4000)"
+            if [[ -z "$diagnostics" ]]; then
+              diagnostics="$(tail -n 36 build.log | tr '\n' ';' | cut -c1-4000)"
+            fi
             echo "::error title=Gradle build diagnostic::$diagnostics"
           fi
           {
