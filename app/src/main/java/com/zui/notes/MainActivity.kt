@@ -293,7 +293,11 @@ private val accent = AppPalette.Accent
                         }
                         if (sync != null && tab !in setOf("AI Chat", "Zenith", "Files", "PW")) Text(if (sync.busy) "Syncing…" else if (sync.conflicts.isNotEmpty()) "Sync needs review in Settings" else sync.status, maxLines = 1, color = muted, style = MaterialTheme.typography.labelSmall)
                     }
-                    TextButton(onClick = { classicAppOpen = false }) { Text("Home") }
+                    TextButton(onClick = { classicAppOpen = false }) {
+                        Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Lock")
+                    }
                     TextButton(onClick = onExit) { Text(if (online == null) "Offline · Exit" else "${online.username} · Exit") }
                 }
                 Spacer(Modifier.height(if (tab == "AI Chat") 4.dp else 16.dp))
