@@ -8,7 +8,7 @@ import 'package:rational/rational.dart';
 class CalculatorService {
   CalculatorService._();
 
-  static final _parser = _CalculatorGrammar().build<_Value>();
+  static final _parser = _CalculatorGrammar().build();
 
   static Map<String, dynamic> evaluate(String expression) {
     // Bound recursive parsing and arbitrary-precision work on the UI isolate.
