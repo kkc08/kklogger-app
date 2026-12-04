@@ -172,6 +172,11 @@ internal fun openNotesDb(context: Context, name: String): NotesDb =
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (intent?.hasCategory("android.intent.category.APP_FILES") == true) {
+            startActivity(Intent(this, com.twig.app.MainActivity::class.java))
+            finish()
+            return
+        }
         window.statusBarColor = android.graphics.Color.rgb(10, 13, 11)
         window.navigationBarColor = android.graphics.Color.rgb(10, 13, 11)
         WindowCompat.getInsetsController(window, window.decorView).apply {
@@ -229,8 +234,12 @@ private val accent = AppPalette.Accent
     val dao = db.notes(); val calendarDao = db.calendar(); val libraryDao = db.library(); val sessionDao = db.sessions()
     val context = LocalContext.current
     val openZenithRevision = (context as? Activity)?.intent?.getBooleanExtra("openZenithRevision", false) == true
-    var tab by remember { mutableStateOf(if (openZenithRevision) "Zenith" else "Notes") }
-    var classicAppOpen by rememberSaveable { mutableStateOf(openZenithRevision) }
+    val requestedBrowserUrl = remember(context) {
+        (context as? Activity)?.intent?.takeIf { it.action == Intent.ACTION_VIEW }
+            ?.dataString?.takeIf(::isHttpOrHttpsUrl)
+    }
+    var tab by remember { mutableStateOf(if (requestedBrowserUrl != null) "PW" else if (openZenithRevision) "Zenith" else "Notes") }
+    var classicAppOpen by rememberSaveable { mutableStateOf(openZenithRevision || requestedBrowserUrl != null) }
     var brandTapCount by remember { mutableIntStateOf(0) }
     var lastBrandTapAt by remember { mutableLongStateOf(0L) }
     var pwFullscreen by remember { mutableStateOf(false) }
@@ -345,6 +354,7 @@ private val accent = AppPalette.Accent
                     "PW" -> PwTabScreen(
                         isFullscreen = pwFullscreen,
                         onFullscreenChange = { pwFullscreen = it },
+                        initialUrl = requestedBrowserUrl,
                     )
                     "Notes" -> {
                         // AnimatedContent hosts a single layout root. Keep the search controls and

@@ -3,13 +3,16 @@ package com.zui.notes
 import android.Manifest
 import android.app.Activity
 import android.app.DownloadManager
+import android.app.role.RoleManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.net.http.SslError
+import android.os.Build
 import android.webkit.CookieManager
 import android.webkit.DownloadListener
+import android.webkit.GeolocationPermissions
 import android.webkit.PermissionRequest
 import android.webkit.SslErrorHandler
 import android.webkit.URLUtil
@@ -130,13 +133,31 @@ private fun openExternalApp(view: WebView, rawUrl: String): Boolean {
     }
 }
 
+private fun requestDefaultRole(context: Context, roleName: String, label: String) {
+    try {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val roleManager = context.getSystemService(RoleManager::class.java)
+            if (roleManager != null && roleManager.isRoleAvailable(roleName)) {
+                context.startActivity(roleManager.createRequestRoleIntent(roleName))
+                return
+            }
+        }
+        Toast.makeText(context, "Set the default $label in Android Settings > Default apps.", Toast.LENGTH_LONG).show()
+        context.startActivity(Intent(android.provider.Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS))
+    } catch (_: Exception) {
+        Toast.makeText(context, "Could not open the default $label setting.", Toast.LENGTH_LONG).show()
+    }
+}
+
 @Composable
 internal fun PwTabScreen(
     isFullscreen: Boolean,
     onFullscreenChange: (Boolean) -> Unit,
+    initialUrl: String? = null,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val startupUrl = initialUrl?.takeIf(::isHttpOrHttpsUrl) ?: PW_HOME_URL
     val activity = context as? Activity
     var browser by remember { mutableStateOf<WebView?>(null) }
     var canGoBack by remember { mutableStateOf(false) }
@@ -146,6 +167,9 @@ internal fun PwTabScreen(
     var addressInput by remember { mutableStateOf("") }
     var fullScreenCustomView by remember { mutableStateOf<View?>(null) }
     var customViewCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
+    var locationPromptOrigin by remember { mutableStateOf<String?>(null) }
+    var showLocationPrompt by remember { mutableStateOf(false) }
+    var geolocationCallback by remember { mutableStateOf<GeolocationPermissions.Callback?>(null) }
     var downloadNotice by remember { mutableStateOf<String?>(null) }
 
     fun hideCustomView() {
@@ -175,6 +199,17 @@ internal fun PwTabScreen(
             }
             pendingWebPermission = null
         }
+    }
+    val locationPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { results ->
+        val origin = locationPromptOrigin
+        val allowed = results[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+            results[Manifest.permission.ACCESS_COARSE_LOCATION] == true ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        try { if (origin != null) geolocationCallback?.invoke(origin, allowed, allowed) }
+        catch (_: Exception) { }
+        geolocationCallback = null
+        locationPromptOrigin = null
     }
 
     BackHandler(enabled = fullScreenCustomView != null || isFullscreen || canGoBack) {
@@ -263,14 +298,28 @@ internal fun PwTabScreen(
                                 }
                             },
                         )
-                        DropdownMenuItem(
-                            text = { androidx.compose.material3.Text("Downloads") },
-                            onClick = {
-                                browserMenuOpen = false
-                                try { context.startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS)) }
-                                catch (_: Exception) { Toast.makeText(context, "Open Downloads from your device's Files app.", Toast.LENGTH_LONG).show() }
-                            },
-                        )
+                    DropdownMenuItem(
+                        text = { Text("Downloads") },
+                        onClick = {
+                            browserMenuOpen = false
+                            try { context.startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS)) }
+                            catch (_: Exception) { Toast.makeText(context, "Open Downloads from your device's Files app.", Toast.LENGTH_LONG).show() }
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Set as default browser") },
+                        onClick = {
+                            browserMenuOpen = false
+                            requestDefaultRole(context, RoleManager.ROLE_BROWSER, "browser")
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Set as default file explorer") },
+                        onClick = {
+                            browserMenuOpen = false
+                            requestDefaultRole(context, "android.app.role.FILES", "file explorer")
+                        },
+                    )
                     }
                 }
                 Spacer(Modifier.weight(1f))
@@ -300,6 +349,7 @@ internal fun PwTabScreen(
                         settings.databaseEnabled = true
                         settings.allowFileAccess = false
                         settings.allowContentAccess = true
+                        settings.setGeolocationEnabled(true)
                         settings.setSupportZoom(true)
                         settings.builtInZoomControls = true
                         settings.displayZoomControls = false
@@ -320,6 +370,17 @@ internal fun PwTabScreen(
 
                             override fun onHideCustomView() {
                                 hideCustomView()
+                            }
+
+                            override fun onGeolocationPermissionsShowPrompt(
+                                origin: String,
+                                callback: GeolocationPermissions.Callback,
+                            ) {
+                                try { geolocationCallback?.invoke(locationPromptOrigin.orEmpty(), false, false) }
+                                catch (_: Exception) { }
+                                locationPromptOrigin = origin
+                                geolocationCallback = callback
+                                showLocationPrompt = true
                             }
 
                             override fun onShowFileChooser(
@@ -429,7 +490,7 @@ internal fun PwTabScreen(
                             }
                         })
                         browser = this
-                        loadUrl(PW_HOME_URL)
+                        loadUrl(startupUrl)
                     }
                 },
             )
@@ -437,6 +498,42 @@ internal fun PwTabScreen(
                 AndroidView(factory = { customView }, modifier = Modifier.fillMaxSize())
             }
         }
+    }
+
+    if (showLocationPrompt) {
+        val origin = locationPromptOrigin.orEmpty()
+        AlertDialog(
+            onDismissRequest = {
+                showLocationPrompt = false
+                try { geolocationCallback?.invoke(origin, false, false) } catch (_: Exception) { }
+                geolocationCallback = null
+                locationPromptOrigin = null
+            },
+            title = { Text("Allow location access?") },
+            text = { Text("$origin is requesting your device location. You can allow or deny this website request.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    showLocationPrompt = false
+                    try {
+                        locationPermissionLauncher.launch(
+                            arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION),
+                        )
+                    } catch (_: Exception) {
+                        try { geolocationCallback?.invoke(origin, false, false) } catch (_: Exception) { }
+                        geolocationCallback = null
+                        locationPromptOrigin = null
+                    }
+                }) { Text("Allow") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    showLocationPrompt = false
+                    try { geolocationCallback?.invoke(origin, false, false) } catch (_: Exception) { }
+                    geolocationCallback = null
+                    locationPromptOrigin = null
+                }) { Text("Don't allow") }
+            },
+        )
     }
 
     if (addressDialogOpen) {
