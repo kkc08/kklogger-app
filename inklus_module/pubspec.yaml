@@ -65,6 +65,9 @@ dependency_overrides:
   # channel versions avoid that extra native loader dependency.
   path_provider_android: 2.2.20
   shared_preferences_android: 2.4.28
+  # Kelivo's legacy desktop window plugin still asks for win32 5.x; the
+  # Android host's file_picker requires the compatible win32 6.x API.
+  win32: ^6.3.0
 
 dev_dependencies:
   flutter_test:
