@@ -1,22 +1,29 @@
 package com.zui.notes
 
+import android.Manifest
 import android.app.Activity
 import android.app.DownloadManager
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.net.http.SslError
 import android.webkit.CookieManager
 import android.webkit.DownloadListener
+import android.webkit.PermissionRequest
 import android.webkit.SslErrorHandler
-import android.webkit.WebResourceRequest
 import android.webkit.URLUtil
-import android.webkit.WebView
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
-import android.webkit.WebChromeClient
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,6 +31,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Fullscreen
@@ -34,7 +42,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -46,6 +53,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import java.net.URI
@@ -53,38 +61,40 @@ import java.util.Locale
 
 private const val PW_HOME_URL = "https://pw.live"
 
-private fun returnToPwPage(view: WebView, fallbackUrl: String) {
-    if (isAllowedPwUrl(view.url.orEmpty())) {
-        view.visibility = WebView.VISIBLE
-        view.settings.javaScriptEnabled = true
-        return
-    }
-    val history = view.copyBackForwardList()
-    val current = history.currentIndex
-    val currentEntryIsPw = current >= 0 && isAllowedPwUrl(history.getItemAtIndex(current).url)
-    if (currentEntryIsPw) {
-        view.loadUrl(fallbackUrl)
-        return
-    }
-    val priorPwPage = (current - 1 downTo 0).firstOrNull { isAllowedPwUrl(history.getItemAtIndex(it).url) }
-    if (priorPwPage != null) view.goBackOrForward(priorPwPage - current) else view.loadUrl(fallbackUrl)
+/** Accept web navigation on any host; pw.live remains the tab's starting/home page. */
+internal fun isHttpOrHttpsUrl(rawUrl: String): Boolean = try {
+    val uri = URI(rawUrl)
+    val scheme = uri.scheme?.lowercase(Locale.ROOT)
+    (scheme == "http" || scheme == "https") && !uri.host.isNullOrBlank() && uri.port in -1..65535
+} catch (_: Exception) {
+    false
 }
 
-/** True only for HTTP(S) URLs hosted on pw.live or one of its own subdomains. */
-internal fun isAllowedPwUrl(rawUrl: String): Boolean {
-    return try {
-        val uri = URI(rawUrl)
-        val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return false
-        val host = uri.host?.lowercase(Locale.ROOT) ?: return false
-        val validPort = when {
-            uri.port == -1 -> true
-            scheme == "https" -> uri.port == 443
-            scheme == "http" -> uri.port == 80
-            else -> false
+private fun requiredAndroidPermissions(resources: Array<String>): Array<String>? {
+    val mapped = mutableListOf<String>()
+    for (resource in resources) {
+        when (resource) {
+            PermissionRequest.RESOURCE_VIDEO_CAPTURE -> mapped += Manifest.permission.CAMERA
+            PermissionRequest.RESOURCE_AUDIO_CAPTURE -> mapped += Manifest.permission.RECORD_AUDIO
+            else -> return null
         }
-        (scheme == "https" || scheme == "http") &&
-            validPort && uri.rawUserInfo == null &&
-            (host == "pw.live" || host.endsWith(".pw.live"))
+    }
+    return mapped.distinct().toTypedArray()
+}
+
+private fun openExternalApp(context: Context, rawUrl: String): Boolean {
+    return try {
+        val scheme = Uri.parse(rawUrl).scheme?.lowercase(Locale.ROOT)
+        val intent = if (scheme == "intent") {
+            Intent.parseUri(rawUrl, Intent.URI_INTENT_SCHEME)
+        } else if (scheme != null && scheme in setOf("mailto", "tel", "sms", "smsto", "geo", "market")) {
+            Intent(Intent.ACTION_VIEW, Uri.parse(rawUrl))
+        } else {
+            return false
+        }
+        if (context !is Activity) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(intent)
+        true
     } catch (_: Exception) {
         false
     }
@@ -96,12 +106,33 @@ internal fun PwTabScreen(
     onFullscreenChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val activity = LocalContext.current as? Activity
+    val context = LocalContext.current
+    val activity = context as? Activity
     var browser by remember { mutableStateOf<WebView?>(null) }
     var canGoBack by remember { mutableStateOf(false) }
-    var blockedNavigation by remember { mutableStateOf(false) }
     var downloadNotice by remember { mutableStateOf<String?>(null) }
-    var lastAllowedUrl by remember { mutableStateOf(PW_HOME_URL) }
+    var pendingFileChooser by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
+    var pendingWebPermission by remember { mutableStateOf<PermissionRequest?>(null) }
+
+    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { selectedUris ->
+        pendingFileChooser?.onReceiveValue(selectedUris.toTypedArray())
+        pendingFileChooser = null
+    }
+    val webPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { results ->
+        val request = pendingWebPermission
+        if (request != null) {
+            val requestedPermissions = requiredAndroidPermissions(request.resources)
+            val granted = requestedPermissions != null && requestedPermissions.all { permission ->
+                results[permission] == true || ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
+            }
+            try {
+                if (granted) request.grant(request.resources) else request.deny()
+            } catch (_: Exception) {
+                // A page may have cancelled its permission prompt while Android's dialog was open.
+            }
+            pendingWebPermission = null
+        }
+    }
 
     BackHandler(enabled = isFullscreen || canGoBack) {
         if (isFullscreen) onFullscreenChange(false) else browser?.goBack()
@@ -120,11 +151,11 @@ internal fun PwTabScreen(
     }
 
     Column(modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-        if (blockedNavigation || downloadNotice != null) {
-            Text(
-                text = if (blockedNavigation) "Navigation blocked. This tab only opens pw.live and its subdomains." else downloadNotice.orEmpty(),
+        downloadNotice?.let { notice ->
+            androidx.compose.material3.Text(
+                text = notice,
                 modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
-                color = if (blockedNavigation) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                color = MaterialTheme.colorScheme.primary,
                 style = MaterialTheme.typography.labelMedium,
             )
         }
@@ -132,110 +163,124 @@ internal fun PwTabScreen(
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
                 factory = { viewContext ->
-                WebView(viewContext).apply {
-                    settings.javaScriptEnabled = true
-                    settings.domStorageEnabled = true
-                    settings.allowFileAccess = false
-                    settings.allowContentAccess = false
-                    settings.javaScriptCanOpenWindowsAutomatically = false
-                    settings.setSupportMultipleWindows(false)
-                    webChromeClient = WebChromeClient()
-                    webViewClient = object : WebViewClient() {
-                        override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-                            if (isAllowedPwUrl(request.url.toString())) return false
-                            val scheme = request.url.scheme?.lowercase(Locale.ROOT)
-                            if (request.isForMainFrame && (scheme == "http" || scheme == "https")) {
-                                // Let WebView inspect the response so its DownloadListener can
-                                // hand external-hosted files to Android's Downloads service.
-                                // A non-PW page stays hidden and is discarded below.
-                                blockedNavigation = true
+                    WebView(viewContext).apply {
+                        settings.javaScriptEnabled = true
+                        settings.domStorageEnabled = true
+                        settings.databaseEnabled = true
+                        settings.allowFileAccess = false
+                        settings.allowContentAccess = true
+                        settings.javaScriptCanOpenWindowsAutomatically = true
+                        // Keep target=_blank links in this WebView rather than silently dropping them.
+                        settings.setSupportMultipleWindows(false)
+                        settings.mediaPlaybackRequiresUserGesture = false
+                        settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                        CookieManager.getInstance().setAcceptCookie(true)
+                        CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                        webChromeClient = object : WebChromeClient() {
+                            override fun onShowFileChooser(
+                                webView: WebView?,
+                                filePathCallback: ValueCallback<Array<Uri>>?,
+                                fileChooserParams: WebChromeClient.FileChooserParams?,
+                            ): Boolean {
+                                pendingFileChooser?.onReceiveValue(null)
+                                pendingFileChooser = filePathCallback
+                                val acceptedTypes = fileChooserParams?.acceptTypes
+                                    ?.filter { it.isNotBlank() }
+                                    ?.toTypedArray()
+                                    ?.takeIf { it.isNotEmpty() }
+                                    ?: arrayOf("*/*")
+                                return try {
+                                    filePicker.launch(acceptedTypes)
+                                    true
+                                } catch (_: Exception) {
+                                    pendingFileChooser?.onReceiveValue(null)
+                                    pendingFileChooser = null
+                                    false
+                                }
+                            }
+
+                            override fun onPermissionRequest(request: PermissionRequest) {
+                                val androidPermissions = requiredAndroidPermissions(request.resources)
+                                if (androidPermissions == null) {
+                                    request.deny()
+                                    return
+                                }
+                                val missing = androidPermissions.filter { permission ->
+                                    ContextCompat.checkSelfPermission(viewContext, permission) != PackageManager.PERMISSION_GRANTED
+                                }
+                                if (missing.isEmpty()) {
+                                    request.grant(request.resources)
+                                } else {
+                                    pendingWebPermission?.deny()
+                                    pendingWebPermission = request
+                                    webPermissionLauncher.launch(missing.toTypedArray())
+                                }
+                            }
+
+                            override fun onPermissionRequestCanceled(request: PermissionRequest) {
+                                if (pendingWebPermission === request) pendingWebPermission = null
+                            }
+                        }
+                        webViewClient = object : WebViewClient() {
+                            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                                val url = request.url.toString()
+                                return if (isHttpOrHttpsUrl(url)) false else openExternalApp(view.context, url)
+                            }
+
+                            @Suppress("DEPRECATION")
+                            override fun shouldOverrideUrlLoading(view: WebView, url: String): Boolean {
+                                return if (isHttpOrHttpsUrl(url)) false else openExternalApp(view.context, url)
+                            }
+
+                            override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
+                                super.onPageStarted(view, url, favicon)
+                                canGoBack = view.canGoBack()
                                 downloadNotice = null
-                                view.visibility = WebView.INVISIBLE
-                                view.settings.javaScriptEnabled = false
-                                return false
                             }
-                            blockedNavigation = true
-                            return true
-                        }
 
-                        @Suppress("DEPRECATION")
-                        override fun shouldOverrideUrlLoading(view: WebView, url: String): Boolean {
-                            if (isAllowedPwUrl(url)) return false
-                            blockedNavigation = true
-                            return true
-                        }
-
-                        override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
-                            super.onPageStarted(view, url, favicon)
-                            if (!isAllowedPwUrl(url)) {
-                                blockedNavigation = true
-                                view.visibility = WebView.INVISIBLE
-                                view.settings.javaScriptEnabled = false
-                                return
+                            override fun onPageFinished(view: WebView, url: String) {
+                                super.onPageFinished(view, url)
+                                canGoBack = view.canGoBack()
                             }
-                            view.settings.javaScriptEnabled = true
-                            view.visibility = WebView.VISIBLE
-                            blockedNavigation = false
-                            downloadNotice = null
-                            lastAllowedUrl = url
-                            canGoBack = view.canGoBack()
-                        }
 
-                        override fun onPageFinished(view: WebView, url: String) {
-                            super.onPageFinished(view, url)
-                            if (!isAllowedPwUrl(url)) {
-                                view.stopLoading()
-                                returnToPwPage(view, lastAllowedUrl)
-                                return
+                            override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+                                super.onReceivedError(view, request, error)
+                                if (request.isForMainFrame) canGoBack = view.canGoBack()
                             }
-                            canGoBack = view.canGoBack()
-                        }
 
-                        override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
-                            super.onReceivedError(view, request, error)
-                            if (request.isForMainFrame && !isAllowedPwUrl(request.url.toString())) {
-                                view.stopLoading()
-                                returnToPwPage(view, lastAllowedUrl)
+                            override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
+                                // Keep Android's certificate validation; do not expose users to invalid TLS.
+                                handler.cancel()
                             }
                         }
-
-                        override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
-                            handler.cancel()
-                            blockedNavigation = true
-                            if (!isAllowedPwUrl(view.url.orEmpty())) returnToPwPage(view, lastAllowedUrl)
-                        }
+                        setDownloadListener(DownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
+                            try {
+                                val downloadUri = Uri.parse(url)
+                                require(downloadUri.scheme.equals("http", ignoreCase = true) || downloadUri.scheme.equals("https", ignoreCase = true)) {
+                                    "This download link is not an HTTP or HTTPS URL."
+                                }
+                                val fileName = URLUtil.guessFileName(url, contentDisposition, mimeType)
+                                val request = DownloadManager.Request(downloadUri)
+                                    .setTitle(fileName)
+                                    .setDescription("Downloading from ${downloadUri.host ?: "the web"}")
+                                    .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                                mimeType?.takeIf { it.isNotBlank() }?.let { request.setMimeType(it) }
+                                CookieManager.getInstance().getCookie(url)?.let { request.addRequestHeader("Cookie", it) }
+                                userAgent?.takeIf { it.isNotBlank() }?.let { request.addRequestHeader("User-Agent", it) }
+                                this.url?.let { request.addRequestHeader("Referer", it) }
+                                val downloads = viewContext.getSystemService(DownloadManager::class.java)
+                                    ?: error("Android download service is unavailable.")
+                                downloads.enqueue(request)
+                                downloadNotice = "Download started: $fileName. Check your Downloads."
+                                Toast.makeText(viewContext, "Download started: $fileName", Toast.LENGTH_LONG).show()
+                            } catch (error: Exception) {
+                                downloadNotice = "Could not start download: ${error.message ?: "please try again."}"
+                                Toast.makeText(viewContext, "Could not start download", Toast.LENGTH_LONG).show()
+                            }
+                        })
+                        browser = this
+                        loadUrl(PW_HOME_URL)
                     }
-                    setDownloadListener(DownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
-                        try {
-                            val downloadUri = Uri.parse(url)
-                            require(downloadUri.scheme.equals("http", ignoreCase = true) || downloadUri.scheme.equals("https", ignoreCase = true)) {
-                                "This download link is not an HTTP or HTTPS URL."
-                            }
-                            val fileName = URLUtil.guessFileName(url, contentDisposition, mimeType)
-                            val request = DownloadManager.Request(downloadUri)
-                                .setTitle(fileName)
-                                .setDescription("Downloading from PW")
-                                .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                            mimeType?.takeIf { it.isNotBlank() }?.let { request.setMimeType(it) }
-                            CookieManager.getInstance().getCookie(url)?.let { request.addRequestHeader("Cookie", it) }
-                            userAgent?.takeIf { it.isNotBlank() }?.let { request.addRequestHeader("User-Agent", it) }
-                            this.url?.let { request.addRequestHeader("Referer", it) }
-                            val downloads = viewContext.getSystemService(DownloadManager::class.java)
-                                ?: error("Android download service is unavailable.")
-                            downloads.enqueue(request)
-                            blockedNavigation = false
-                            downloadNotice = "Download started: $fileName. Check your Downloads."
-                            Toast.makeText(viewContext, "Download started: $fileName", Toast.LENGTH_LONG).show()
-                            if (!isAllowedPwUrl(this.url.orEmpty())) returnToPwPage(this, lastAllowedUrl)
-                        } catch (error: Exception) {
-                            downloadNotice = "Could not start download: ${error.message ?: "please try again."}"
-                            Toast.makeText(viewContext, "Could not start download", Toast.LENGTH_LONG).show()
-                            if (!isAllowedPwUrl(this.url.orEmpty())) returnToPwPage(this, lastAllowedUrl)
-                        }
-                    })
-                    browser = this
-                    loadUrl(PW_HOME_URL)
-                }
                 },
             )
             Surface(
@@ -244,16 +289,16 @@ internal fun PwTabScreen(
                 shape = CircleShape,
                 shadowElevation = 4.dp,
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
                     if (!isFullscreen) {
                         IconButton(onClick = { browser?.goBack() }, enabled = canGoBack) {
-                            Icon(Icons.Default.ArrowBack, contentDescription = "Back within pw.live")
+                            Icon(Icons.Default.ArrowBack, contentDescription = "Back")
                         }
                         IconButton(onClick = { browser?.reload() }) {
-                            Icon(Icons.Default.Refresh, contentDescription = "Reload pw.live")
+                            Icon(Icons.Default.Refresh, contentDescription = "Reload page")
                         }
                         IconButton(onClick = { browser?.loadUrl(PW_HOME_URL) }) {
-                            Icon(Icons.Default.Home, contentDescription = "Open pw.live home")
+                            Icon(Icons.Default.Home, contentDescription = "Open pw.live homepage")
                         }
                     }
                     IconButton(onClick = { onFullscreenChange(!isFullscreen) }) {
@@ -269,6 +314,10 @@ internal fun PwTabScreen(
 
     DisposableEffect(Unit) {
         onDispose {
+            pendingFileChooser?.onReceiveValue(null)
+            pendingFileChooser = null
+            pendingWebPermission?.deny()
+            pendingWebPermission = null
             browser?.apply {
                 stopLoading()
                 webChromeClient = null
