@@ -65,6 +65,10 @@ dependency_overrides:
   # channel versions avoid that extra native loader dependency.
   path_provider_android: 2.2.20
   shared_preferences_android: 2.4.28
+  # Kelivo's clipboard dependency caps device_info_plus below 12, which pulls
+  # win32 5; the modern host plugins require win32 6. The Android-facing API
+  # used by that dependency remains available in v13.
+  device_info_plus: ^13.3.0
   # Kelivo's PDF provider pin requests xml 6 while the shared host uses xml 7;
   # confirm the PDF package remains compatible in the Android build.
   xml: ^7.0.1
