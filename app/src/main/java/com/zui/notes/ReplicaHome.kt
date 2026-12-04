@@ -1,8 +1,17 @@
 package com.zui.notes
 
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.speech.RecognizerIntent
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -14,12 +23,14 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -39,6 +50,7 @@ import androidx.compose.material.icons.filled.Undo
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.ui.window.Dialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -48,20 +60,27 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import org.json.JSONArray
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 
 private val FakeBlack = Color(0xFF000000)
@@ -223,7 +242,46 @@ Vectors and 3D Geometry
 29. Vector Algebra
 30. Three-Dimensional Geometry"""
 
-private data class FakeNoteSnapshot(val title: String, val body: String)
+private data class FakeStroke(val points: List<Offset>)
+private data class FakeNoteSnapshot(
+    val title: String,
+    val body: String,
+    val image: Uri?,
+    val drawing: List<FakeStroke>,
+)
+
+private const val FakeNotePreferences = "replica_notepad_note"
+
+private fun encodeFakeDrawing(strokes: List<FakeStroke>): String = JSONArray().apply {
+    strokes.forEach { stroke ->
+        put(JSONArray().apply {
+            stroke.points.forEach { point ->
+                put(JSONArray().put(point.x.toDouble()).put(point.y.toDouble()))
+            }
+        })
+    }
+}.toString()
+
+private fun decodeFakeDrawing(raw: String?): List<FakeStroke> {
+    if (raw.isNullOrBlank()) return emptyList()
+    return try {
+        val strokes = JSONArray(raw)
+        buildList {
+            for (i in 0 until strokes.length()) {
+                val pointsJson = strokes.optJSONArray(i) ?: continue
+                val points = buildList {
+                    for (j in 0 until pointsJson.length()) {
+                        val point = pointsJson.optJSONArray(j) ?: continue
+                        if (point.length() >= 2) add(Offset(point.getDouble(0).toFloat(), point.getDouble(1).toFloat()))
+                    }
+                }
+                if (points.isNotEmpty()) add(FakeStroke(points))
+            }
+        }
+    } catch (_: Exception) {
+        emptyList()
+    }
+}
 
 /** Responsive dark mock based on the provided split-pane HTML, isolated from the real notes database. */
 @Composable
@@ -231,19 +289,100 @@ internal fun ReplicaNotesHome(
     onBrandTap: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var title by remember { mutableStateOf(InitialJeeTitle) }
-    var body by remember { mutableStateOf(InitialJeeBody) }
+    val context = LocalContext.current
+    val preferences = remember(context) { context.getSharedPreferences(FakeNotePreferences, Context.MODE_PRIVATE) }
+    var title by remember(preferences) { mutableStateOf(preferences.getString("title", InitialJeeTitle) ?: InitialJeeTitle) }
+    var body by remember(preferences) { mutableStateOf(preferences.getString("body", InitialJeeBody) ?: InitialJeeBody) }
+    var imageUri by remember(preferences) { mutableStateOf(preferences.getString("imageUri", null)?.let(Uri::parse)) }
+    var drawingStrokes by remember(preferences) { mutableStateOf(decodeFakeDrawing(preferences.getString("drawing", null))) }
     var searchOpen by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var categoryMenuOpen by remember { mutableStateOf(false) }
     var selectedCategory by remember { mutableStateOf("All notes") }
     var settingsOpen by remember { mutableStateOf(false) }
+    var drawingEditorOpen by remember { mutableStateOf(false) }
     var editorExpanded by remember { mutableStateOf(false) }
     var titleFocused by remember { mutableStateOf(false) }
     var bodyFocused by remember { mutableStateOf(false) }
-    var undo by remember { mutableStateOf<FakeNoteSnapshot?>(null) }
-    var redo by remember { mutableStateOf<FakeNoteSnapshot?>(null) }
+    val undoStack = remember { mutableStateListOf<FakeNoteSnapshot>() }
+    val redoStack = remember { mutableStateListOf<FakeNoteSnapshot>() }
     val keyboard = LocalSoftwareKeyboardController.current
+
+    fun snapshot(): FakeNoteSnapshot = FakeNoteSnapshot(title, body, imageUri, drawingStrokes.toList())
+    fun recordUndo() {
+        undoStack += snapshot()
+        if (undoStack.size > 30) undoStack.removeAt(0)
+        redoStack.clear()
+    }
+    fun restore(snapshot: FakeNoteSnapshot) {
+        title = snapshot.title
+        body = snapshot.body
+        imageUri = snapshot.image
+        drawingStrokes = snapshot.drawing
+    }
+    fun performUndo() {
+        if (undoStack.isNotEmpty()) {
+            redoStack += snapshot()
+            restore(undoStack.removeAt(undoStack.lastIndex))
+        }
+    }
+    fun performRedo() {
+        if (redoStack.isNotEmpty()) {
+            undoStack += snapshot()
+            restore(redoStack.removeAt(redoStack.lastIndex))
+        }
+    }
+    fun saveDemoNote() {
+        val editor = preferences.edit()
+            .putString("title", title)
+            .putString("body", body)
+            .putString("drawing", encodeFakeDrawing(drawingStrokes))
+        if (imageUri == null) editor.remove("imageUri") else editor.putString("imageUri", imageUri.toString())
+        editor.apply()
+        keyboard?.hide()
+        Toast.makeText(context, "Note saved", Toast.LENGTH_SHORT).show()
+    }
+
+    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { selected ->
+        if (selected != null) {
+            recordUndo()
+            imageUri = selected
+            try {
+                context.contentResolver.takePersistableUriPermission(selected, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            } catch (_: Exception) { }
+        }
+    }
+    val speechRecognizer = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val recognized = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull().orEmpty()
+        if (recognized.isNotBlank()) {
+            recordUndo()
+            body = if (body.isBlank()) recognized else "$body\n$recognized"
+        }
+    }
+    fun startVoiceInput() {
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak to add text to this note")
+        }
+        try { speechRecognizer.launch(intent) }
+        catch (_: Exception) { Toast.makeText(context, "Speech recognition is unavailable on this device.", Toast.LENGTH_LONG).show() }
+    }
+    fun startNewNote() {
+        recordUndo()
+        title = ""
+        body = ""
+        imageUri = null
+        drawingStrokes = emptyList()
+        searchQuery = ""
+    }
+    fun resetSampleNote() {
+        recordUndo()
+        title = InitialJeeTitle
+        body = InitialJeeBody
+        imageUri = null
+        drawingStrokes = emptyList()
+        preferences.edit().clear().apply()
+    }
     val listTitle = title.trim().ifEmpty { "No title" }
     val listBody = body.trim()
     val searchMatches = searchQuery.isBlank() || "$listTitle $listBody".contains(searchQuery.trim(), ignoreCase = true)
@@ -281,7 +420,8 @@ internal fun ReplicaNotesHome(
                                 onToggleCategories = { categoryMenuOpen = !categoryMenuOpen },
                                 onSelectCategory = { selectedCategory = it; categoryMenuOpen = false },
                                 onSettings = { settingsOpen = true },
-                                onNewNote = { undo = FakeNoteSnapshot(title, body); redo = null; title = ""; body = ""; searchQuery = "" },
+                                onOpenNote = { searchOpen = false; editorExpanded = true },
+                                onNewNote = ::startNewNote,
                             )
                             Box(Modifier.fillMaxHeight().width(1.dp).background(FakeLine))
                         }
@@ -289,20 +429,25 @@ internal fun ReplicaNotesHome(
                             modifier = Modifier.weight(1f).fillMaxHeight(),
                             title = title,
                             body = body,
+                            imageUri = imageUri,
+                            drawingStrokes = drawingStrokes,
                             titleFocused = titleFocused,
                             bodyFocused = bodyFocused,
-                            canUndo = undo != null,
-                            canRedo = redo != null,
+                            canUndo = undoStack.isNotEmpty(),
+                            canRedo = redoStack.isNotEmpty(),
                             expanded = editorExpanded,
-                            onTitleChange = { value -> undo = FakeNoteSnapshot(title, body); redo = null; title = value },
-                            onBodyChange = { value -> undo = FakeNoteSnapshot(title, body); redo = null; body = value },
+                            onTitleChange = { value -> recordUndo(); title = value },
+                            onBodyChange = { value -> recordUndo(); body = value },
                             onTitleFocus = { titleFocused = it },
                             onBodyFocus = { bodyFocused = it },
                             onExpand = { editorExpanded = !editorExpanded },
-                            onUndo = { undo?.let { previous -> redo = FakeNoteSnapshot(title, body); title = previous.title; body = previous.body; undo = null } },
-                            onRedo = { redo?.let { next -> undo = FakeNoteSnapshot(title, body); title = next.title; body = next.body; redo = null } },
-                            onAddChecklist = { body += if (body.isBlank()) "☐ " else "\n☐ " },
-                            onFinish = { keyboard?.hide() },
+                            onUndo = ::performUndo,
+                            onRedo = ::performRedo,
+                            onAddChecklist = { recordUndo(); body += if (body.isBlank()) "☐ " else "\n☐ " },
+                            onImage = { imagePicker.launch(arrayOf("image/*")) },
+                            onVoice = ::startVoiceInput,
+                            onDraw = { drawingEditorOpen = true },
+                            onFinish = ::saveDemoNote,
                         )
                     }
                 } else {
@@ -322,7 +467,8 @@ internal fun ReplicaNotesHome(
                                 onToggleCategories = { categoryMenuOpen = !categoryMenuOpen },
                                 onSelectCategory = { selectedCategory = it; categoryMenuOpen = false },
                                 onSettings = { settingsOpen = true },
-                                onNewNote = { undo = FakeNoteSnapshot(title, body); redo = null; title = ""; body = ""; searchQuery = "" },
+                                onOpenNote = { searchOpen = false; editorExpanded = true },
+                                onNewNote = ::startNewNote,
                             )
                             Box(Modifier.fillMaxWidth().height(1.dp).background(FakeLine))
                         }
@@ -330,22 +476,35 @@ internal fun ReplicaNotesHome(
                             modifier = Modifier.weight(1f).fillMaxWidth(),
                             title = title,
                             body = body,
+                            imageUri = imageUri,
+                            drawingStrokes = drawingStrokes,
                             titleFocused = titleFocused,
                             bodyFocused = bodyFocused,
-                            canUndo = undo != null,
-                            canRedo = redo != null,
+                            canUndo = undoStack.isNotEmpty(),
+                            canRedo = redoStack.isNotEmpty(),
                             expanded = editorExpanded,
-                            onTitleChange = { value -> undo = FakeNoteSnapshot(title, body); redo = null; title = value },
-                            onBodyChange = { value -> undo = FakeNoteSnapshot(title, body); redo = null; body = value },
+                            onTitleChange = { value -> recordUndo(); title = value },
+                            onBodyChange = { value -> recordUndo(); body = value },
                             onTitleFocus = { titleFocused = it },
                             onBodyFocus = { bodyFocused = it },
                             onExpand = { editorExpanded = !editorExpanded },
-                            onUndo = { undo?.let { previous -> redo = FakeNoteSnapshot(title, body); title = previous.title; body = previous.body; undo = null } },
-                            onRedo = { redo?.let { next -> undo = FakeNoteSnapshot(title, body); title = next.title; body = next.body; redo = null } },
-                            onAddChecklist = { body += if (body.isBlank()) "☐ " else "\n☐ " },
-                            onFinish = { keyboard?.hide() },
+                            onUndo = ::performUndo,
+                            onRedo = ::performRedo,
+                            onAddChecklist = { recordUndo(); body += if (body.isBlank()) "☐ " else "\n☐ " },
+                            onImage = { imagePicker.launch(arrayOf("image/*")) },
+                            onVoice = ::startVoiceInput,
+                            onDraw = { drawingEditorOpen = true },
+                            onFinish = ::saveDemoNote,
                         )
                     }
+                }
+
+                if (drawingEditorOpen) {
+                    FakeDrawingDialog(
+                        initialStrokes = drawingStrokes,
+                        onDismiss = { drawingEditorOpen = false },
+                        onSave = { strokes -> recordUndo(); drawingStrokes = strokes; drawingEditorOpen = false },
+                    )
                 }
 
                 if (settingsOpen) {
@@ -356,6 +515,9 @@ internal fun ReplicaNotesHome(
                         textContentColor = FakeMuted,
                         title = { Text("Notepad settings") },
                         text = { Text("Dark theme · Local demo note") },
+                        dismissButton = {
+                            TextButton(onClick = { resetSampleNote(); settingsOpen = false }) { Text("Reset JEE note") }
+                        },
                         confirmButton = { TextButton(onClick = { settingsOpen = false }) { Text("Done") } },
                     )
                 }
@@ -379,6 +541,7 @@ private fun FakeNotesSidebar(
     onToggleCategories: () -> Unit,
     onSelectCategory: (String) -> Unit,
     onSettings: () -> Unit,
+    onOpenNote: () -> Unit,
     onNewNote: () -> Unit,
 ) {
     Box(modifier.background(FakeBlack)) {
@@ -432,7 +595,7 @@ private fun FakeNotesSidebar(
             if (searchMatches) {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 9.dp).padding(top = 8.dp)) {
                     Column(
-                        Modifier.fillMaxWidth().clickable { }.background(FakeCard, RoundedCornerShape(19.dp)).padding(horizontal = 18.dp, vertical = 15.dp),
+                        Modifier.fillMaxWidth().clickable(onClick = onOpenNote).background(FakeCard, RoundedCornerShape(19.dp)).padding(horizontal = 18.dp, vertical = 15.dp),
                     ) {
                         Text("10:52 AM", color = Color(0xFFA8A8A8), fontSize = 13.sp)
                         Text(title, color = FakeText, fontSize = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 5.dp))
@@ -461,6 +624,8 @@ private fun FakeNoteEditor(
     modifier: Modifier,
     title: String,
     body: String,
+    imageUri: Uri?,
+    drawingStrokes: List<FakeStroke>,
     titleFocused: Boolean,
     bodyFocused: Boolean,
     canUndo: Boolean,
@@ -474,37 +639,43 @@ private fun FakeNoteEditor(
     onUndo: () -> Unit,
     onRedo: () -> Unit,
     onAddChecklist: () -> Unit,
+    onImage: () -> Unit,
+    onVoice: () -> Unit,
+    onDraw: () -> Unit,
     onFinish: () -> Unit,
 ) {
     Column(modifier.background(FakeBlack)) {
         Row(
-            modifier = Modifier.fillMaxWidth().height(68.dp).horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp),
+            modifier = Modifier.fillMaxWidth().height(68.dp).padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(onClick = onExpand, modifier = Modifier.size(42.dp)) {
                 Icon(if (expanded) Icons.Default.CloseFullscreen else Icons.Default.OpenInFull, contentDescription = if (expanded) "Return to notes list" else "Expand editor", tint = FakeIcon, modifier = Modifier.size(27.dp))
             }
-            IconButton(onClick = onUndo, enabled = canUndo, modifier = Modifier.size(42.dp)) {
-                Icon(Icons.Default.Undo, contentDescription = "Undo", tint = if (canUndo) FakeIcon else FakeIconDim, modifier = Modifier.size(27.dp))
+            Row(
+                modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = onUndo, enabled = canUndo, modifier = Modifier.size(42.dp)) {
+                    Icon(Icons.Default.Undo, contentDescription = "Undo", tint = if (canUndo) FakeIcon else FakeIconDim, modifier = Modifier.size(27.dp))
+                }
+                IconButton(onClick = onRedo, enabled = canRedo, modifier = Modifier.size(42.dp)) {
+                    Icon(Icons.Default.Redo, contentDescription = "Redo", tint = if (canRedo) FakeIcon else FakeIconDim, modifier = Modifier.size(27.dp))
+                }
+                IconButton(onClick = onImage, modifier = Modifier.size(42.dp)) {
+                    Icon(Icons.Default.Image, contentDescription = "Insert image", tint = FakeIcon, modifier = Modifier.size(27.dp))
+                }
+                IconButton(onClick = onAddChecklist, modifier = Modifier.size(42.dp)) {
+                    Icon(Icons.Default.CheckBox, contentDescription = "Insert checklist item", tint = FakeIcon, modifier = Modifier.size(26.dp))
+                }
+                IconButton(onClick = onVoice, modifier = Modifier.size(42.dp)) {
+                    Icon(Icons.Default.GraphicEq, contentDescription = "Dictate text", tint = FakeIcon, modifier = Modifier.size(26.dp))
+                }
+                IconButton(onClick = onDraw, modifier = Modifier.size(42.dp)) {
+                    Icon(Icons.Default.Brush, contentDescription = "Draw", tint = FakeIcon, modifier = Modifier.size(25.dp))
+                }
             }
-            IconButton(onClick = onRedo, enabled = canRedo, modifier = Modifier.size(42.dp)) {
-                Icon(Icons.Default.Redo, contentDescription = "Redo", tint = if (canRedo) FakeIcon else FakeIconDim, modifier = Modifier.size(27.dp))
-            }
-            IconButton(onClick = {}, modifier = Modifier.size(42.dp)) {
-                Icon(Icons.Default.Image, contentDescription = "Insert image", tint = FakeIcon, modifier = Modifier.size(27.dp))
-            }
-            IconButton(onClick = onAddChecklist, modifier = Modifier.size(42.dp)) {
-                Icon(Icons.Default.CheckBox, contentDescription = "Checklist", tint = FakeIconDim, modifier = Modifier.size(26.dp))
-            }
-            IconButton(onClick = {}, modifier = Modifier.size(42.dp)) {
-                Icon(Icons.Default.GraphicEq, contentDescription = "Voice", tint = FakeIcon, modifier = Modifier.size(26.dp))
-            }
-            IconButton(onClick = {}, modifier = Modifier.size(42.dp)) {
-                Icon(Icons.Default.Brush, contentDescription = "Draw", tint = FakeIcon, modifier = Modifier.size(25.dp))
-            }
-            TextButton(onClick = onFinish, modifier = Modifier.padding(start = 2.dp)) {
-                Icon(Icons.Default.Done, contentDescription = null, tint = FakeText, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(3.dp))
+            TextButton(onClick = onFinish, modifier = Modifier.padding(start = 4.dp)) {
                 Text("Finish", color = FakeText, fontSize = 16.sp)
             }
         }
@@ -522,7 +693,19 @@ private fun FakeNoteEditor(
                     inner()
                 },
             )
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(12.dp))
+            if (imageUri != null) {
+                AsyncImage(
+                    model = imageUri,
+                    contentDescription = "Attached image. Tap to open the image picker and replace it.",
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 150.dp).clip(RoundedCornerShape(12.dp)).clickable(onClick = onImage),
+                )
+                Spacer(Modifier.height(8.dp))
+            }
+            if (drawingStrokes.isNotEmpty()) {
+                FakeDrawingPreview(drawingStrokes, Modifier.fillMaxWidth().height(100.dp))
+                Spacer(Modifier.height(8.dp))
+            }
             BasicTextField(
                 value = body,
                 onValueChange = onBodyChange,
@@ -534,6 +717,76 @@ private fun FakeNoteEditor(
                     inner()
                 },
             )
+        }
+    }
+}
+
+@Composable
+private fun FakeDrawingPreview(strokes: List<FakeStroke>, modifier: Modifier = Modifier) {
+    Canvas(modifier.clip(RoundedCornerShape(12.dp)).background(Color(0xFF242424))) {
+        val strokeWidth = 3.dp.toPx()
+        strokes.forEach { stroke ->
+            val points = stroke.points.map { Offset(it.x * size.width, it.y * size.height) }
+            if (points.size == 1) drawCircle(FakeText, 4.dp.toPx(), points.first())
+            else points.zipWithNext().forEach { (start, end) ->
+                drawLine(FakeText, start, end, strokeWidth = strokeWidth, cap = StrokeCap.Round)
+            }
+        }
+    }
+}
+
+@Composable
+private fun FakeDrawingDialog(
+    initialStrokes: List<FakeStroke>,
+    onDismiss: () -> Unit,
+    onSave: (List<FakeStroke>) -> Unit,
+) {
+    var strokes by remember { mutableStateOf(initialStrokes) }
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            modifier = Modifier.fillMaxWidth().heightIn(min = 330.dp, max = 560.dp),
+            shape = RoundedCornerShape(22.dp),
+            color = FakeCard,
+        ) {
+            Column(Modifier.fillMaxSize().padding(16.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Drawing", modifier = Modifier.weight(1f), color = FakeText, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                    TextButton(onClick = { if (strokes.isNotEmpty()) strokes = strokes.dropLast(1) }) { Text("Undo") }
+                    TextButton(onClick = { strokes = emptyList() }) { Text("Clear") }
+                }
+                Canvas(
+                    modifier = Modifier.weight(1f).fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color(0xFF191919))
+                        .pointerInput(Unit) {
+                            fun normalized(point: Offset) = Offset(
+                                if (size.width == 0) 0f else (point.x / size.width).coerceIn(0f, 1f),
+                                if (size.height == 0) 0f else (point.y / size.height).coerceIn(0f, 1f),
+                            )
+                            detectDragGestures(
+                                onDragStart = { point -> strokes = strokes + FakeStroke(listOf(normalized(point))) },
+                                onDrag = { change, _ ->
+                                    change.consume()
+                                    val previous = strokes.lastOrNull() ?: return@detectDragGestures
+                                    strokes = strokes.dropLast(1) + previous.copy(points = previous.points + normalized(change.position))
+                                },
+                            )
+                        },
+                ) {
+                    val strokeWidth = 4.dp.toPx()
+                    strokes.forEach { stroke ->
+                        val points = stroke.points.map { Offset(it.x * size.width, it.y * size.height) }
+                        if (points.size == 1) drawCircle(FakeText, 5.dp.toPx(), points.first())
+                        else points.zipWithNext().forEach { (start, end) ->
+                            drawLine(FakeText, start, end, strokeWidth = strokeWidth, cap = StrokeCap.Round)
+                        }
+                    }
+                }
+                Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = onDismiss) { Text("Cancel") }
+                    TextButton(onClick = { onSave(strokes) }) { Text("Save drawing") }
+                }
+            }
         }
     }
 }

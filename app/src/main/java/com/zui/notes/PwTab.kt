@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.ArrowForward
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Home
@@ -41,6 +42,8 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -51,12 +54,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardActions
+import androidx.compose.ui.text.input.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import java.net.URI
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
 import java.util.Locale
 
 private const val PW_HOME_URL = "https://pw.live"
@@ -82,21 +92,42 @@ private fun requiredAndroidPermissions(resources: Array<String>): Array<String>?
     return mapped.distinct().toTypedArray()
 }
 
-private fun openExternalApp(context: Context, rawUrl: String): Boolean {
+internal fun normalizeBrowserAddress(input: String): String {
+    val value = input.trim()
+    if (value.isEmpty()) return PW_HOME_URL
+    if (isHttpOrHttpsUrl(value)) return value
+    if (Regex("^(?:localhost|(?:[0-9]{1,3}\\.){3}[0-9]{1,3}|[^:/?#]+\\.[^:/?#]+):[0-9]{1,5}(?:[/?#].*)?$", RegexOption.IGNORE_CASE).matches(value)) {
+        return "https://$value"
+    }
+    if (Regex("^[a-zA-Z][a-zA-Z0-9+.-]*:").containsMatchIn(value)) return value
+    return if (value.any(Char::isWhitespace) || !value.contains('.')) {
+        val query = URLEncoder.encode(value, StandardCharsets.UTF_8.name()).replace("+", "%20")
+        "https://www.google.com/search?q=$query"
+    } else {
+        "https://$value"
+    }
+}
+
+/** Hand off app/deep links to Android so WebView never shows ERR_UNKNOWN_URL_SCHEME. */
+private fun openExternalApp(view: WebView, rawUrl: String): Boolean {
+    val uri = Uri.parse(rawUrl)
+    val scheme = uri.scheme?.lowercase(Locale.ROOT)
+    if (scheme != null && scheme in setOf("http", "https", "about", "javascript", "data", "blob", "file", "content")) return false
     return try {
-        val scheme = Uri.parse(rawUrl).scheme?.lowercase(Locale.ROOT)
-        val intent = if (scheme == "intent") {
-            Intent.parseUri(rawUrl, Intent.URI_INTENT_SCHEME)
-        } else if (scheme != null && scheme in setOf("mailto", "tel", "sms", "smsto", "geo", "market")) {
-            Intent(Intent.ACTION_VIEW, Uri.parse(rawUrl))
-        } else {
-            return false
+        val intent = if (scheme == "intent") Intent.parseUri(rawUrl, Intent.URI_INTENT_SCHEME)
+        else Intent(Intent.ACTION_VIEW, uri)
+        if (view.context !is Activity) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        try {
+            view.context.startActivity(intent)
+        } catch (noHandler: android.content.ActivityNotFoundException) {
+            val fallback = intent.getStringExtra("browser_fallback_url")
+            if (fallback != null && isHttpOrHttpsUrl(fallback)) view.loadUrl(fallback)
+            else Toast.makeText(view.context, "No installed app can open this link. Return to the page and choose another option.", Toast.LENGTH_LONG).show()
         }
-        if (context !is Activity) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        context.startActivity(intent)
         true
     } catch (_: Exception) {
-        false
+        Toast.makeText(view.context, "This app link could not be opened.", Toast.LENGTH_LONG).show()
+        true
     }
 }
 
@@ -110,7 +141,17 @@ internal fun PwTabScreen(
     val activity = context as? Activity
     var browser by remember { mutableStateOf<WebView?>(null) }
     var canGoBack by remember { mutableStateOf(false) }
+    var canGoForward by remember { mutableStateOf(false) }
+    var address by remember { mutableStateOf(PW_HOME_URL) }
     var downloadNotice by remember { mutableStateOf<String?>(null) }
+    val keyboard = LocalSoftwareKeyboardController.current
+
+    fun navigateToAddress() {
+        val target = normalizeBrowserAddress(address)
+        address = target
+        browser?.loadUrl(target)
+        keyboard?.hide()
+    }
     var pendingFileChooser by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
     var pendingWebPermission by remember { mutableStateOf<PermissionRequest?>(null) }
 
@@ -151,6 +192,39 @@ internal fun PwTabScreen(
     }
 
     Column(modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        if (!isFullscreen) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                IconButton(onClick = { browser?.goBack() }, enabled = canGoBack) {
+                    Icon(Icons.Default.ArrowBack, contentDescription = "Back")
+                }
+                IconButton(onClick = { browser?.goForward() }, enabled = canGoForward) {
+                    Icon(Icons.Default.ArrowForward, contentDescription = "Forward")
+                }
+                IconButton(onClick = { browser?.reload() }) {
+                    Icon(Icons.Default.Refresh, contentDescription = "Reload page")
+                }
+                OutlinedTextField(
+                    value = address,
+                    onValueChange = { address = it },
+                    modifier = Modifier.weight(1f),
+                    singleLine = true,
+                    placeholder = { androidx.compose.material3.Text("Search or enter address") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
+                    keyboardActions = KeyboardActions(onGo = { navigateToAddress() }),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = MaterialTheme.colorScheme.surface,
+                        unfocusedContainerColor = MaterialTheme.colorScheme.surface,
+                    ),
+                )
+                IconButton(onClick = { navigateToAddress() }) {
+                    Icon(Icons.Default.ArrowForward, contentDescription = "Go to address")
+                }
+            }
+        }
         downloadNotice?.let { notice ->
             androidx.compose.material3.Text(
                 text = notice,
@@ -224,28 +298,35 @@ internal fun PwTabScreen(
                         webViewClient = object : WebViewClient() {
                             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                                 val url = request.url.toString()
-                                return if (isHttpOrHttpsUrl(url)) false else openExternalApp(view.context, url)
+                                return if (isHttpOrHttpsUrl(url)) false else openExternalApp(view, url)
                             }
 
                             @Suppress("DEPRECATION")
                             override fun shouldOverrideUrlLoading(view: WebView, url: String): Boolean {
-                                return if (isHttpOrHttpsUrl(url)) false else openExternalApp(view.context, url)
+                                return if (isHttpOrHttpsUrl(url)) false else openExternalApp(view, url)
                             }
 
                             override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
                                 super.onPageStarted(view, url, favicon)
+                                address = url
                                 canGoBack = view.canGoBack()
+                                canGoForward = view.canGoForward()
                                 downloadNotice = null
                             }
 
                             override fun onPageFinished(view: WebView, url: String) {
                                 super.onPageFinished(view, url)
+                                address = url
                                 canGoBack = view.canGoBack()
+                                canGoForward = view.canGoForward()
                             }
 
                             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
                                 super.onReceivedError(view, request, error)
-                                if (request.isForMainFrame) canGoBack = view.canGoBack()
+                                if (request.isForMainFrame) {
+                                    canGoBack = view.canGoBack()
+                                    canGoForward = view.canGoForward()
+                                }
                             }
 
                             override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
@@ -290,16 +371,8 @@ internal fun PwTabScreen(
                 shadowElevation = 4.dp,
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
-                    if (!isFullscreen) {
-                        IconButton(onClick = { browser?.goBack() }, enabled = canGoBack) {
-                            Icon(Icons.Default.ArrowBack, contentDescription = "Back")
-                        }
-                        IconButton(onClick = { browser?.reload() }) {
-                            Icon(Icons.Default.Refresh, contentDescription = "Reload page")
-                        }
-                        IconButton(onClick = { browser?.loadUrl(PW_HOME_URL) }) {
-                            Icon(Icons.Default.Home, contentDescription = "Open pw.live homepage")
-                        }
+                    IconButton(onClick = { address = PW_HOME_URL; browser?.loadUrl(PW_HOME_URL) }) {
+                        Icon(Icons.Default.Home, contentDescription = "Open pw.live homepage")
                     }
                     IconButton(onClick = { onFullscreenChange(!isFullscreen) }) {
                         Icon(
