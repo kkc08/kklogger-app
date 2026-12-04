@@ -398,7 +398,7 @@ private val accent = AppPalette.Accent
                     "Calendar" -> CalendarScreen(db) { calendarEditing = it }
                     "Study" -> StudyScreen(db, online?.id, viewModel(key = "study-${online?.id ?: "offline"}"))
                     "Zenith" -> ZenithScreen(db.zenith(), scope)
-                    "AI Chat" -> if (online == null) EmptyCard("AI Chat is online only", "Choose online mode and sign in to use your AI keys and web search.") else AiChatScreen(online, chat, scope, secretRestore?.revision ?: 0, onOpenSettings = { tab = "Settings" })
+                    "AI Chat" -> if (online == null) EmptyCard("AI Chat is online only", "Choose online mode and sign in to use your saved API keys.") else KelivoLaunchScreen(online, onOpenSettings = { tab = "Settings" })
                     else -> if (online == null || sync == null || secretRestore == null) OfflineSettings() else OnlineSettings(online, sync, secretRestore, db, onExit)
                 }
                 }

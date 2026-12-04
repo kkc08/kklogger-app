@@ -3,10 +3,14 @@ import 'dart:async';
 import 'dart:ui';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:kelivo/main.dart' as kelivo_app;
 
 import 'app.dart';
 import 'ui/notebook_library.dart' show launchFiles;
 import 'services/error_log.dart';
+
+@pragma('vm:entry-point')
+Future<void> kelivoMain(List<String> args) => kelivo_app.main(args);
 
 void main(List<String> args) {
   launchFiles = args.where((a) => a.toLowerCase().endsWith('.inklus')).toList();

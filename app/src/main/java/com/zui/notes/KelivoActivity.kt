@@ -1,0 +1,76 @@
+package com.zui.notes
+
+import android.content.Context
+import android.content.Intent
+import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+import org.json.JSONArray
+
+/** Hosts the AGPL-3.0 Kelivo client in its own Flutter route. */
+class KelivoActivity : FlutterActivity() {
+    override fun getDartEntrypointFunctionName(): String = "kelivoMain"
+
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "loadNotepadKeys" -> {
+                        val accountId = intent.getStringExtra(EXTRA_ACCOUNT_ID)
+                        val token = intent.getStringExtra(EXTRA_SESSION_TOKEN)
+                        if (accountId.isNullOrBlank() || token.isNullOrBlank()) {
+                            result.error("not_signed_in", "Sign in to Notepad to load saved API keys.", null)
+                            return@setMethodCallHandler
+                        }
+                        lifecycleScope.launch {
+                            try {
+                                val store = PhoneAiKeys(applicationContext)
+                                val snapshot = store.snapshot(accountId)
+                                val response = request("/keys", token = token)
+                                val keys = response.getJSONArray("keys")
+                                val serverIds = (0 until keys.length())
+                                    .map { keys.getJSONObject(it).getString("id") }
+                                    .toSet()
+                                store.reconcile(accountId, serverIds, snapshot)
+                                val available = JSONArray()
+                                for (index in 0 until keys.length()) {
+                                    val metadata = keys.getJSONObject(index)
+                                    val id = metadata.getString("id")
+                                    val secret = store.get(accountId, id) ?: continue
+                                    available.put(org.json.JSONObject()
+                                        .put("id", id)
+                                        .put("name", metadata.optString("name", "API key"))
+                                        .put("provider", metadata.optString("provider"))
+                                        .put("secret", secret))
+                                }
+                                result.success(available.toString())
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                result.error("keys_unavailable", "Could not load saved phone API keys.", null)
+                            }
+                        }
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+    }
+
+    companion object {
+        private const val CHANNEL = "com.zui.notes/kelivo"
+        private const val EXTRA_ACCOUNT_ID = "kelivo.account_id"
+        private const val EXTRA_SESSION_TOKEN = "kelivo.session_token"
+
+        fun createIntent(context: Context, session: OnlineSession): Intent =
+            FlutterActivity.withNewEngine()
+                .dartEntrypoint("kelivoMain")
+                .build(context)
+                .setClass(context, KelivoActivity::class.java)
+                .putExtra(EXTRA_ACCOUNT_ID, session.id)
+                .putExtra(EXTRA_SESSION_TOKEN, session.token)
+    }
+}
