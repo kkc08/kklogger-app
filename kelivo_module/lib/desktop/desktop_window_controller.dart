@@ -9,7 +9,6 @@ import 'window_size_manager.dart';
 import 'windows_window_geometry.dart';
 import 'windows_window_placement.dart';
 import 'dart:async';
-import 'package:bitsdojo_window/bitsdojo_window.dart';
 
 /// Handles desktop window initialization and persistence (size/position/maximized).
 class DesktopWindowController with WindowListener {
@@ -57,19 +56,24 @@ class DesktopWindowController with WindowListener {
   }
 
   static void _whenWindowsReady(AsyncCallback callback) {
-    doWhenWindowReady(() {
-      // Bitsdojo consumes WM_GETMINMAXINFO, so its constraints must remain set
-      // even though restoration uses awaited window_manager calls.
-      appWindow.minSize = const Size(
-        WindowSizeManager.minWindowWidth,
-        WindowSizeManager.minWindowHeight,
+    // Use window_manager for the same bounds rather than the legacy BitsDojo
+    // Win32 FFI package, which is incompatible with the modern win32 API used
+    // by the Android host's current Flutter plugins.
+    unawaited(() async {
+      await windowManager.setMinimumSize(
+        const Size(
+          WindowSizeManager.minWindowWidth,
+          WindowSizeManager.minWindowHeight,
+        ),
       );
-      appWindow.maxSize = const Size(
-        WindowSizeManager.maxWindowWidth,
-        WindowSizeManager.maxWindowHeight,
+      await windowManager.setMaximumSize(
+        const Size(
+          WindowSizeManager.maxWindowWidth,
+          WindowSizeManager.maxWindowHeight,
+        ),
       );
-      unawaited(callback());
-    });
+      await callback();
+    }());
   }
 
   final void Function(AsyncCallback) _whenWindowReady;
