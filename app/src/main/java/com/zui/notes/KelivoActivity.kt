@@ -67,7 +67,6 @@ class KelivoActivity : FlutterActivity() {
 
         fun createIntent(context: Context, session: OnlineSession): Intent =
             FlutterActivity.withNewEngine()
-                .dartEntrypoint("kelivoMain")
                 .build(context)
                 .setClass(context, KelivoActivity::class.java)
                 .putExtra(EXTRA_ACCOUNT_ID, session.id)
