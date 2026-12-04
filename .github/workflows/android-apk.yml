@@ -112,6 +112,10 @@ jobs:
         shell: bash
         run: |
           if [[ -f build.log ]]; then
+            flutter_diagnostics="$(grep -E '(^|[[:space:]])Error:|error •|Error when|Because |\.dart:[0-9]+:[0-9]+:|\.kt:[0-9]+:[0-9]+:' build.log | tail -n 40 | tr '\n' ';' | cut -c1-4000 || true)"
+            if [[ -n "$flutter_diagnostics" ]]; then
+              echo "::error title=Compiler diagnostics::$flutter_diagnostics"
+            fi
             diagnostics="$(sed -n '/\* What went wrong:/,+24p' build.log | head -n 25 | tr '\n' ';' | cut -c1-4000)"
             if [[ -z "$diagnostics" ]]; then
               diagnostics="$(tail -n 36 build.log | tr '\n' ';' | cut -c1-4000)"
