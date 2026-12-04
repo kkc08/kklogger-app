@@ -1,6 +1,7 @@
 package com.zui.notes
 
 import android.os.Bundle
+import android.os.SystemClock
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
@@ -39,6 +40,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -226,8 +228,22 @@ private val accent = AppPalette.Accent
 @Composable fun Notepad(db: NotesDb, online: OnlineSession?, onExit: () -> Unit) {
     val dao = db.notes(); val calendarDao = db.calendar(); val libraryDao = db.library(); val sessionDao = db.sessions()
     val context = LocalContext.current
-    var tab by remember { mutableStateOf(if ((context as? Activity)?.intent?.getBooleanExtra("openZenithRevision", false) == true) "Zenith" else "Notes") }
+    val openZenithRevision = (context as? Activity)?.intent?.getBooleanExtra("openZenithRevision", false) == true
+    var tab by remember { mutableStateOf(if (openZenithRevision) "Zenith" else "Notes") }
+    var classicAppOpen by rememberSaveable { mutableStateOf(openZenithRevision) }
+    var brandTapCount by remember { mutableIntStateOf(0) }
+    var lastBrandTapAt by remember { mutableLongStateOf(0L) }
     var pwFullscreen by remember { mutableStateOf(false) }
+    val revealClassicApp = {
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastBrandTapAt > 1_500L) brandTapCount = 0
+        brandTapCount += 1
+        lastBrandTapAt = now
+        if (brandTapCount >= 3) {
+            classicAppOpen = true
+            brandTapCount = 0
+        }
+    }
     val notes by dao.observe().collectAsState(initial = emptyList())
     val libraryItems by libraryDao.observe().collectAsState(initial = emptyList())
     val scope = rememberCoroutineScope()
@@ -263,6 +279,14 @@ private val accent = AppPalette.Accent
         }
     }
     NotepadTheme {
+        if (!classicAppOpen) {
+            ReplicaNotesHome(
+                notes = notes,
+                onOpenNote = { draft.open(it) },
+                onNewNote = { draft.open(null) },
+                onBrandTap = revealClassicApp,
+            )
+        } else {
         Scaffold(containerColor = AppPalette.Background, topBar = {
             if (tab != "PW" || !pwFullscreen) Column(Modifier.fillMaxWidth().background(AppPalette.Background).padding(horizontal = 22.dp, vertical = if (tab == "AI Chat") 8.dp else 18.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -274,6 +298,7 @@ private val accent = AppPalette.Accent
                         }
                         if (sync != null && tab !in setOf("AI Chat", "Zenith", "Files", "PW")) Text(if (sync.busy) "Syncing…" else if (sync.conflicts.isNotEmpty()) "Sync needs review in Settings" else sync.status, maxLines = 1, color = muted, style = MaterialTheme.typography.labelSmall)
                     }
+                    TextButton(onClick = { classicAppOpen = false }) { Text("Home") }
                     TextButton(onClick = onExit) { Text(if (online == null) "Offline · Exit" else "${online.username} · Exit") }
                 }
                 Spacer(Modifier.height(if (tab == "AI Chat") 4.dp else 16.dp))
@@ -369,6 +394,7 @@ private val accent = AppPalette.Accent
                 }
                 }
             }
+        }
         }
     }
     if (draft.visible) NoteEditor(draft, close = { if (!draft.saving) draft.visible = false }, save = { note ->
