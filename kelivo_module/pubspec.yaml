@@ -81,8 +81,8 @@ dependencies:
   path_provider: ^2.1.4
   file_picker: ^10.3.10
   chinese_codec: 0.1.2
-  archive: ^4.0.9
-  xml: ^6.5.0
+  archive: ^4.5.2
+  xml: ^7.0.1
   open_filex: ^4.5.0
   video_player: ^2.14.1
   video_player_win: 3.3.1
@@ -97,9 +97,9 @@ dependencies:
   re_highlight: ^0.0.3
   re_editor:
     path: ./dependencies/re_editor
-  syncfusion_flutter_core: ^31.2.5
-  syncfusion_flutter_sliders: ^31.2.5
-  syncfusion_flutter_pdf: ^31.2.5
+  syncfusion_flutter_core: ^35.1.37
+  syncfusion_flutter_sliders: ^35.1.37
+  syncfusion_flutter_pdf: ^35.1.37
   audioplayers: ^6.5.1
   record: ^7.1.1
   # Keep this release for compatibility with our macOS 12 deployment target.
@@ -135,7 +135,7 @@ dependencies:
   image: ^4.13.0
   downsize:
     path: ./dependencies/downsize
-  petitparser: ^6.1.0
+  petitparser: ^7.2.0
   rational: ^2.2.3
   decimal: ^3.2.6
 
