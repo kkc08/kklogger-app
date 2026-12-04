@@ -561,8 +561,10 @@ class _TemplateSheetState extends State<_TemplateSheet> {
   /// Sube una imagen del dispositivo como plantilla propia.
   Future<void> _pickCustomTemplate() async {
     try {
-      final file = await FilePicker.pickFile(type: FileType.image);
-      final path = file?.path;
+      final result = await FilePicker.platform.pickFiles(type: FileType.image);
+      if (result == null || result.files.isEmpty) return;
+      final file = result.files.first;
+      final path = file.path;
       if (path == null) return;
 
       final localPath = await widget.imageService.importToApp(path);

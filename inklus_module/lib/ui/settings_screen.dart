@@ -447,7 +447,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         final l10n = context.l10n;
         final bytes = await _storage.exportFullBackup();
         final stamp = DateTime.now().toIso8601String().substring(0, 10);
-        final saved = await FilePicker.saveFile(
+        final saved = await FilePicker.platform.saveFile(
           dialogTitle: l10n.backupSaveTitle,
           fileName: 'inklus_respaldo_$stamp.zip',
           bytes: bytes,

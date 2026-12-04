@@ -37,17 +37,17 @@ dependencies:
   # Use with the CupertinoIcons class for iOS style icons.
   perfect_freehand: ^2.5.2+1
   path_provider: ^2.1.6
-  file_picker: ^13.4.1
+  file_picker: ^10.3.10
   pdf: ^3.13.0
   google_sign_in: ^7.2.0
   googleapis: ^19.0.0
   _discoveryapis_commons: ^1.0.7
   http: ^1.6.0
   archive: ^4.0.9
-  share_plus: ^13.3.0
+  share_plus: ^12.0.2
   google_mlkit_text_recognition: ^1.0.3
   google_mlkit_digital_ink_recognition: ^1.0.3
-  xml: ^7.0.1
+  xml: ^6.5.0
   shared_preferences: ^2.3.0
   cryptography: ^2.9.0
   printing: ^5.13.0
@@ -65,13 +65,6 @@ dependency_overrides:
   # channel versions avoid that extra native loader dependency.
   path_provider_android: 2.2.20
   shared_preferences_android: 2.4.28
-  # Kelivo's clipboard dependency caps device_info_plus below 12, which pulls
-  # win32 5; the modern host plugins require win32 6. The Android-facing API
-  # used by that dependency remains available in v13.
-  device_info_plus: ^13.3.0
-  # Kelivo's PDF provider pin requests xml 6 while the shared host uses xml 7;
-  # confirm the PDF package remains compatible in the Android build.
-  xml: ^7.0.1
 
 dev_dependencies:
   flutter_test:

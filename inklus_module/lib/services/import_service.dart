@@ -63,13 +63,13 @@ abstract final class ImportService {
   static Future<PlatformFile?> pickPlatformFile() async {
     final mobile = defaultTargetPlatform == TargetPlatform.android ||
         defaultTargetPlatform == TargetPlatform.iOS;
-    final files = mobile
-        ? await FilePicker.pickFiles(type: FileType.any)
-        : await FilePicker.pickFiles(
+    final result = mobile
+        ? await FilePicker.platform.pickFiles(type: FileType.any)
+        : await FilePicker.platform.pickFiles(
             type: FileType.custom,
             allowedExtensions: const ['inklus', 'zip'],
           );
-    return files.isEmpty ? null : files.first;
+    return result == null || result.files.isEmpty ? null : result.files.first;
   }
 
   /// Detecta el tipo de archivo. Lanza [FormatException] si no es de Inklus.

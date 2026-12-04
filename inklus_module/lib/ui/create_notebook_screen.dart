@@ -143,7 +143,8 @@ class _CreateNotebookScreenState extends State<CreateNotebookScreen> {
 
   /// Elige una imagen del dispositivo como portada.
   Future<void> _pickCoverImage() async {
-    final files = await FilePicker.pickFiles(type: FileType.image);
+    final result = await FilePicker.platform.pickFiles(type: FileType.image);
+    final files = result?.files ?? const <PlatformFile>[];
     if (files.isNotEmpty && files.first.path != null && mounted) {
       setState(() {
         _coverStyle = CoverStyle.custom;
@@ -213,11 +214,13 @@ class _CreateNotebookScreenState extends State<CreateNotebookScreen> {
       showSnack(context, context.l10n.pdfUnsupported);
       return;
     }
-    final file = await FilePicker.pickFile(
+    final result = await FilePicker.platform.pickFiles(
       type: FileType.custom,
       allowedExtensions: ['pdf'],
     );
-    final path = file?.path;
+    if (result == null || result.files.isEmpty) return;
+    final file = result.files.first;
+    final path = file.path;
     if (path == null || !mounted) return;
     final l10n = context.l10n;
     final pages = await runWithLoading(
@@ -237,9 +240,10 @@ class _CreateNotebookScreenState extends State<CreateNotebookScreen> {
 
   /// Cuaderno a partir de imágenes: una página por imagen.
   Future<void> _pickImages() async {
-    final files = await FilePicker.pickFiles(
+    final result = await FilePicker.platform.pickFiles(
       type: FileType.image,
     );
+    final files = result?.files ?? const <PlatformFile>[];
     if (files.isEmpty || !mounted) return;
     final service = ImageService();
     final pages = await runWithLoading(context, () async {

@@ -297,10 +297,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   Future<void> _insertImages() async {
     try {
-      final files = await FilePicker.pickFiles(
+      final result = await FilePicker.platform.pickFiles(
         type: FileType.image,
       );
-      for (final f in files) {
+      if (result == null) return;
+      for (final f in result.files) {
         final path = f.path;
         if (path == null) continue;
         final localPath = await _imageService.importToApp(path);
@@ -634,13 +635,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   Future<void> _saveBytes(Uint8List bytes, String fileName) async {
     try {
-      final saved = await FilePicker.saveFile(
+      final saved = await FilePicker.platform.saveFile(
         dialogTitle: _l10n.expSaveDialog(fileName),
         fileName: fileName,
         bytes: bytes,
       );
       if (saved != null) {
-        _snack(_l10n.expDone(saved.path));
+        _snack(_l10n.expDone(saved));
       }
     } catch (_) {
       // Fallback: carpeta de datos de la app.
@@ -1044,15 +1045,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       return;
     }
     try {
-      final result = await FilePicker.pickFile(
+      final result = await FilePicker.platform.pickFiles(
         type: FileType.custom,
         allowedExtensions: ['pdf'],
       );
-      if (result == null || result.path == null || !mounted) return;
+      if (result == null || result.files.isEmpty || !mounted) return;
+      final filePath = result.files.first.path;
+      if (filePath == null) return;
 
       final pages = await runWithLoading(context, () async {
         final list = <({String path, int width, int height})>[];
-        await for (final p in PdfImportService.importPages(result.path!)) {
+        await for (final p in PdfImportService.importPages(filePath)) {
           list.add((path: p.path, width: p.widthPx, height: p.heightPx));
         }
         return list;
