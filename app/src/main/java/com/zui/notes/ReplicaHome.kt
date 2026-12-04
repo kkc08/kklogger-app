@@ -261,7 +261,9 @@ internal fun ReplicaNotesHome(
     MaterialTheme(colorScheme = FakeScheme) {
         Surface(modifier.fillMaxSize(), color = FakeBlack) {
             BoxWithConstraints(Modifier.fillMaxSize().background(FakeBlack)) {
-                val wideLayout = maxWidth >= 720.dp
+                val availableWidth = maxWidth
+                val phoneSidebarHeight = maxHeight * 0.31f
+                val wideLayout = availableWidth >= 720.dp
                 if (wideLayout) {
                     Row(Modifier.fillMaxSize()) {
                         if (!editorExpanded) {
@@ -307,7 +309,7 @@ internal fun ReplicaNotesHome(
                     Column(Modifier.fillMaxSize()) {
                         if (!editorExpanded) {
                             FakeNotesSidebar(
-                                modifier = Modifier.fillMaxWidth().height(maxHeight * 0.31f),
+                                modifier = Modifier.fillMaxWidth().height(phoneSidebarHeight),
                                 title = listTitle,
                                 body = listBody,
                                 query = searchQuery,
