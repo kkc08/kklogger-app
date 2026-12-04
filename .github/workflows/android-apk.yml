@@ -79,13 +79,16 @@ jobs:
         run: sdkmanager 'platforms;android-34' 'platforms;android-36' 'build-tools;36.0.0' 'ndk;26.1.10909125' 'ndk;28.2.13676358' 'cmake;3.22.1'
 
       - name: Prepare embedded Inklus Flutter module
-        run: bash scripts/prepare-inklus-module.sh
+        shell: bash
+        run: |
+          set -o pipefail
+          bash scripts/prepare-inklus-module.sh 2>&1 | tee -a build.log
 
       - name: Assemble debug APK
         shell: bash
         run: |
           set -o pipefail
-          ./gradlew --build-cache --stacktrace --console=plain :app:assembleDebug 2>&1 | tee build.log
+          ./gradlew --build-cache --stacktrace --console=plain :app:assembleDebug 2>&1 | tee -a build.log
 
       # Keep the APK available even if the optional test step fails later.
       - name: Upload debug APK
