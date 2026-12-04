@@ -83,9 +83,9 @@ internal suspend fun request(path: String, method: String = "GET", token: String
 }
 
 class ModeViewModel : ViewModel() {
-    var mode by mutableStateOf("")
+    var mode by mutableStateOf("offline")
     var session by mutableStateOf<OnlineSession?>(null)
-    var restoreFinished by mutableStateOf(false)
+    var restoreFinished by mutableStateOf(true)
     var loginNotice by mutableStateOf("")
 }
 

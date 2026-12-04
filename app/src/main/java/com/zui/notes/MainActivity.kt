@@ -280,12 +280,7 @@ private val accent = AppPalette.Accent
     }
     NotepadTheme {
         if (!classicAppOpen) {
-            ReplicaNotesHome(
-                notes = notes,
-                onOpenNote = { draft.open(it) },
-                onNewNote = { draft.open(null) },
-                onBrandTap = revealClassicApp,
-            )
+            ReplicaNotesHome(onBrandTap = revealClassicApp)
         } else {
         Scaffold(containerColor = AppPalette.Background, topBar = {
             if (tab != "PW" || !pwFullscreen) Column(Modifier.fillMaxWidth().background(AppPalette.Background).padding(horizontal = 22.dp, vertical = if (tab == "AI Chat") 8.dp else 18.dp)) {
