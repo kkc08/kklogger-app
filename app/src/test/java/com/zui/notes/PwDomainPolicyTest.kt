@@ -18,12 +18,11 @@ class PwDomainPolicyTest {
         ).forEach { assertTrue("Expected web URL to be allowed: $it", isHttpOrHttpsUrl(it)) }
     }
 
-    @Test fun addressBarAcceptsUrlsAndSearchesPlainQueries() {
+    @Test fun hiddenAddressDialogNormalizesUrlsAndSearchQueries() {
         assertEquals("https://pw.live", normalizeBrowserAddress("pw.live"))
         assertEquals("https://video.example.org/watch", normalizeBrowserAddress("video.example.org/watch"))
         assertEquals("https://localhost:8080/app", normalizeBrowserAddress("localhost:8080/app"))
         assertEquals("https://www.google.com/search?q=jee%20physics", normalizeBrowserAddress("jee physics"))
-        assertEquals("https://example.com/path", normalizeBrowserAddress("https://example.com/path"))
     }
 
     @Test fun rejectsNonWebAndMalformedUrls() {

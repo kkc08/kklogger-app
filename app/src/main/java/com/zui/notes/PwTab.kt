@@ -19,6 +19,7 @@ import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.view.View
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -31,22 +32,24 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowForward
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -56,9 +59,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
@@ -92,6 +92,7 @@ private fun requiredAndroidPermissions(resources: Array<String>): Array<String>?
     return mapped.distinct().toTypedArray()
 }
 
+/** Normalize an address entered from the Go to website dialog; plain text becomes a search. */
 internal fun normalizeBrowserAddress(input: String): String {
     val value = input.trim()
     if (value.isEmpty()) return PW_HOME_URL
@@ -103,9 +104,7 @@ internal fun normalizeBrowserAddress(input: String): String {
     return if (value.any(Char::isWhitespace) || !value.contains('.')) {
         val query = URLEncoder.encode(value, StandardCharsets.UTF_8.name()).replace("+", "%20")
         "https://www.google.com/search?q=$query"
-    } else {
-        "https://$value"
-    }
+    } else "https://$value"
 }
 
 /** Hand off app/deep links to Android so WebView never shows ERR_UNKNOWN_URL_SCHEME. */
@@ -142,15 +141,18 @@ internal fun PwTabScreen(
     var browser by remember { mutableStateOf<WebView?>(null) }
     var canGoBack by remember { mutableStateOf(false) }
     var canGoForward by remember { mutableStateOf(false) }
-    var address by remember { mutableStateOf(PW_HOME_URL) }
+    var browserMenuOpen by remember { mutableStateOf(false) }
+    var addressDialogOpen by remember { mutableStateOf(false) }
+    var addressInput by remember { mutableStateOf("") }
+    var fullScreenCustomView by remember { mutableStateOf<View?>(null) }
+    var customViewCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
     var downloadNotice by remember { mutableStateOf<String?>(null) }
-    val keyboard = LocalSoftwareKeyboardController.current
 
-    fun navigateToAddress() {
-        val target = normalizeBrowserAddress(address)
-        address = target
-        browser?.loadUrl(target)
-        keyboard?.hide()
+    fun hideCustomView() {
+        customViewCallback?.onCustomViewHidden()
+        customViewCallback = null
+        fullScreenCustomView = null
+        onFullscreenChange(false)
     }
     var pendingFileChooser by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
     var pendingWebPermission by remember { mutableStateOf<PermissionRequest?>(null) }
@@ -175,8 +177,12 @@ internal fun PwTabScreen(
         }
     }
 
-    BackHandler(enabled = isFullscreen || canGoBack) {
-        if (isFullscreen) onFullscreenChange(false) else browser?.goBack()
+    BackHandler(enabled = fullScreenCustomView != null || isFullscreen || canGoBack) {
+        when {
+            fullScreenCustomView != null -> hideCustomView()
+            isFullscreen -> onFullscreenChange(false)
+            else -> browser?.goBack()
+        }
     }
     DisposableEffect(activity, isFullscreen) {
         val controller = activity?.window?.let { WindowInsetsControllerCompat(it, it.decorView) }
@@ -192,7 +198,7 @@ internal fun PwTabScreen(
     }
 
     Column(modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-        if (!isFullscreen) {
+        if (fullScreenCustomView == null) {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -207,25 +213,76 @@ internal fun PwTabScreen(
                 IconButton(onClick = { browser?.reload() }) {
                     Icon(Icons.Default.Refresh, contentDescription = "Reload page")
                 }
-                OutlinedTextField(
-                    value = address,
-                    onValueChange = { address = it },
-                    modifier = Modifier.weight(1f),
-                    singleLine = true,
-                    placeholder = { androidx.compose.material3.Text("Search or enter address") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
-                    keyboardActions = KeyboardActions(onGo = { navigateToAddress() }),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedContainerColor = MaterialTheme.colorScheme.surface,
-                        unfocusedContainerColor = MaterialTheme.colorScheme.surface,
-                    ),
-                )
-                IconButton(onClick = { navigateToAddress() }) {
-                    Icon(Icons.Default.ArrowForward, contentDescription = "Go to address")
+                IconButton(onClick = { browser?.loadUrl(PW_HOME_URL) }) {
+                    Icon(Icons.Default.Home, contentDescription = "Open pw.live homepage")
+                }
+                Box {
+                    IconButton(onClick = { browserMenuOpen = true }) {
+                        Icon(Icons.Default.MoreVert, contentDescription = "Browser options")
+                    }
+                    DropdownMenu(expanded = browserMenuOpen, onDismissRequest = { browserMenuOpen = false }) {
+                        DropdownMenuItem(
+                            text = { Text("Go to website or search") },
+                            onClick = {
+                                browserMenuOpen = false
+                                addressInput = browser?.url.orEmpty()
+                                addressDialogOpen = true
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Copy page link") },
+                            onClick = {
+                                browserMenuOpen = false
+                                browser?.url?.let { pageUrl ->
+                                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                                    clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("Page link", pageUrl))
+                                    Toast.makeText(context, "Link copied", Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { androidx.compose.material3.Text("Share page") },
+                            onClick = {
+                                browserMenuOpen = false
+                                browser?.url?.let { pageUrl ->
+                                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                        type = "text/plain"
+                                        putExtra(Intent.EXTRA_TEXT, pageUrl)
+                                    }
+                                    context.startActivity(Intent.createChooser(shareIntent, "Share page"))
+                                }
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { androidx.compose.material3.Text("Open in browser app") },
+                            onClick = {
+                                browserMenuOpen = false
+                                browser?.url?.let { pageUrl ->
+                                    try { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(pageUrl))) }
+                                    catch (_: Exception) { Toast.makeText(context, "No browser app can open this page.", Toast.LENGTH_LONG).show() }
+                                }
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { androidx.compose.material3.Text("Downloads") },
+                            onClick = {
+                                browserMenuOpen = false
+                                try { context.startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS)) }
+                                catch (_: Exception) { Toast.makeText(context, "Open Downloads from your device's Files app.", Toast.LENGTH_LONG).show() }
+                            },
+                        )
+                    }
+                }
+                Spacer(Modifier.weight(1f))
+                IconButton(onClick = { onFullscreenChange(!isFullscreen) }) {
+                    Icon(
+                        if (isFullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
+                        contentDescription = if (isFullscreen) "Exit fullscreen" else "Enter fullscreen",
+                    )
                 }
             }
         }
-        downloadNotice?.let { notice ->
+        if (fullScreenCustomView == null) downloadNotice?.let { notice ->
             androidx.compose.material3.Text(
                 text = notice,
                 modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
@@ -243,6 +300,9 @@ internal fun PwTabScreen(
                         settings.databaseEnabled = true
                         settings.allowFileAccess = false
                         settings.allowContentAccess = true
+                        settings.setSupportZoom(true)
+                        settings.builtInZoomControls = true
+                        settings.displayZoomControls = false
                         settings.javaScriptCanOpenWindowsAutomatically = true
                         // Keep target=_blank links in this WebView rather than silently dropping them.
                         settings.setSupportMultipleWindows(false)
@@ -251,6 +311,17 @@ internal fun PwTabScreen(
                         CookieManager.getInstance().setAcceptCookie(true)
                         CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                         webChromeClient = object : WebChromeClient() {
+                            override fun onShowCustomView(view: View, callback: WebChromeClient.CustomViewCallback) {
+                                if (fullScreenCustomView != null) customViewCallback?.onCustomViewHidden()
+                                customViewCallback = callback
+                                fullScreenCustomView = view
+                                onFullscreenChange(true)
+                            }
+
+                            override fun onHideCustomView() {
+                                hideCustomView()
+                            }
+
                             override fun onShowFileChooser(
                                 webView: WebView?,
                                 filePathCallback: ValueCallback<Array<Uri>>?,
@@ -308,7 +379,6 @@ internal fun PwTabScreen(
 
                             override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
                                 super.onPageStarted(view, url, favicon)
-                                address = url
                                 canGoBack = view.canGoBack()
                                 canGoForward = view.canGoForward()
                                 downloadNotice = null
@@ -316,7 +386,6 @@ internal fun PwTabScreen(
 
                             override fun onPageFinished(view: WebView, url: String) {
                                 super.onPageFinished(view, url)
-                                address = url
                                 canGoBack = view.canGoBack()
                                 canGoForward = view.canGoForward()
                             }
@@ -364,25 +433,32 @@ internal fun PwTabScreen(
                     }
                 },
             )
-            Surface(
-                modifier = Modifier.align(Alignment.TopEnd).padding(12.dp),
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
-                shape = CircleShape,
-                shadowElevation = 4.dp,
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
-                    IconButton(onClick = { address = PW_HOME_URL; browser?.loadUrl(PW_HOME_URL) }) {
-                        Icon(Icons.Default.Home, contentDescription = "Open pw.live homepage")
-                    }
-                    IconButton(onClick = { onFullscreenChange(!isFullscreen) }) {
-                        Icon(
-                            if (isFullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
-                            contentDescription = if (isFullscreen) "Exit fullscreen" else "Enter fullscreen",
-                        )
-                    }
-                }
+            fullScreenCustomView?.let { customView ->
+                AndroidView(factory = { customView }, modifier = Modifier.fillMaxSize())
             }
         }
+    }
+
+    if (addressDialogOpen) {
+        AlertDialog(
+            onDismissRequest = { addressDialogOpen = false },
+            title = { Text("Go to website or search") },
+            text = {
+                OutlinedTextField(
+                    value = addressInput,
+                    onValueChange = { addressInput = it },
+                    singleLine = true,
+                    placeholder = { Text("Website address or search terms") },
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    browser?.loadUrl(normalizeBrowserAddress(addressInput))
+                    addressDialogOpen = false
+                }) { Text("Go") }
+            },
+            dismissButton = { TextButton(onClick = { addressDialogOpen = false }) { Text("Cancel") } },
+        )
     }
 
     DisposableEffect(Unit) {

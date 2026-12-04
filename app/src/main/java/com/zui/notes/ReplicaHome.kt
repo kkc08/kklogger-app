@@ -2,7 +2,6 @@ package com.zui.notes
 
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import android.speech.RecognizerIntent
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -41,7 +40,6 @@ import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.CloseFullscreen
 import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.GraphicEq
-import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material.icons.filled.Redo
 import androidx.compose.material.icons.filled.Search
@@ -78,7 +76,6 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.AsyncImage
 import org.json.JSONArray
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -246,7 +243,6 @@ private data class FakeStroke(val points: List<Offset>)
 private data class FakeNoteSnapshot(
     val title: String,
     val body: String,
-    val image: Uri?,
     val drawing: List<FakeStroke>,
 )
 
@@ -293,7 +289,6 @@ internal fun ReplicaNotesHome(
     val preferences = remember(context) { context.getSharedPreferences(FakeNotePreferences, Context.MODE_PRIVATE) }
     var title by remember(preferences) { mutableStateOf(preferences.getString("title", InitialJeeTitle) ?: InitialJeeTitle) }
     var body by remember(preferences) { mutableStateOf(preferences.getString("body", InitialJeeBody) ?: InitialJeeBody) }
-    var imageUri by remember(preferences) { mutableStateOf(preferences.getString("imageUri", null)?.let(Uri::parse)) }
     var drawingStrokes by remember(preferences) { mutableStateOf(decodeFakeDrawing(preferences.getString("drawing", null))) }
     var searchOpen by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
@@ -308,7 +303,7 @@ internal fun ReplicaNotesHome(
     val redoStack = remember { mutableStateListOf<FakeNoteSnapshot>() }
     val keyboard = LocalSoftwareKeyboardController.current
 
-    fun snapshot(): FakeNoteSnapshot = FakeNoteSnapshot(title, body, imageUri, drawingStrokes.toList())
+    fun snapshot(): FakeNoteSnapshot = FakeNoteSnapshot(title, body, drawingStrokes.toList())
     fun recordUndo() {
         undoStack += snapshot()
         if (undoStack.size > 30) undoStack.removeAt(0)
@@ -317,7 +312,6 @@ internal fun ReplicaNotesHome(
     fun restore(snapshot: FakeNoteSnapshot) {
         title = snapshot.title
         body = snapshot.body
-        imageUri = snapshot.image
         drawingStrokes = snapshot.drawing
     }
     fun performUndo() {
@@ -337,21 +331,12 @@ internal fun ReplicaNotesHome(
             .putString("title", title)
             .putString("body", body)
             .putString("drawing", encodeFakeDrawing(drawingStrokes))
-        if (imageUri == null) editor.remove("imageUri") else editor.putString("imageUri", imageUri.toString())
+        editor.remove("imageUri")
         editor.apply()
         keyboard?.hide()
         Toast.makeText(context, "Note saved", Toast.LENGTH_SHORT).show()
     }
 
-    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { selected ->
-        if (selected != null) {
-            recordUndo()
-            imageUri = selected
-            try {
-                context.contentResolver.takePersistableUriPermission(selected, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            } catch (_: Exception) { }
-        }
-    }
     val speechRecognizer = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val recognized = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull().orEmpty()
         if (recognized.isNotBlank()) {
@@ -371,7 +356,6 @@ internal fun ReplicaNotesHome(
         recordUndo()
         title = ""
         body = ""
-        imageUri = null
         drawingStrokes = emptyList()
         searchQuery = ""
     }
@@ -379,7 +363,6 @@ internal fun ReplicaNotesHome(
         recordUndo()
         title = InitialJeeTitle
         body = InitialJeeBody
-        imageUri = null
         drawingStrokes = emptyList()
         preferences.edit().clear().apply()
     }
@@ -429,7 +412,6 @@ internal fun ReplicaNotesHome(
                             modifier = Modifier.weight(1f).fillMaxHeight(),
                             title = title,
                             body = body,
-                            imageUri = imageUri,
                             drawingStrokes = drawingStrokes,
                             titleFocused = titleFocused,
                             bodyFocused = bodyFocused,
@@ -444,7 +426,6 @@ internal fun ReplicaNotesHome(
                             onUndo = ::performUndo,
                             onRedo = ::performRedo,
                             onAddChecklist = { recordUndo(); body += if (body.isBlank()) "☐ " else "\n☐ " },
-                            onImage = { imagePicker.launch(arrayOf("image/*")) },
                             onVoice = ::startVoiceInput,
                             onDraw = { drawingEditorOpen = true },
                             onFinish = ::saveDemoNote,
@@ -476,7 +457,6 @@ internal fun ReplicaNotesHome(
                             modifier = Modifier.weight(1f).fillMaxWidth(),
                             title = title,
                             body = body,
-                            imageUri = imageUri,
                             drawingStrokes = drawingStrokes,
                             titleFocused = titleFocused,
                             bodyFocused = bodyFocused,
@@ -491,7 +471,6 @@ internal fun ReplicaNotesHome(
                             onUndo = ::performUndo,
                             onRedo = ::performRedo,
                             onAddChecklist = { recordUndo(); body += if (body.isBlank()) "☐ " else "\n☐ " },
-                            onImage = { imagePicker.launch(arrayOf("image/*")) },
                             onVoice = ::startVoiceInput,
                             onDraw = { drawingEditorOpen = true },
                             onFinish = ::saveDemoNote,
@@ -624,7 +603,6 @@ private fun FakeNoteEditor(
     modifier: Modifier,
     title: String,
     body: String,
-    imageUri: Uri?,
     drawingStrokes: List<FakeStroke>,
     titleFocused: Boolean,
     bodyFocused: Boolean,
@@ -639,7 +617,6 @@ private fun FakeNoteEditor(
     onUndo: () -> Unit,
     onRedo: () -> Unit,
     onAddChecklist: () -> Unit,
-    onImage: () -> Unit,
     onVoice: () -> Unit,
     onDraw: () -> Unit,
     onFinish: () -> Unit,
@@ -661,9 +638,6 @@ private fun FakeNoteEditor(
                 }
                 IconButton(onClick = onRedo, enabled = canRedo, modifier = Modifier.size(42.dp)) {
                     Icon(Icons.Default.Redo, contentDescription = "Redo", tint = if (canRedo) FakeIcon else FakeIconDim, modifier = Modifier.size(27.dp))
-                }
-                IconButton(onClick = onImage, modifier = Modifier.size(42.dp)) {
-                    Icon(Icons.Default.Image, contentDescription = "Insert image", tint = FakeIcon, modifier = Modifier.size(27.dp))
                 }
                 IconButton(onClick = onAddChecklist, modifier = Modifier.size(42.dp)) {
                     Icon(Icons.Default.CheckBox, contentDescription = "Insert checklist item", tint = FakeIcon, modifier = Modifier.size(26.dp))
@@ -694,14 +668,6 @@ private fun FakeNoteEditor(
                 },
             )
             Spacer(Modifier.height(12.dp))
-            if (imageUri != null) {
-                AsyncImage(
-                    model = imageUri,
-                    contentDescription = "Attached image. Tap to open the image picker and replace it.",
-                    modifier = Modifier.fillMaxWidth().heightIn(max = 150.dp).clip(RoundedCornerShape(12.dp)).clickable(onClick = onImage),
-                )
-                Spacer(Modifier.height(8.dp))
-            }
             if (drawingStrokes.isNotEmpty()) {
                 FakeDrawingPreview(drawingStrokes, Modifier.fillMaxWidth().height(100.dp))
                 Spacer(Modifier.height(8.dp))
