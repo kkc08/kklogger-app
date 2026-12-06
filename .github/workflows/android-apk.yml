@@ -13,7 +13,7 @@ on:
         type: boolean
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: android-apk-${{ github.ref }}
@@ -92,13 +92,32 @@ jobs:
 
       # Keep the APK available even if the optional test step fails later.
       - name: Upload debug APK
+        id: upload-debug-apk
         if: ${{ always() }}
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: Notepad-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: ignore
           retention-days: 14
+
+      # Artifact storage can be exhausted by repeated large APKs. Keep the APK
+      # accessible to repository collaborators as an unpublished draft release.
+      - name: Keep APK in an unpublished draft if artifact upload fails
+        if: ${{ steps.upload-debug-apk.outcome == 'failure' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk_path="app/build/outputs/apk/debug/app-debug.apk"
+          test -s "$apk_path"
+          tag="debug-apk-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          gh release create "$tag" "$apk_path#app-debug.apk" \
+            --draft \
+            --title "Notepad debug APK · run ${GITHUB_RUN_NUMBER}" \
+            --notes "Unpublished debug build. Built from commit ${GITHUB_SHA}. The APK is attached only to this draft release for repository collaborators."
 
       - name: Run optional JVM unit tests
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_unit_tests }}
