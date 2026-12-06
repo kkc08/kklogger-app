@@ -41,6 +41,8 @@ ksp { arg("room.schemaLocation", "$projectDir/schemas") }
 
 dependencies {
     implementation(project(":flutter"))
+    // Make the Android implementation directly visible to KelivoActivity.
+    implementation(project(":path_provider_android"))
     implementation(project(":twig-ui"))
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
     val composeBom = platform("androidx.compose:compose-bom:2024.12.01")
