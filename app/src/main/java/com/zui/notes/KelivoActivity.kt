@@ -5,8 +5,8 @@ import android.content.Intent
 import android.util.Log
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
-import io.flutter.embedding.engine.plugins.FlutterPlugin
 import io.flutter.plugin.common.MethodChannel
+import io.flutter.plugins.pathprovider.PathProviderPlugin
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -64,23 +64,15 @@ class KelivoActivity : FlutterActivity() {
     }
 
     /**
-     * FlutterActivity normally discovers the generated registrant itself. In
-     * this add-to-app module that registry did not attach path_provider on the
-     * device, so ensure the Android implementation is present before Kelivo's
-     * first directory lookup.
+     * The generated registrant can leave this plugin listed but its Pigeon
+     * handler is not connected to the embedded engine's messenger. Reattach it
+     * explicitly so PathProviderApi.setUp runs on this exact engine before
+     * Kelivo makes its first app-directory lookup.
      */
     private fun ensurePathProviderRegistered(engine: FlutterEngine) {
-        try {
-            val pluginClass = Class.forName(
-                "io.flutter.plugins.pathprovider.PathProviderPlugin",
-            ).asSubclass(FlutterPlugin::class.java)
-            if (!engine.plugins.has(pluginClass)) {
-                engine.plugins.add(pluginClass.getDeclaredConstructor().newInstance())
-                Log.i(TAG, "Registered missing path_provider_android plugin")
-            }
-        } catch (error: Exception) {
-            Log.e(TAG, "Could not register path_provider_android", error)
-        }
+        engine.plugins.remove(PathProviderPlugin::class.java)
+        engine.plugins.add(PathProviderPlugin())
+        Log.i(TAG, "Attached path_provider_android to Kelivo FlutterEngine")
     }
 
     companion object {
