@@ -1,6 +1,5 @@
 package com.zui.notes
 
-import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -16,13 +15,6 @@ class PwDomainPolicyTest {
             "http://localhost:8080/",
             "https://pw.live:8443/",
         ).forEach { assertTrue("Expected web URL to be allowed: $it", isHttpOrHttpsUrl(it)) }
-    }
-
-    @Test fun hiddenAddressDialogNormalizesUrlsAndSearchQueries() {
-        assertEquals("https://pw.live", normalizeBrowserAddress("pw.live"))
-        assertEquals("https://video.example.org/watch", normalizeBrowserAddress("video.example.org/watch"))
-        assertEquals("https://localhost:8080/app", normalizeBrowserAddress("localhost:8080/app"))
-        assertEquals("https://www.google.com/search?q=jee%20physics", normalizeBrowserAddress("jee physics"))
     }
 
     @Test fun rejectsNonWebAndMalformedUrls() {

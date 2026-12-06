@@ -50,7 +50,6 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -68,8 +67,6 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import java.net.URI
-import java.net.URLEncoder
-import java.nio.charset.StandardCharsets
 import java.util.Locale
 
 private const val PW_HOME_URL = "https://pw.live"
@@ -93,21 +90,6 @@ private fun requiredAndroidPermissions(resources: Array<String>): Array<String>?
         }
     }
     return mapped.distinct().toTypedArray()
-}
-
-/** Normalize an address entered from the Go to website dialog; plain text becomes a search. */
-internal fun normalizeBrowserAddress(input: String): String {
-    val value = input.trim()
-    if (value.isEmpty()) return PW_HOME_URL
-    if (isHttpOrHttpsUrl(value)) return value
-    if (Regex("^(?:localhost|(?:[0-9]{1,3}\\.){3}[0-9]{1,3}|[^:/?#]+\\.[^:/?#]+):[0-9]{1,5}(?:[/?#].*)?$", RegexOption.IGNORE_CASE).matches(value)) {
-        return "https://$value"
-    }
-    if (Regex("^[a-zA-Z][a-zA-Z0-9+.-]*:").containsMatchIn(value)) return value
-    return if (value.any(Char::isWhitespace) || !value.contains('.')) {
-        val query = URLEncoder.encode(value, StandardCharsets.UTF_8.name()).replace("+", "%20")
-        "https://www.google.com/search?q=$query"
-    } else "https://$value"
 }
 
 /** Hand off app/deep links to Android so WebView never shows ERR_UNKNOWN_URL_SCHEME. */
@@ -163,8 +145,6 @@ internal fun PwTabScreen(
     var canGoBack by remember { mutableStateOf(false) }
     var canGoForward by remember { mutableStateOf(false) }
     var browserMenuOpen by remember { mutableStateOf(false) }
-    var addressDialogOpen by remember { mutableStateOf(false) }
-    var addressInput by remember { mutableStateOf("") }
     var fullScreenCustomView by remember { mutableStateOf<View?>(null) }
     var customViewCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
     var locationPromptOrigin by remember { mutableStateOf<String?>(null) }
@@ -256,14 +236,6 @@ internal fun PwTabScreen(
                         Icon(Icons.Default.MoreVert, contentDescription = "Browser options")
                     }
                     DropdownMenu(expanded = browserMenuOpen, onDismissRequest = { browserMenuOpen = false }) {
-                        DropdownMenuItem(
-                            text = { Text("Go to website or search") },
-                            onClick = {
-                                browserMenuOpen = false
-                                addressInput = browser?.url.orEmpty()
-                                addressDialogOpen = true
-                            },
-                        )
                         DropdownMenuItem(
                             text = { Text("Copy page link") },
                             onClick = {
@@ -533,28 +505,6 @@ internal fun PwTabScreen(
                     locationPromptOrigin = null
                 }) { Text("Don't allow") }
             },
-        )
-    }
-
-    if (addressDialogOpen) {
-        AlertDialog(
-            onDismissRequest = { addressDialogOpen = false },
-            title = { Text("Go to website or search") },
-            text = {
-                OutlinedTextField(
-                    value = addressInput,
-                    onValueChange = { addressInput = it },
-                    singleLine = true,
-                    placeholder = { Text("Website address or search terms") },
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    browser?.loadUrl(normalizeBrowserAddress(addressInput))
-                    addressDialogOpen = false
-                }) { Text("Go") }
-            },
-            dismissButton = { TextButton(onClick = { addressDialogOpen = false }) { Text("Cancel") } },
         )
     }
 
