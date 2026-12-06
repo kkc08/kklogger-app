@@ -2,8 +2,10 @@ package com.zui.notes
 
 import android.content.Context
 import android.content.Intent
+import android.util.Log
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.embedding.engine.plugins.FlutterPlugin
 import io.flutter.plugin.common.MethodChannel
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.CancellationException
@@ -16,6 +18,7 @@ class KelivoActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        ensurePathProviderRegistered(flutterEngine)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
@@ -60,7 +63,28 @@ class KelivoActivity : FlutterActivity() {
             }
     }
 
+    /**
+     * FlutterActivity normally discovers the generated registrant itself. In
+     * this add-to-app module that registry did not attach path_provider on the
+     * device, so ensure the Android implementation is present before Kelivo's
+     * first directory lookup.
+     */
+    private fun ensurePathProviderRegistered(engine: FlutterEngine) {
+        try {
+            val pluginClass = Class.forName(
+                "io.flutter.plugins.pathprovider.PathProviderPlugin",
+            ).asSubclass(FlutterPlugin::class.java)
+            if (!engine.plugins.has(pluginClass)) {
+                engine.plugins.add(pluginClass.getDeclaredConstructor().newInstance())
+                Log.i(TAG, "Registered missing path_provider_android plugin")
+            }
+        } catch (error: Exception) {
+            Log.e(TAG, "Could not register path_provider_android", error)
+        }
+    }
+
     companion object {
+        private const val TAG = "KelivoActivity"
         private const val CHANNEL = "com.zui.notes/kelivo"
         private const val EXTRA_ACCOUNT_ID = "kelivo.account_id"
         private const val EXTRA_SESSION_TOKEN = "kelivo.session_token"
