@@ -85,7 +85,9 @@ internal suspend fun request(path: String, method: String = "GET", token: String
 class ModeViewModel : ViewModel() {
     var mode by mutableStateOf("offline")
     var session by mutableStateOf<OnlineSession?>(null)
-    var restoreFinished by mutableStateOf(true)
+    // A fresh process must validate the encrypted token before deciding that
+    // the user is offline; otherwise an existing online login is ignored.
+    var restoreFinished by mutableStateOf(false)
     var loginNotice by mutableStateOf("")
 }
 

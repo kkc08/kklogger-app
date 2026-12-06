@@ -4,6 +4,10 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class SessionRestorePolicyTest {
+    @Test fun aFreshProcessChecksForASavedOnlineSession() {
+        assertFalse(ModeViewModel().restoreFinished)
+    }
+
     @Test fun revokedSessionRequiresSignIn() {
         assertEquals(SessionRestoreFailure.SIGN_IN_AGAIN, sessionRestoreFailure(401))
     }
