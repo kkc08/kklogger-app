@@ -250,6 +250,10 @@ Future<void> main(List<String> arguments) async {
 
       try {
         WidgetsFlutterBinding.ensureInitialized();
+        // Kelivo performs substantial asynchronous database and migration work
+        // before its normal home tree is ready. Paint immediately so an
+        // embedded Android launch never looks like a permanently blank screen.
+        runApp(_StartupProgressApp.starting());
         if (PlatformUtils.isMobile) {
           await SafeLaunchShortcut.install();
           if (SafeLaunchShortcut.takePending()) {
@@ -623,17 +627,16 @@ Future<void> main(List<String> arguments) async {
           await openApp(null);
         }
       } catch (error, stackTrace) {
-        if (!DesktopStartupService.isDesktop && safeStartup == null) {
-          Error.throwWithStackTrace(error, stackTrace);
-        }
-        stderr.writeln('[DesktopStartup] $error\n$stackTrace');
+        stderr.writeln('[KelivoStartup] $error\n$stackTrace');
         await _showStartupWindow();
         runApp(
           _RestoreFailureApp(
             report: StartupFailureReport.capture(
               stage: StartupFailureStage.databaseAdmission,
               step: safeStartup == null
-                  ? 'desktop_initialization'
+                  ? (DesktopStartupService.isDesktop
+                      ? 'desktop_initialization'
+                      : 'mobile_startup')
                   : 'safe_launch',
               error: error,
               stackTrace: stackTrace,
@@ -749,8 +752,31 @@ Future<void> _showStartupWindow({bool respectHiddenLaunch = false}) async {
   }
 }
 
+class _StartingScreen extends StatelessWidget {
+  const _StartingScreen();
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    body: Center(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const CircularProgressIndicator(),
+          const SizedBox(height: 20),
+          Text(
+            'Starting Kelivo…',
+            style: Theme.of(context).textTheme.titleMedium,
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
 /// Uses defaults while the user's database and settings are unavailable.
 class _StartupProgressApp extends StatelessWidget {
+  _StartupProgressApp.starting() : screen = const _StartingScreen();
+
   _StartupProgressApp.restore({
     required ValueNotifier<RestoreStartupProgress> progress,
   }) : screen = RestoreProgressScreen(progress: progress);
