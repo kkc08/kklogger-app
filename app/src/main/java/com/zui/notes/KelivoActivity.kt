@@ -5,8 +5,8 @@ import android.content.Intent
 import android.util.Log
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.embedding.engine.plugins.FlutterPlugin
 import io.flutter.plugin.common.MethodChannel
-import io.flutter.plugins.pathprovider.PathProviderPlugin
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -70,9 +70,18 @@ class KelivoActivity : FlutterActivity() {
      * Kelivo makes its first app-directory lookup.
      */
     private fun ensurePathProviderRegistered(engine: FlutterEngine) {
-        engine.plugins.remove(PathProviderPlugin::class.java)
-        engine.plugins.add(PathProviderPlugin())
-        Log.i(TAG, "Attached path_provider_android to Kelivo FlutterEngine")
+        try {
+            val pluginClass = Class.forName(
+                "io.flutter.plugins.pathprovider.PathProviderPlugin",
+            ).asSubclass(FlutterPlugin::class.java)
+            // Reattach even when the class appears in the registry: this forces
+            // the generated Pigeon handler to bind to this engine's messenger.
+            engine.plugins.remove(pluginClass)
+            engine.plugins.add(pluginClass.getDeclaredConstructor().newInstance())
+            Log.i(TAG, "Reattached path_provider_android to Kelivo FlutterEngine")
+        } catch (error: Exception) {
+            Log.e(TAG, "Could not reattach path_provider_android", error)
+        }
     }
 
     companion object {
