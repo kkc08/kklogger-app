@@ -231,7 +231,11 @@ class ModeViewModel : ViewModel() {
                             SettingsSecondaryButton("Request an account", Icons.Default.PersonAdd, enabled = !busy && name.isNotBlank() && password.length >= 12) {
                                 busy = true
                                 scope.launch {
-                                    try { status = request("/auth/register", "POST", body = JSONObject().put("username", name).put("password", password)).getString("message"); password = "" }
+                                    try {
+                                        request("/auth/register", "POST", body = JSONObject().put("username", name).put("password", password))
+                                        status = "Request submitted. If this is a new account, it is now awaiting administrator approval. You can sign in after approval."
+                                        password = ""
+                                    }
                                     catch (e: CancellationException) { throw e } catch (e: Exception) { status = e.message ?: "Registration failed" } finally { busy = false }
                                 }
                             }
@@ -276,6 +280,16 @@ private suspend fun localMedia(db: NotesDb, key: String, uri: String?): MediaDes
 private suspend fun noteJson(db: NotesDb, n: Note) = JSONObject().put("title", n.title).put("body", n.body).put("tags", n.tags).put("updated", n.updated).put("drawingData", n.drawingData ?: JSONObject.NULL).put("media", localMedia(db, "note:${n.id}", n.imageUri)?.let(::mediaJson) ?: JSONObject.NULL).put("libraryId", n.libraryId ?: JSONObject.NULL)
 private fun calendarJson(e: CalendarEntry) = JSONObject().put("text", e.text)
 private fun libraryJson(item: LibraryItem) = JSONObject().put("name", item.name).put("type", item.type).put("parentId", item.parentId ?: JSONObject.NULL)
+private fun musicJson(track: MusicTrack) = JSONObject()
+    .put("title", track.title)
+    .put("artist", track.artist)
+    .put("album", track.album)
+    .put("durationMs", track.durationMs)
+    .put("source", track.source)
+    .put("sourceUrl", track.sourceUrl)
+    .put("license", track.license)
+    .put("licenseUrl", track.licenseUrl)
+    .put("attribution", track.attribution)
 private suspend fun studyJson(db: NotesDb, item: StudySession) = JSONObject().put("title", item.title).put("startedAt", item.startedAt).put("endedAt", item.endedAt).put("breakSeconds", item.breakSeconds).put("media", localMedia(db, "study:${item.id}", item.videoUri)?.let(::mediaJson) ?: JSONObject.NULL)
 private fun canonical(kind: String, data: JSONObject?): String? {
     if (data == null) return null
@@ -284,6 +298,17 @@ private fun canonical(kind: String, data: JSONObject?): String? {
         "calendar" -> JSONObject().put("text", data.getString("text")).toString()
         "library" -> JSONObject().put("name", data.getString("name")).put("type", data.getString("type")).put("parentId", if (data.isNull("parentId")) JSONObject.NULL else data.getString("parentId")).toString()
         "study" -> JSONObject().put("title", data.getString("title")).put("startedAt", data.getLong("startedAt")).put("endedAt", data.getLong("endedAt")).put("breakSeconds", data.getLong("breakSeconds")).put("media", readMedia(data, kind)?.let(::mediaJson) ?: JSONObject.NULL).toString()
+        "music" -> JSONObject()
+            .put("title", data.getString("title"))
+            .put("artist", data.getString("artist"))
+            .put("album", data.getString("album"))
+            .put("durationMs", data.getLong("durationMs"))
+            .put("source", data.optString("source", "local"))
+            .put("sourceUrl", data.optString("sourceUrl", ""))
+            .put("license", data.optString("license", ""))
+            .put("licenseUrl", data.optString("licenseUrl", ""))
+            .put("attribution", data.optString("attribution", ""))
+            .toString()
         else -> error("Unsupported record kind")
     }
 }
@@ -310,6 +335,7 @@ private suspend fun localValue(db: NotesDb, key: String): String? {
         "note" -> db.notes().get(parts[1])?.let { canonical("note", noteJson(db, it)) }
         "library" -> db.library().get(parts[1])?.let { canonical("library", libraryJson(it)) }
         "study" -> db.sessions().get(parts[1])?.let { canonical("study", studyJson(db, it)) }
+        "music" -> db.musicTracks().get(parts[1])?.let { canonical("music", musicJson(it)) }
         "calendar" -> {
             val id = parts[1]; val index = id.lastIndexOf(':')
             require(index > 0) { "Invalid calendar entry" }
@@ -380,6 +406,25 @@ private suspend fun applyRemote(db: NotesDb, transfer: MediaTransfer, key: Strin
                 val obj = JSONObject(record.canonical)
                 db.sessions().put(StudySession(id = record.id, title = obj.getString("title"), startedAt = obj.getLong("startedAt"), endedAt = obj.getLong("endedAt"), breakSeconds = obj.getLong("breakSeconds"), videoUri = restoredUri))
             }
+        } else if (record.kind == "music") {
+            if (record.canonical == null) db.musicTracks().delete(record.id) else {
+                val obj = JSONObject(record.canonical)
+                val existing = db.musicTracks().get(record.id)
+                db.musicTracks().put(MusicTrack(
+                    id = record.id,
+                    localUri = existing?.localUri,
+                    title = obj.getString("title"),
+                    artist = obj.getString("artist"),
+                    album = obj.getString("album"),
+                    durationMs = obj.getLong("durationMs"),
+                    addedAt = existing?.addedAt ?: System.currentTimeMillis(),
+                    source = obj.optString("source", "local"),
+                    sourceUrl = obj.optString("sourceUrl", ""),
+                    license = obj.optString("license", ""),
+                    licenseUrl = obj.optString("licenseUrl", ""),
+                    attribution = obj.optString("attribution", ""),
+                ))
+            }
         } else error("Unsupported record kind")
         if (record.kind in setOf("note", "study")) {
             if (attachment == null) db.mediaBindings().delete(key)
@@ -405,6 +450,7 @@ private suspend fun requireHierarchyCapability(token: String) {
 /** Manual three-way sync. A conflicting record is never overwritten without a user decision. */
 private suspend fun synchronize(db: NotesDb, transfer: MediaTransfer, token: String): SyncResult {
     requireHierarchyCapability(token)
+    val musicLibrarySupported = request("/capabilities", token = token).optInt("music_library", 0) == 1
     db.notes().all().forEach { prepareAttachment(db, transfer, "note", it.id, it.imageUri) }
     db.sessions().all().forEach { prepareAttachment(db, transfer, "study", it.id, it.videoUri) }
     val local = mutableMapOf<String, String?>()
@@ -412,6 +458,7 @@ private suspend fun synchronize(db: NotesDb, transfer: MediaTransfer, token: Str
     db.calendar().all().forEach { local["calendar:${it.date}:${"%02d".format(java.util.Locale.ROOT, it.hour)}"] = canonical("calendar", calendarJson(it)) }
     db.library().all().forEach { local["library:${it.id}"] = canonical("library", libraryJson(it)) }
     db.sessions().all().forEach { local["study:${it.id}"] = canonical("study", studyJson(db, it)) }
+    if (musicLibrarySupported) db.musicTracks().all().forEach { local["music:${it.id}"] = canonical("music", musicJson(it)) }
     val baselines = db.baselines().all().associate { baseline ->
         val kind = baseline.key.substringBefore(':')
         baseline.key to baseline.copy(canonical = baseline.canonical?.let { canonical(kind, JSONObject(it)) })
@@ -444,7 +491,11 @@ private suspend fun synchronize(db: NotesDb, transfer: MediaTransfer, token: Str
             SyncDecision.ADVANCE -> db.baselines().put(SyncBaseline(key, requireNotNull(r).version, l))
         }
     }
-    val message = if (conflicts.isEmpty()) "Records and attachments synced (experimental; verify on another device)." else "${conflicts.size} conflict(s) need your review. Other records were synced."
+    val message = when {
+        conflicts.isNotEmpty() -> "${conflicts.size} conflict(s) need your review. Other records were synced."
+        !musicLibrarySupported -> "Records and attachments synced. Music metadata stays on this device until the server is updated."
+        else -> "Records, music metadata, and attachments synced (experimental; verify on another device)."
+    }
     return SyncResult(message, conflicts)
 }
 
@@ -690,7 +741,11 @@ internal class SyncCoordinator(context: android.content.Context, private val db:
             }
         }
 
-        if (session.isAdmin) SettingsSection(Icons.Default.AdminPanelSettings, "Admin panel", "Pending registration requests") {
+        if (session.isAdmin) SettingsSection(Icons.Default.AdminPanelSettings, "Admin panel", "${pending.size} pending registration request(s)") {
+            SettingsBody("New requests from Request an account are stored here. Approve a request to let that user sign in; rejected requests cannot access server chat or sync.")
+            SettingsSecondaryButton("Refresh approval requests", Icons.Default.Refresh, enabled = !busy) {
+                runAction { refresh(); status = "Approval request list refreshed." }
+            }
             if (pending.isEmpty()) SettingsBody("No pending requests.")
             pending.forEach { u ->
                 SettingsInset {

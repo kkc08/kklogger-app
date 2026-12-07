@@ -111,8 +111,30 @@ data class MediaBinding(@PrimaryKey val key: String, val localUri: String, val m
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun put(value: MediaBinding)
     @Query("DELETE FROM media_bindings WHERE `key`=:key") suspend fun delete(key: String)
 }
-@Database(entities = [Note::class, CalendarEntry::class, LibraryItem::class, StudySession::class, SyncBaseline::class, MediaBinding::class, ZenithStateEntity::class], version = 10, exportSchema = true)
-abstract class NotesDb : RoomDatabase() { abstract fun notes(): NoteDao; abstract fun calendar(): CalendarDao; abstract fun library(): LibraryDao; abstract fun sessions(): SessionDao; abstract fun baselines(): SyncBaselineDao; abstract fun mediaBindings(): MediaBindingDao; abstract fun zenith(): ZenithStateDao }
+@Entity(tableName = "music_tracks")
+data class MusicTrack(
+    @PrimaryKey val id: String,
+    val localUri: String?,
+    val title: String,
+    val artist: String,
+    val album: String,
+    val durationMs: Long,
+    val addedAt: Long,
+    @ColumnInfo(defaultValue = "'local'") val source: String = "local",
+    @ColumnInfo(defaultValue = "''") val sourceUrl: String = "",
+    @ColumnInfo(defaultValue = "''") val license: String = "",
+    @ColumnInfo(defaultValue = "''") val licenseUrl: String = "",
+    @ColumnInfo(defaultValue = "''") val attribution: String = "",
+)
+@Dao interface MusicTrackDao {
+    @Query("SELECT * FROM music_tracks ORDER BY title COLLATE NOCASE, artist COLLATE NOCASE") fun observe(): kotlinx.coroutines.flow.Flow<List<MusicTrack>>
+    @Query("SELECT * FROM music_tracks") suspend fun all(): List<MusicTrack>
+    @Query("SELECT * FROM music_tracks WHERE id=:id") suspend fun get(id: String): MusicTrack?
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun put(track: MusicTrack)
+    @Query("DELETE FROM music_tracks WHERE id=:id") suspend fun delete(id: String)
+}
+@Database(entities = [Note::class, CalendarEntry::class, LibraryItem::class, StudySession::class, SyncBaseline::class, MediaBinding::class, ZenithStateEntity::class, MusicTrack::class], version = 12, exportSchema = true)
+abstract class NotesDb : RoomDatabase() { abstract fun notes(): NoteDao; abstract fun calendar(): CalendarDao; abstract fun library(): LibraryDao; abstract fun sessions(): SessionDao; abstract fun baselines(): SyncBaselineDao; abstract fun mediaBindings(): MediaBindingDao; abstract fun zenith(): ZenithStateDao; abstract fun musicTracks(): MusicTrackDao }
 private val MIGRATION_1_2 = object : androidx.room.migration.Migration(1, 2) {
     override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
         db.execSQL("CREATE TABLE IF NOT EXISTS calendar_entries (date TEXT NOT NULL, hour INTEGER NOT NULL, text TEXT NOT NULL, PRIMARY KEY(date, hour))")
@@ -156,6 +178,20 @@ private val MIGRATION_9_10 = object : androidx.room.migration.Migration(9, 10) {
         db.execSQL("CREATE TABLE IF NOT EXISTS zenith_state (`key` TEXT NOT NULL PRIMARY KEY, json TEXT NOT NULL, updatedAt INTEGER NOT NULL)")
     }
 }
+private val MIGRATION_10_11 = object : androidx.room.migration.Migration(10, 11) {
+    override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS music_tracks (id TEXT NOT NULL PRIMARY KEY, localUri TEXT, title TEXT NOT NULL, artist TEXT NOT NULL, album TEXT NOT NULL, durationMs INTEGER NOT NULL, addedAt INTEGER NOT NULL)")
+    }
+}
+private val MIGRATION_11_12 = object : androidx.room.migration.Migration(11, 12) {
+    override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE music_tracks ADD COLUMN source TEXT NOT NULL DEFAULT 'local'")
+        db.execSQL("ALTER TABLE music_tracks ADD COLUMN sourceUrl TEXT NOT NULL DEFAULT ''")
+        db.execSQL("ALTER TABLE music_tracks ADD COLUMN license TEXT NOT NULL DEFAULT ''")
+        db.execSQL("ALTER TABLE music_tracks ADD COLUMN licenseUrl TEXT NOT NULL DEFAULT ''")
+        db.execSQL("ALTER TABLE music_tracks ADD COLUMN attribution TEXT NOT NULL DEFAULT ''")
+    }
+}
 
 internal fun openNotesDb(context: Context, name: String): NotesDb =
     Room.databaseBuilder(context.applicationContext, NotesDb::class.java, name)
@@ -167,7 +203,7 @@ internal fun openNotesDb(context: Context, name: String): NotesDb =
                 db.execSQL("PRAGMA synchronous=FULL")
             }
         })
-        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10).build()
+        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12).build()
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -234,12 +270,13 @@ private val accent = AppPalette.Accent
     val dao = db.notes(); val calendarDao = db.calendar(); val libraryDao = db.library(); val sessionDao = db.sessions()
     val context = LocalContext.current
     val openZenithRevision = (context as? Activity)?.intent?.getBooleanExtra("openZenithRevision", false) == true
+    val openMusic = (context as? Activity)?.intent?.getBooleanExtra("openMusic", false) == true
     val requestedBrowserUrl = remember(context) {
         (context as? Activity)?.intent?.takeIf { it.action == Intent.ACTION_VIEW }
             ?.dataString?.takeIf(::isHttpOrHttpsUrl)
     }
-    var tab by remember { mutableStateOf(if (requestedBrowserUrl != null) "PW" else if (openZenithRevision) "Zenith" else "Notes") }
-    var classicAppOpen by rememberSaveable { mutableStateOf(openZenithRevision || requestedBrowserUrl != null) }
+    var tab by remember { mutableStateOf(if (openMusic) "Music" else if (requestedBrowserUrl != null) "PW" else if (openZenithRevision) "Zenith" else "Notes") }
+    var classicAppOpen by rememberSaveable { mutableStateOf(openZenithRevision || requestedBrowserUrl != null || openMusic) }
     var brandTapCount by remember { mutableIntStateOf(0) }
     var lastBrandTapAt by remember { mutableLongStateOf(0L) }
     var pwFullscreen by remember { mutableStateOf(false) }
@@ -289,7 +326,10 @@ private val accent = AppPalette.Accent
     }
     NotepadTheme {
         if (!classicAppOpen) {
-            ReplicaNotesHome(onBrandTap = revealClassicApp)
+            ReplicaNotesHome(
+                onBrandTap = revealClassicApp,
+                onOpenMusic = { tab = "Music"; classicAppOpen = true },
+            )
         } else {
         Scaffold(containerColor = AppPalette.Background, topBar = {
             if (tab != "PW" || !pwFullscreen) Column(Modifier.fillMaxWidth().background(AppPalette.Background).padding(horizontal = 22.dp, vertical = if (tab == "AI Chat") 8.dp else 18.dp)) {
@@ -298,9 +338,9 @@ private val accent = AppPalette.Accent
                     Column(Modifier.weight(1f)) {
                         Text("ZUI  /  YOUR NOTEBOOK", color = muted, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
                         AnimatedContent(targetState = tab, label = "active-section-title") { activeSection ->
-                            Text(if (activeSection == "Zenith") "Zenith" else if (activeSection == "Files") "Files" else if (activeSection == "PW") "PW" else "Notepad", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = ink)
+                            Text(if (activeSection == "Zenith") "Zenith" else if (activeSection == "Files") "Files" else if (activeSection == "Music") "Music" else if (activeSection == "Chat") "Chat" else if (activeSection == "PW") "PW" else "Notepad", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = ink)
                         }
-                        if (sync != null && tab !in setOf("AI Chat", "Zenith", "Files", "PW")) Text(if (sync.busy) "Syncing…" else if (sync.conflicts.isNotEmpty()) "Sync needs review in Settings" else sync.status, maxLines = 1, color = muted, style = MaterialTheme.typography.labelSmall)
+                        if (sync != null && tab !in setOf("AI Chat", "Chat", "Zenith", "Files", "Music", "PW")) Text(if (sync.busy) "Syncing…" else if (sync.conflicts.isNotEmpty()) "Sync needs review in Settings" else sync.status, maxLines = 1, color = muted, style = MaterialTheme.typography.labelSmall)
                     }
                     TextButton(onClick = { classicAppOpen = false }) {
                         Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -311,7 +351,7 @@ private val accent = AppPalette.Accent
                 }
                 Spacer(Modifier.height(if (tab == "AI Chat") 4.dp else 16.dp))
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("Notes", "Files", "PW", "Calendar", "Study", "Zenith", "AI Chat", "Settings").forEach { name ->
+                    listOf("Notes", "Files", "Music", "Chat", "PW", "Calendar", "Study", "Zenith", "AI Chat", "Settings").forEach { name ->
                         FilterChip(
                             selected = tab == name,
                             onClick = {
@@ -322,6 +362,8 @@ private val accent = AppPalette.Accent
                             leadingIcon = when (name) {
                                 "Notes" -> ({ Icon(Icons.Default.EditNote, null, Modifier.size(18.dp)) })
                                 "Files" -> ({ Icon(Icons.Default.FolderOpen, null, Modifier.size(18.dp)) })
+                                "Music" -> ({ Icon(Icons.Default.MusicNote, null, Modifier.size(18.dp)) })
+                                "Chat" -> ({ Icon(Icons.Default.Chat, null, Modifier.size(18.dp)) })
                                 "PW" -> ({ Icon(Icons.Default.Language, null, Modifier.size(18.dp)) })
                                 "Zenith" -> ({ Icon(Icons.Default.School, null, Modifier.size(18.dp)) })
                                 else -> null
@@ -351,6 +393,8 @@ private val accent = AppPalette.Accent
                     "Files" -> FilesTabScreen {
                         context.startActivity(Intent(context, com.twig.app.MainActivity::class.java))
                     }
+                    "Music" -> MusicPlayerTab(db, online, sync?.status)
+                    "Chat" -> UserChatTab(online) { onExit() }
                     "PW" -> PwTabScreen(
                         isFullscreen = pwFullscreen,
                         onFullscreenChange = { pwFullscreen = it },

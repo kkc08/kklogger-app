@@ -63,6 +63,14 @@ def init_db():
         CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY, username TEXT UNIQUE NOT NULL,
           password_hash TEXT NOT NULL, role TEXT NOT NULL, status TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS sessions(token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), expires INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS chat_messages(
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          sender_id TEXT NOT NULL REFERENCES users(id),
+          recipient_id TEXT REFERENCES users(id),
+          body TEXT NOT NULL,
+          created_at INTEGER NOT NULL);
+        CREATE INDEX IF NOT EXISTS chat_public_recent ON chat_messages(recipient_id,id);
+        CREATE INDEX IF NOT EXISTS chat_direct_recent ON chat_messages(sender_id,recipient_id,id);
         CREATE TABLE IF NOT EXISTS records(user_id TEXT NOT NULL REFERENCES users(id), kind TEXT NOT NULL,
           record_id TEXT NOT NULL, version INTEGER NOT NULL, deleted INTEGER NOT NULL, data TEXT,
           PRIMARY KEY(user_id,kind,record_id));
@@ -137,6 +145,19 @@ class PasswordChange(BaseModel):
     new_password: str = Field(max_length=256)
 
 
+class ChatMessageInput(BaseModel):
+    body: str = Field(min_length=1, max_length=4000)
+    recipient_id: str | None = Field(default=None, max_length=64)
+
+    @field_validator('body')
+    @classmethod
+    def validate_body(cls, value):
+        value = value.strip()
+        if not value:
+            raise ValueError('Message cannot be blank')
+        return value
+
+
 class Record(BaseModel):
     kind: str
     id: str = Field(min_length=1, max_length=100, pattern=r'^[A-Za-z0-9_.:-]+$')
@@ -149,7 +170,7 @@ class Record(BaseModel):
     @field_validator('kind')
     @classmethod
     def validate_kind(cls, value):
-        if value not in ('note', 'calendar', 'library', 'study'):
+        if value not in ('note', 'calendar', 'library', 'study', 'music'):
             raise ValueError('Unsupported record kind')
         return value
 
@@ -208,6 +229,23 @@ def record_media(record):
 
 
 def validate_record(record):
+    if record.kind == 'music':
+        if record.deleted:
+            return
+        data = record.data
+        if (not isinstance(data, dict)
+                or any(not isinstance(data.get(key), str) or len(data[key]) > limit
+                       for key, limit in (('title', 300), ('artist', 300), ('album', 300)))
+                or data.get('source', 'local') not in ('local', 'deezer', 'wikimedia')
+                or any(not isinstance(data.get(key, ''), str) or len(data.get(key, '')) > limit
+                       for key, limit in (('sourceUrl', 1200), ('license', 160), ('licenseUrl', 1200), ('attribution', 1500)))
+                or any(data.get(key) and not data[key].startswith('https://')
+                       for key in ('sourceUrl', 'licenseUrl'))
+                or not isinstance(data.get('durationMs'), int)
+                or isinstance(data.get('durationMs'), bool)
+                or not 0 <= data['durationMs'] <= 86_400_000):
+            raise HTTPException(422, 'Invalid music metadata')
+        return
     if record.kind in ('library', 'study'):
         if record.deleted:
             return
@@ -357,9 +395,92 @@ def decide(user_id: str, decision: str, current=Depends(admin)):
     return {'message': 'Request processed'}
 
 
+@app.get(PREFIX + '/chat/users')
+def chat_users(current=Depends(user)):
+    with db() as c:
+        rows = c.execute(
+            "SELECT id,username FROM users WHERE status='approved' AND id<>? ORDER BY username COLLATE NOCASE",
+            (current['id'],),
+        ).fetchall()
+    return {'users': [dict(row) for row in rows]}
+
+
+@app.get(PREFIX + '/chat/messages')
+def chat_messages(
+    peer_id: str | None = None,
+    before_id: int = 0,
+    limit: int = 100,
+    current=Depends(user),
+):
+    if before_id < 0 or not 1 <= limit <= 200:
+        raise HTTPException(422, 'Invalid message page')
+    cursor = before_id if before_id else 9_223_372_036_854_775_807
+    with db() as c:
+        if peer_id is None:
+            rows = c.execute(
+                """SELECT m.id,m.sender_id,s.username AS sender,m.recipient_id,
+                          NULL AS recipient,m.body,m.created_at
+                   FROM chat_messages m JOIN users s ON s.id=m.sender_id
+                   WHERE m.recipient_id IS NULL AND m.id<? ORDER BY m.id DESC LIMIT ?""",
+                (cursor, limit),
+            ).fetchall()
+        else:
+            if peer_id == current['id']:
+                raise HTTPException(422, 'Choose another user for a private conversation')
+            peer = c.execute("SELECT id FROM users WHERE id=? AND status='approved'", (peer_id,)).fetchone()
+            if not peer:
+                raise HTTPException(404, 'Approved user not found')
+            rows = c.execute(
+                """SELECT m.id,m.sender_id,s.username AS sender,m.recipient_id,
+                          r.username AS recipient,m.body,m.created_at
+                   FROM chat_messages m
+                   JOIN users s ON s.id=m.sender_id
+                   JOIN users r ON r.id=m.recipient_id
+                   WHERE ((m.sender_id=? AND m.recipient_id=?)
+                       OR (m.sender_id=? AND m.recipient_id=?)) AND m.id<?
+                   ORDER BY m.id DESC LIMIT ?""",
+                (current['id'], peer_id, peer_id, current['id'], cursor, limit),
+            ).fetchall()
+    return {'messages': [dict(row) for row in reversed(rows)]}
+
+
+@app.post(PREFIX + '/chat/messages', status_code=201)
+def send_chat_message(item: ChatMessageInput, current=Depends(user)):
+    now = int(time.time() * 1000)
+    with db() as c:
+        if item.recipient_id is not None:
+            if item.recipient_id == current['id']:
+                raise HTTPException(422, 'Choose another user for a private conversation')
+            recipient = c.execute(
+                "SELECT id,username FROM users WHERE id=? AND status='approved'",
+                (item.recipient_id,),
+            ).fetchone()
+            if not recipient:
+                raise HTTPException(404, 'Approved user not found')
+        recent = c.execute(
+            'SELECT COUNT(*) FROM chat_messages WHERE sender_id=? AND created_at>=?',
+            (current['id'], now - 60_000),
+        ).fetchone()[0]
+        if recent >= 30:
+            raise HTTPException(429, 'Too many messages; wait a minute before sending more')
+        message_id = c.execute(
+            'INSERT INTO chat_messages(sender_id,recipient_id,body,created_at) VALUES (?,?,?,?)',
+            (current['id'], item.recipient_id, item.body, now),
+        ).lastrowid
+    return {
+        'id': message_id,
+        'sender_id': current['id'],
+        'sender': current['username'],
+        'recipient_id': item.recipient_id,
+        'recipient': recipient['username'] if item.recipient_id is not None else None,
+        'body': item.body,
+        'created_at': now,
+    }
+
+
 @app.get(PREFIX + '/capabilities')
 def capabilities(current=Depends(user)):
-    return {'note_hierarchy': 1}
+    return {'note_hierarchy': 1, 'music_library': 1, 'user_chat': 1}
 
 
 @app.get(PREFIX + '/records')

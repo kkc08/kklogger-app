@@ -40,6 +40,7 @@ import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.CloseFullscreen
 import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material.icons.filled.Redo
 import androidx.compose.material.icons.filled.Search
@@ -283,6 +284,7 @@ private fun decodeFakeDrawing(raw: String?): List<FakeStroke> {
 @Composable
 internal fun ReplicaNotesHome(
     onBrandTap: () -> Unit,
+    onOpenMusic: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -391,6 +393,7 @@ internal fun ReplicaNotesHome(
                         if (!editorExpanded) {
                             FakeNotesSidebar(
                                 modifier = Modifier.fillMaxHeight().fillMaxWidth(0.35f),
+                                onOpenMusic = onOpenMusic,
                                 title = listTitle,
                                 body = listBody,
                                 query = searchQuery,
@@ -436,6 +439,7 @@ internal fun ReplicaNotesHome(
                         if (!editorExpanded) {
                             FakeNotesSidebar(
                                 modifier = Modifier.fillMaxWidth().height(phoneSidebarHeight),
+                                onOpenMusic = onOpenMusic,
                                 title = listTitle,
                                 body = listBody,
                                 query = searchQuery,
@@ -508,6 +512,7 @@ internal fun ReplicaNotesHome(
 @Composable
 private fun FakeNotesSidebar(
     modifier: Modifier,
+    onOpenMusic: () -> Unit,
     title: String,
     body: String,
     query: String,
@@ -541,6 +546,9 @@ private fun FakeNotesSidebar(
                 )
                 IconButton(onClick = onToggleSearch, modifier = Modifier.size(42.dp)) {
                     Icon(Icons.Default.Search, contentDescription = "Search", tint = FakeIcon, modifier = Modifier.size(26.dp))
+                }
+                IconButton(onClick = onOpenMusic, modifier = Modifier.size(42.dp)) {
+                    Icon(Icons.Default.MusicNote, contentDescription = "Music", tint = FakeIcon, modifier = Modifier.size(25.dp))
                 }
                 Box {
                     IconButton(onClick = onToggleCategories, modifier = Modifier.size(42.dp)) {

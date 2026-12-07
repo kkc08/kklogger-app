@@ -45,10 +45,13 @@ class ServerTests(unittest.TestCase):
     def test_account_isolation_approval_and_conflicts(self):
         c = self.client
         for name in ('alice', 'bobby'):
-            self.assertEqual(c.post(main.PREFIX + '/auth/register', json={'username': name, 'password': 'long-password-123'}).status_code, 202)
+            response = c.post(main.PREFIX + '/auth/register', json={'username': name, 'password': 'long-password-123'})
+            self.assertEqual(response.status_code, 202)
+            self.assertIn('administrator approval', response.json()['message'])
             self.assertEqual(c.post(main.PREFIX + '/auth/login', json={'username': name, 'password': 'long-password-123'}).status_code, 401)
         self.assertEqual(c.get(main.PREFIX + '/admin/pending').status_code, 401)
         pending = c.get(main.PREFIX + '/admin/pending', headers=self.admin).json()['users']
+        self.assertEqual({u['username'] for u in pending}, {'alice', 'bobby'})
         for u in pending:
             self.assertEqual(c.post(main.PREFIX + '/admin/users/' + u['id'] + '/approve', headers=self.admin).status_code, 200)
         a = self.login('alice', 'long-password-123')
@@ -66,6 +69,39 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(c.delete(main.PREFIX + '/keys/' + key, headers=a).status_code, 409)
         with main.db() as db:
             self.assertNotIn(b'very-secret', bytes(db.execute('SELECT secret FROM api_keys WHERE id=?', (key,)).fetchone()[0]))
+
+    def test_public_and_private_chat_visibility_requires_approved_accounts(self):
+        c = self.client
+        accounts = [('chat-a', 'chata', 'approved'), ('chat-b', 'chatb', 'approved'), ('chat-c', 'chatc', 'approved'), ('chat-pending', 'chatpending', 'pending')]
+        with main.db() as db:
+            for user_id, username, status in accounts:
+                db.execute('INSERT INTO users VALUES (?,?,?,?,?)', (user_id, username, main.PASSWORDS.hash('long-password-123'), 'user', status))
+        alice = self.login('chata', 'long-password-123')
+        bob = self.login('chatb', 'long-password-123')
+        outsider = self.login('chatc', 'long-password-123')
+        self.assertEqual(c.get(main.PREFIX + '/chat/users').status_code, 401)
+        self.assertEqual(c.get(main.PREFIX + '/chat/messages', headers=alice).status_code, 200)
+        listed = c.get(main.PREFIX + '/chat/users', headers=alice).json()['users']
+        self.assertIn({'id': 'chat-b', 'username': 'chatb'}, listed)
+        self.assertNotIn({'id': 'chat-pending', 'username': 'chatpending'}, listed)
+
+        public = {'body': 'hello everyone'}
+        self.assertEqual(c.post(main.PREFIX + '/chat/messages', headers=alice, json=public).status_code, 201)
+        self.assertEqual(c.get(main.PREFIX + '/chat/messages', headers=bob).json()['messages'][0]['body'], 'hello everyone')
+
+        private = {'body': 'only for Bob', 'recipient_id': 'chat-b'}
+        self.assertEqual(c.post(main.PREFIX + '/chat/messages', headers=alice, json=private).status_code, 201)
+        conversation = c.get(main.PREFIX + '/chat/messages?peer_id=chat-a', headers=bob).json()['messages']
+        self.assertEqual(conversation[-1]['body'], 'only for Bob')
+        self.assertEqual(c.get(main.PREFIX + '/chat/messages?peer_id=chat-b', headers=alice).json()['messages'][-1]['body'], 'only for Bob')
+        not_participant = c.get(main.PREFIX + '/chat/messages?peer_id=chat-a', headers=outsider)
+        self.assertEqual(not_participant.status_code, 200, not_participant.text)
+        self.assertEqual(not_participant.json()['messages'], [])
+        self.assertEqual(c.get(main.PREFIX + '/chat/messages?peer_id=chat-pending', headers=alice).status_code, 404)
+        self.assertEqual(c.post(main.PREFIX + '/chat/messages', headers=alice, json={'body': 'bad target', 'recipient_id': 'chat-pending'}).status_code, 404)
+        self.assertEqual(c.post(main.PREFIX + '/chat/messages', headers=alice, json={'body': '   '}).status_code, 422)
+        self.assertEqual(c.post(main.PREFIX + '/chat/messages', headers=alice, json={'body': 'self', 'recipient_id': 'chat-a'}).status_code, 422)
+        self.assertEqual(c.get(main.PREFIX + '/chat/messages?peer_id=chat-b', headers=alice).status_code, 200)
 
     def test_secret_restore_is_user_scoped_and_revoked_on_logout(self):
         c = self.client
@@ -115,6 +151,34 @@ class ServerTests(unittest.TestCase):
         invalid = {'kind': 'study', 'id': 'bad', 'base_version': 0, 'data': {'title': 'x', 'startedAt': True, 'endedAt': 1, 'breakSeconds': 0}}
         self.assertEqual(c.put(main.PREFIX + '/records', headers=a, json=invalid).status_code, 422)
         self.assertEqual(c.put(main.PREFIX + '/records', headers=a, json={'kind': 'library', 'id': 'bad', 'base_version': 0, 'data': {'name': 'x', 'type': 'BAD'}}).status_code, 422)
+
+    def test_music_metadata_records_are_scoped_and_validated(self):
+        c, owner = self.client, self.admin
+        track = {
+            'kind': 'music',
+            'id': 'a' * 64,
+            'base_version': 0,
+            'data': {'title': 'Song', 'artist': 'Artist', 'album': 'Album', 'durationMs': 180000, 'source': 'wikimedia', 'sourceUrl': 'https://commons.wikimedia.org/wiki/File:Song.ogg', 'license': 'CC BY-SA 4.0', 'licenseUrl': 'https://creativecommons.org/licenses/by-sa/4.0/', 'attribution': 'Artist'},
+        }
+        self.assertEqual(c.get(main.PREFIX + '/capabilities', headers=owner).json()['music_library'], 1)
+        self.assertEqual(c.put(main.PREFIX + '/records', json=track, headers=owner).status_code, 200)
+        remote = c.get(main.PREFIX + '/records', headers=owner).json()['records']
+        saved = next(record for record in remote if record['kind'] == 'music')
+        self.assertEqual(saved['data'], track['data'])
+        with main.db() as db:
+            db.execute('INSERT INTO users VALUES (?,?,?,?,?)', ('music-other', 'musicother', main.PASSWORDS.hash('long-password-123'), 'user', 'approved'))
+        other = self.login('musicother', 'long-password-123')
+        self.assertEqual(c.get(main.PREFIX + '/records', headers=other).json()['records'], [])
+        invalid = [
+            {**track, 'id': 'bad-duration', 'data': {**track['data'], 'durationMs': True}},
+            {**track, 'id': 'long-duration', 'data': {**track['data'], 'durationMs': 86_400_001}},
+            {**track, 'id': 'bad-title', 'data': {**track['data'], 'title': 12}},
+            {**track, 'id': 'long-artist', 'data': {**track['data'], 'artist': 'x' * 301}},
+            {**track, 'id': 'bad-source', 'data': {**track['data'], 'source': 'unknown'}},
+            {**track, 'id': 'http-source', 'data': {**track['data'], 'sourceUrl': 'http://example.org/audio.mp3'}},
+        ]
+        for item in invalid:
+            self.assertEqual(c.put(main.PREFIX + '/records', json=item, headers=owner).status_code, 422)
 
     def test_note_hierarchy_is_scoped_and_protected_from_old_clients(self):
         c, owner = self.client, self.admin
