@@ -15,6 +15,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Lock
@@ -38,6 +39,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -122,7 +124,7 @@ internal fun UserChatTab(session: OnlineSession?, onChooseOnline: () -> Unit) {
         }
     }
 
-    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Column(Modifier.fillMaxSize().imePadding(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Card {
             Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -198,17 +200,39 @@ internal fun UserChatTab(session: OnlineSession?, onChooseOnline: () -> Unit) {
             }
         }
 
+        if (!chatSupported) Text("You can draft a message now. Sending becomes available after the server confirms chat support.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(
                 value = draft,
                 onValueChange = { draft = it.take(4000) },
                 modifier = Modifier.weight(1f),
                 label = { Text("Message") },
-                enabled = chatSupported,
+                // Keep drafting available while capabilities and conversation history load; only sending
+                // is gated on server support. Previously this left the composer appearing dead.
+                enabled = true,
                 placeholder = { Text(if (selectedPeerId == null) "Write to everyone" else "Write privately") },
                 minLines = 1,
                 maxLines = 4,
-                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Send),
+                keyboardActions = KeyboardActions(onSend = {
+                    if (chatSupported && !sending && draft.isNotBlank()) {
+                        val text = draft.trim()
+                        sending = true
+                        scope.launch {
+                            try {
+                                val payload = JSONObject().put("body", text)
+                                selectedPeerId?.let { payload.put("recipient_id", it) }
+                                request("/chat/messages", "POST", session.token, payload)
+                                draft = ""
+                                val peer = selectedPeerId?.let { "?peer_id=${Uri.encode(it)}" }.orEmpty()
+                                messages = request("/chat/messages$peer", token = session.token).getJSONArray("messages").toChatEntries()
+                                status = ""
+                            } catch (e: CancellationException) { throw e }
+                            catch (e: Exception) { status = e.message ?: "Message could not be sent." }
+                            finally { sending = false }
+                        }
+                    }
+                }),
                 shape = RoundedCornerShape(16.dp),
             )
             IconButton(

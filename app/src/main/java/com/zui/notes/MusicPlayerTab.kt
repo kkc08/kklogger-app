@@ -15,12 +15,16 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.MusicNote
@@ -56,6 +60,26 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.security.MessageDigest
+import org.json.JSONArray
+import org.json.JSONObject
+
+private data class MusicPlaylist(val name: String, val trackIds: List<String>)
+private fun loadMusicPlaylists(context: Context): List<MusicPlaylist> = runCatching {
+    val array = context.getSharedPreferences("music_playlists", Context.MODE_PRIVATE).getString("items", "[]")
+        ?.let(::JSONArray) ?: JSONArray()
+    (0 until array.length()).mapNotNull { index ->
+        val item = array.optJSONObject(index) ?: return@mapNotNull null
+        val ids = item.optJSONArray("tracks") ?: JSONArray()
+        MusicPlaylist(item.optString("name").take(80), (0 until ids.length()).map { ids.optString(it) }.filter { it.isNotBlank() })
+    }.filter { it.name.isNotBlank() }
+}.getOrDefault(emptyList())
+private fun saveMusicPlaylists(context: Context, playlists: List<MusicPlaylist>) {
+    val array = JSONArray()
+    playlists.forEach { playlist ->
+        array.put(JSONObject().put("name", playlist.name.take(80)).put("tracks", JSONArray(playlist.trackIds.distinct())))
+    }
+    check(context.getSharedPreferences("music_playlists", Context.MODE_PRIVATE).edit().putString("items", array.toString()).commit())
+}
 
 @Composable
 internal fun MusicPlayerTab(db: NotesDb, online: OnlineSession?, syncStatus: String?) {
@@ -69,6 +93,12 @@ internal fun MusicPlayerTab(db: NotesDb, online: OnlineSession?, syncStatus: Str
     var openTrackResults by remember { mutableStateOf<List<WikimediaAudioResult>>(emptyList()) }
     var searching by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("") }
+    var musicSection by remember { mutableStateOf("Playlists") }
+    var playlists by remember(context) { mutableStateOf(loadMusicPlaylists(context)) }
+    var selectedPlaylist by remember { mutableStateOf<String?>(null) }
+    var randomPlaylistName by remember { mutableStateOf("") }
+    var newPlaylistName by remember { mutableStateOf("") }
+    var djBusy by remember { mutableStateOf(false) }
     var pendingPlayback by remember { mutableStateOf<(() -> Unit)?>(null) }
     val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         pendingPlayback?.invoke()
@@ -167,70 +197,103 @@ internal fun MusicPlayerTab(db: NotesDb, online: OnlineSession?, syncStatus: Str
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Icon(Icons.Default.MusicNote, contentDescription = null)
                     Column(Modifier.weight(1f)) {
-                        Text("On-device music", style = MaterialTheme.typography.titleLarge)
-                        Text("Search, downloads, and playback run from this phone.", style = MaterialTheme.typography.bodySmall)
+                        Text("Your music", style = MaterialTheme.typography.titleLarge)
+                        Text("Playlists and playback stay on this device.", style = MaterialTheme.typography.bodySmall)
                     }
                     if (online != null) Icon(Icons.Default.CloudSync, contentDescription = "Metadata syncs online")
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
-                        selected = searchSource == "Deezer previews",
-                        onClick = { searchSource = "Deezer previews" },
-                        label = { Text("Deezer previews") },
-                    )
-                    FilterChip(
-                        selected = searchSource == "Open-license tracks",
-                        onClick = { searchSource = "Open-license tracks" },
-                        label = { Text("Open-license tracks") },
-                    )
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("Playlists", "Internet songs", "Random playlists").forEach { section ->
+                        FilterChip(selected = musicSection == section, onClick = { musicSection = section }, label = { Text(section) })
+                    }
                 }
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text("Search songs or artists") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Button(onClick = {
-                        if (query.isBlank()) return@Button
-                        searching = true
-                        status = if (searchSource == "Deezer previews") "Searching Deezer…" else "Searching open-license audio…"
-                        scope.launch {
-                            try {
-                                if (searchSource == "Deezer previews") {
-                                    searchResults = searchDeezerTracks(query)
-                                    openTrackResults = emptyList()
-                                    status = if (searchResults.isEmpty()) "No preview tracks found." else "${searchResults.size} preview tracks found."
-                                } else {
-                                    openTrackResults = searchWikimediaAudio(query)
-                                    searchResults = emptyList()
-                                    status = if (openTrackResults.isEmpty()) "No downloadable open-license tracks found." else "${openTrackResults.size} full-track downloads available."
-                                }
-                            } catch (e: Exception) {
-                                status = e.message ?: "Music search failed."
-                            } finally {
-                                searching = false
+                if (musicSection == "Playlists") {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(value = newPlaylistName, onValueChange = { newPlaylistName = it.take(80) }, modifier = Modifier.weight(1f), singleLine = true, label = { Text("New playlist") }, shape = RoundedCornerShape(14.dp))
+                        IconButton(onClick = {
+                            val name = newPlaylistName.trim()
+                            if (name.isNotEmpty() && playlists.none { it.name.equals(name, true) }) {
+                                playlists = playlists + MusicPlaylist(name, emptyList())
+                                saveMusicPlaylists(context, playlists)
+                                selectedPlaylist = name
+                                newPlaylistName = ""
                             }
+                        }, enabled = newPlaylistName.isNotBlank()) { Icon(Icons.Default.Add, contentDescription = "Create playlist") }
+                        if (online != null) IconButton(onClick = {
+                            if (djBusy) return@IconButton
+                            djBusy = true
+                            status = "AI DJ is curating your on-device library…"
+                            scope.launch {
+                                try {
+                                    val secretStore = PhoneAiKeys(context)
+                                    val keyList = request("/keys", token = online.token).getJSONArray("keys")
+                                    val key = (0 until keyList.length()).map { keyList.getJSONObject(it) }.firstNotNullOfOrNull { item ->
+                                        val id = item.optString("id")
+                                        val provider = item.optString("provider")
+                                        val secret = runCatching { secretStore.get(online.id, id) }.getOrNull()
+                                        if (secret.isNullOrBlank() || provider !in setOf("openrouter", "nvidia")) null else Triple(provider, secret, item.optString("model"))
+                                    } ?: error("Add an OpenRouter or NVIDIA key in AI settings first.")
+                                    val pool = tracks.filter { !it.localUri.isNullOrBlank() }.take(80)
+                                    check(pool.isNotEmpty()) { "Add local audio before asking AI DJ to curate a playlist." }
+                                    val catalog = JSONArray().apply { pool.forEach { put(JSONObject().put("id", it.id).put("title", it.title).put("artist", it.artist)) } }
+                                    val prompt = "Curate a coherent listening set of up to 20 tracks from this catalog. Return only the selected track IDs, one per line, exactly as given. Do not invent IDs. Catalog: $catalog"
+                                    val answer = phoneAiChat(key.first, key.second, key.third.ifBlank { if (key.first == "nvidia") "meta/llama-3.3-70b-instruct" else "openrouter/auto" }, JSONArray().put(JSONObject().put("role", "user").put("content", prompt)), false).text
+                                    val allowed = pool.associateBy { it.id }
+                                    val chosen = answer.lines().map { it.trim().removePrefix("-").trim().trim('`', '"') }.mapNotNull { allowed[it]?.id }.distinct().take(20)
+                                    check(chosen.isNotEmpty()) { "AI DJ returned no matching tracks. Try again or check the selected provider model." }
+                                    val name = "AI DJ · ${System.currentTimeMillis() % 100000}"
+                                    playlists = playlists + MusicPlaylist(name, chosen)
+                                    saveMusicPlaylists(context, playlists)
+                                    selectedPlaylist = name
+                                    status = "AI DJ made a $name playlist from your local tracks."
+                                } catch (e: Exception) { status = e.message ?: "AI DJ could not create a playlist." }
+                                finally { djBusy = false }
+                            }
+                        }, enabled = !djBusy) {
+                            if (djBusy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp) else Icon(Icons.Default.AutoAwesome, contentDescription = "AI DJ")
                         }
-                    }, enabled = !searching && query.isNotBlank()) {
-                        if (searching) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                        else Icon(Icons.Default.Search, contentDescription = null)
-                        Spacer(Modifier.width(6.dp))
-                        Text("Search")
                     }
-                    Button(onClick = { filePicker.launch(arrayOf("audio/*")) }) {
-                        Icon(Icons.Default.Add, contentDescription = null)
-                        Spacer(Modifier.width(6.dp))
-                        Text("Add local audio")
+                } else {
+                    if (musicSection == "Internet songs") Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(selected = searchSource == "Deezer previews", onClick = { searchSource = "Deezer previews" }, label = { Text("30-sec previews") })
+                        FilterChip(selected = searchSource == "Open-license tracks", onClick = { searchSource = "Open-license tracks" }, label = { Text("Open-license full tracks") })
                     }
+                    OutlinedTextField(value = query, onValueChange = { query = it }, modifier = Modifier.fillMaxWidth(), label = { Text(if (musicSection == "Random playlists") "Playlist mood or genre" else "Search songs or artists") }, singleLine = true, shape = RoundedCornerShape(14.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Button(onClick = {
+                            searching = true
+                            val randomQuery = if (musicSection == "Random playlists") listOf("jazz instrumental", "classical piano", "ambient electronic", "folk acoustic", "nature sounds").random() else ""
+                            val requestQuery = if (musicSection == "Random playlists") (query.trim().ifBlank { randomQuery } + " ${listOf("music", "instrumental", "live", "acoustic").random()}") else query.trim()
+                            if (requestQuery.isBlank()) { searching = false; return@Button }
+                            if (musicSection == "Random playlists") {
+                                val name = "Discovery · ${requestQuery.take(40)}"
+                                if (playlists.none { it.name == name }) { playlists = playlists + MusicPlaylist(name, emptyList()); saveMusicPlaylists(context, playlists) }
+                                randomPlaylistName = name
+                                selectedPlaylist = name
+                            }
+                            status = if (musicSection == "Random playlists") "Discovering an open-license mix for $requestQuery…" else "Searching ${if (searchSource == "Deezer previews") "Deezer previews" else "open-license audio"}…"
+                            scope.launch {
+                                try {
+                                    if (musicSection == "Random playlists" || searchSource == "Open-license tracks") {
+                                        openTrackResults = searchWikimediaAudio(requestQuery); searchResults = emptyList()
+                                        status = if (openTrackResults.isEmpty()) "No matching open-license tracks found. Try another mood." else "Found ${openTrackResults.size} open-license tracks. Save individual tracks on this phone to build a playlist."
+                                    } else {
+                                        searchResults = searchDeezerTracks(requestQuery); openTrackResults = emptyList()
+                                        status = if (searchResults.isEmpty()) "No preview tracks found." else "${searchResults.size} preview tracks found."
+                                    }
+                                } catch (e: Exception) { status = e.message ?: "Music search failed." }
+                                finally { searching = false }
+                            }
+                        }, enabled = !searching && (query.isNotBlank() || musicSection == "Random playlists")) {
+                            if (searching) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp) else Icon(Icons.Default.Search, contentDescription = null)
+                            Spacer(Modifier.width(6.dp)); Text(if (musicSection == "Random playlists") "Surprise me" else "Search")
+                        }
+                        if (musicSection == "Internet songs") Button(onClick = { filePicker.launch(arrayOf("audio/*")) }) {
+                            Icon(Icons.Default.Add, contentDescription = null); Spacer(Modifier.width(6.dp)); Text("Add local audio")
+                        }
+                    }
+                    Text("Audio is played or saved on this phone. Notepad sync sends metadata and license attribution only; Internet availability and rights depend on each source.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                Text(
-                    "Deezer offers 30-second previews. Open-license full tracks can be downloaded from Wikimedia Commons. Audio stays on this device; only metadata and license attribution sync.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
             }
         }
 
@@ -271,7 +334,39 @@ internal fun MusicPlayerTab(db: NotesDb, online: OnlineSession?, syncStatus: Str
         }
 
         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 20.dp)) {
-            if (searchResults.isNotEmpty()) {
+            if (musicSection == "Playlists") {
+                item { Text("YOUR PLAYLISTS · ${playlists.size}", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                if (playlists.isEmpty()) item {
+                    Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(16.dp)) {
+                        Text("Create a playlist, then choose it and tap the playlist icon beside a local track. AI DJ can curate one from your saved AI key.", Modifier.fillMaxWidth().padding(16.dp))
+                    }
+                }
+                items(playlists, key = { "playlist-${it.name}" }) { playlist ->
+                    val isSelected = selectedPlaylist == playlist.name
+                    Card(onClick = { selectedPlaylist = if (isSelected) null else playlist.name }) {
+                        Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Icon(Icons.Default.MusicNote, contentDescription = null)
+                            Column(Modifier.weight(1f)) {
+                                Text(playlist.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("${playlist.trackIds.size} tracks · stored only on this device", style = MaterialTheme.typography.bodySmall)
+                            }
+                            IconButton(onClick = {
+                                val playable = playlist.trackIds.mapNotNull { id -> tracks.firstOrNull { it.id == id && !it.localUri.isNullOrBlank() } }
+                                if (playable.isEmpty()) status = "Add playable tracks to this playlist first."
+                                else {
+                                    val queue = playable.map { track -> MusicPlaybackItem(track.id, track.title, track.artist, track.localUri.orEmpty(), track.durationMs) }
+                                    runWithNotificationPermission {
+                                        service?.let { startServiceIfNeeded(); it.playQueue(queue, 0) } ?: run { status = "Player is still starting; try again." }
+                                    }
+                                }
+                            }) { Icon(Icons.Default.PlayArrow, contentDescription = "Play ${playlist.name}") }
+                        }
+                    }
+                }
+                val selected = playlists.firstOrNull { it.name == selectedPlaylist }
+                item { Text(if (selected == null) "ON-DEVICE LIBRARY · ${tracks.count { !it.localUri.isNullOrBlank() }}" else "${selected.name.uppercase()} · ${selected.trackIds.size} TRACKS", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            }
+            if (musicSection != "Playlists" && searchResults.isNotEmpty()) {
                 item { Text("DEEZER PREVIEWS · ${searchResults.size}", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                 items(searchResults, key = { "deezer-${it.id}" }) { result ->
                     val alreadySaved = tracks.any { it.id == "deezer-${result.id}" && !it.localUri.isNullOrBlank() }
@@ -310,7 +405,7 @@ internal fun MusicPlayerTab(db: NotesDb, online: OnlineSession?, syncStatus: Str
                     }
                 }
             }
-            if (openTrackResults.isNotEmpty()) {
+            if (musicSection != "Playlists" && openTrackResults.isNotEmpty()) {
                 item { Text("OPEN-LICENSE FULL TRACKS · ${openTrackResults.size}", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                 items(openTrackResults, key = { "commons-${it.pageId}" }) { result ->
                     val alreadySaved = tracks.any { it.id == "commons-${result.pageId}" && !it.localUri.isNullOrBlank() }
@@ -329,7 +424,11 @@ internal fun MusicPlayerTab(db: NotesDb, online: OnlineSession?, syncStatus: Str
                                         try {
                                             val track = downloadWikimediaAudio(context, result)
                                             db.musicTracks().put(track)
-                                            status = "Full track downloaded on this device. Attribution and license saved."
+                                            if (musicSection == "Random playlists" && randomPlaylistName.isNotBlank()) {
+                                                playlists = playlists.map { playlist -> if (playlist.name == randomPlaylistName && track.id !in playlist.trackIds) playlist.copy(trackIds = playlist.trackIds + track.id) else playlist }
+                                                saveMusicPlaylists(context, playlists)
+                                            }
+                                            status = if (musicSection == "Random playlists") "Saved on this device and added to $randomPlaylistName. Metadata only syncs to Notepad." else "Full track downloaded on this device. Attribution and license saved."
                                         } catch (e: Exception) {
                                             status = e.message ?: "Could not download this track."
                                         }
@@ -344,15 +443,15 @@ internal fun MusicPlayerTab(db: NotesDb, online: OnlineSession?, syncStatus: Str
                     }
                 }
             }
-            item { Text("ON-DEVICE LIBRARY · ${tracks.size}", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-            if (tracks.isEmpty()) {
+            if (musicSection == "Playlists") item { Text("ON-DEVICE LIBRARY · ${tracks.size}", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            if (musicSection == "Playlists" && tracks.isEmpty()) {
                 item {
                     Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(16.dp)) {
                         Text("Search for a preview or add audio from your device.", Modifier.fillMaxWidth().padding(16.dp))
                     }
                 }
             }
-            items(tracks, key = { "local-${it.id}" }) { track ->
+            if (musicSection == "Playlists") items(tracks, key = { "local-${it.id}" }) { track ->
                 val available = !track.localUri.isNullOrBlank()
                 Card(modifier = Modifier.fillMaxWidth().clickable { playLocalTrack(track) }) {
                     Row(
@@ -374,6 +473,18 @@ internal fun MusicPlayerTab(db: NotesDb, online: OnlineSession?, syncStatus: Str
                             }
                         }
                         Text(formatMusicTime(track.durationMs), style = MaterialTheme.typography.labelSmall)
+                        IconButton(onClick = {
+                            val targetName = selectedPlaylist ?: playlists.firstOrNull()?.name
+                            if (targetName == null) status = "Create a playlist first."
+                            else {
+                                playlists = playlists.map { playlist ->
+                                    if (playlist.name == targetName && track.id !in playlist.trackIds) playlist.copy(trackIds = playlist.trackIds + track.id) else playlist
+                                }
+                                saveMusicPlaylists(context, playlists)
+                                selectedPlaylist = targetName
+                                status = "Added ${track.title} to $targetName."
+                            }
+                        }, enabled = playlists.isNotEmpty()) { Icon(Icons.Default.PlaylistAdd, contentDescription = "Add ${track.title} to selected playlist") }
                         IconButton(onClick = { playLocalTrack(track) }, enabled = available || service != null) {
                             Icon(Icons.Default.PlayArrow, contentDescription = "Play ${track.title}")
                         }
