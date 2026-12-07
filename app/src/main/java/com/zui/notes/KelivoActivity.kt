@@ -5,7 +5,7 @@ import android.content.Intent
 import android.util.Log
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
-import io.flutter.embedding.engine.plugins.FlutterPlugin
+import io.flutter.plugins.pathprovider.PathProviderPlugin
 import io.flutter.plugin.common.MethodChannel
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.CancellationException
@@ -75,14 +75,14 @@ class KelivoActivity : FlutterActivity() {
      */
     private fun ensurePathProviderRegistered(engine: FlutterEngine) {
         try {
-            val pluginClass = Class.forName(
-                "io.flutter.plugins.pathprovider.PathProviderPlugin",
-            ).asSubclass(FlutterPlugin::class.java)
-            // Reattach even when the class appears in the registry: this forces
-            // the generated Pigeon handler to bind to this engine's messenger.
+            // Keep a compile-time dependency as well as an explicit registration:
+            // this catches missing Android plugin packaging during the APK build,
+            // instead of silently shipping Dart code whose Pigeon channel has no
+            // native implementation.
+            val pluginClass = PathProviderPlugin::class.java
             val wasRegistered = engine.plugins.has(pluginClass)
             engine.plugins.remove(pluginClass)
-            engine.plugins.add(pluginClass.getDeclaredConstructor().newInstance())
+            engine.plugins.add(PathProviderPlugin())
             pathProviderRegistrationStatus =
                 "reattached; previously_registered=$wasRegistered; currently_registered=${engine.plugins.has(pluginClass)}"
             Log.i(TAG, "Path provider plugin $pathProviderRegistrationStatus")

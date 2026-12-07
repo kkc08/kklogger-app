@@ -28,3 +28,36 @@ if (!inklusFlutterInclude.isFile) {
     throw GradleException("Inklus Flutter module is not prepared. Run: bash scripts/prepare-inklus-module.sh")
 }
 apply(from = inklusFlutterInclude)
+
+// Flutter add-to-app does not always expose every generated plugin project to
+// the host app. The embedded Dart bundle still calls path_provider's Pigeon
+// API, so make its Android implementation an explicit host dependency.
+val flutterPluginMetadata = file("inklus_module/.flutter-plugins-dependencies")
+if (flutterPluginMetadata.isFile) {
+    @Suppress("UNCHECKED_CAST")
+    val pluginMetadata = groovy.json.JsonSlurper().parseText(
+        flutterPluginMetadata.readText(),
+    ) as? Map<String, Any?>
+    @Suppress("UNCHECKED_CAST")
+    val androidPlugins = (pluginMetadata?.get("plugins") as? Map<String, Any?>)
+        ?.get("android") as? List<Map<String, Any?>>
+    val pathProvider = androidPlugins?.firstOrNull {
+        it["name"] == "path_provider_android"
+    }
+    val pluginPath = pathProvider?.get("path") as? String
+    if (!pluginPath.isNullOrBlank()) {
+        if (findProject(":path_provider_android") == null) {
+            include(":path_provider_android")
+            project(":path_provider_android").projectDir =
+                file("$pluginPath/android")
+        }
+    } else {
+        throw GradleException(
+            "path_provider_android was not resolved by Flutter. Run flutter pub get in inklus_module.",
+        )
+    }
+} else {
+    throw GradleException(
+        "Flutter plugin metadata is missing. Run scripts/prepare-inklus-module.sh before Gradle configuration.",
+    )
+}
