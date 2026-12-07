@@ -54,7 +54,8 @@ for plugin_name in ("path_provider_android", "shared_preferences_android"):
         package_root = Path(unquote(parsed.path)).resolve()
     else:
         package_root = (package_config_path.parent / unquote(root_uri)).resolve()
-    if not (package_root / "android" / "build.gradle").is_file():
+    android_project = package_root / "android"
+    if not any((android_project / name).is_file() for name in ("build.gradle", "build.gradle.kts")):
         raise SystemExit(f"{plugin_name} Android project is missing: {package_root}")
 
     plugin = next(
