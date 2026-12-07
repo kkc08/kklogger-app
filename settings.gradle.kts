@@ -67,14 +67,3 @@ if (findProject(":path_provider_android") == null) {
     include(":path_provider_android")
     project(":path_provider_android").projectDir = pathProviderAndroidProject
 }
-// This plugin normally receives Flutter's Android SDK extension from Flutter's
-// plugin loader. Since the module plugin is added explicitly to the host graph,
-// provide the same compile SDK value before its build script is evaluated.
-gradle.beforeProject { candidate ->
-    if (candidate.path == ":path_provider_android") {
-        candidate.extensions.extraProperties.set(
-            "flutter",
-            mapOf("compileSdkVersion" to 36),
-        )
-    }
-}
