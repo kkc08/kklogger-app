@@ -14,6 +14,8 @@ import org.json.JSONArray
 
 /** Hosts the AGPL-3.0 Kelivo client in its own Flutter route. */
 class KelivoActivity : FlutterActivity() {
+    private var pathProviderRegistrationStatus = "not_attempted"
+
     override fun getDartEntrypointFunctionName(): String = "kelivoMain"
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -22,6 +24,8 @@ class KelivoActivity : FlutterActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
+                    "pathProviderRegistrationStatus" ->
+                        result.success(pathProviderRegistrationStatus)
                     "loadNotepadKeys" -> {
                         val accountId = intent.getStringExtra(EXTRA_ACCOUNT_ID)
                         val token = intent.getStringExtra(EXTRA_SESSION_TOKEN)
@@ -76,10 +80,15 @@ class KelivoActivity : FlutterActivity() {
             ).asSubclass(FlutterPlugin::class.java)
             // Reattach even when the class appears in the registry: this forces
             // the generated Pigeon handler to bind to this engine's messenger.
+            val wasRegistered = engine.plugins.has(pluginClass)
             engine.plugins.remove(pluginClass)
             engine.plugins.add(pluginClass.getDeclaredConstructor().newInstance())
-            Log.i(TAG, "Reattached path_provider_android to Kelivo FlutterEngine")
+            pathProviderRegistrationStatus =
+                "reattached; previously_registered=$wasRegistered; currently_registered=${engine.plugins.has(pluginClass)}"
+            Log.i(TAG, "Path provider plugin $pathProviderRegistrationStatus")
         } catch (error: Exception) {
+            pathProviderRegistrationStatus =
+                "failed:${error.javaClass.simpleName}:${error.message.orEmpty().take(120)}"
             Log.e(TAG, "Could not reattach path_provider_android", error)
         }
     }

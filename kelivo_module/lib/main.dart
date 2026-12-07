@@ -627,17 +627,29 @@ Future<void> main(List<String> arguments) async {
           await openApp(null);
         }
       } catch (error, stackTrace) {
+        var startupStep = safeStartup == null
+            ? (DesktopStartupService.isDesktop
+                ? 'desktop_initialization'
+                : 'mobile_startup')
+            : 'safe_launch';
+        try {
+          final nativeStatus = await const MethodChannel(
+            'com.zui.notes/kelivo',
+          ).invokeMethod<String>('pathProviderRegistrationStatus');
+          if (nativeStatus != null) {
+            startupStep = '$startupStep; path_provider_native=$nativeStatus';
+          }
+        } catch (probeError) {
+          startupStep =
+              '$startupStep; path_provider_probe=${probeError.runtimeType}';
+        }
         stderr.writeln('[KelivoStartup] $error\n$stackTrace');
         await _showStartupWindow();
         runApp(
           _RestoreFailureApp(
             report: StartupFailureReport.capture(
               stage: StartupFailureStage.databaseAdmission,
-              step: safeStartup == null
-                  ? (DesktopStartupService.isDesktop
-                      ? 'desktop_initialization'
-                      : 'mobile_startup')
-                  : 'safe_launch',
+              step: startupStep,
               error: error,
               stackTrace: stackTrace,
             ),
