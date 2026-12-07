@@ -24,6 +24,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.Download
@@ -54,6 +56,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
@@ -91,6 +94,9 @@ internal fun MusicPlayerTab(db: NotesDb, online: OnlineSession?, syncStatus: Str
     var searchSource by remember { mutableStateOf("Deezer previews") }
     var searchResults by remember { mutableStateOf<List<DeezerTrackResult>>(emptyList()) }
     var openTrackResults by remember { mutableStateOf<List<WikimediaAudioResult>>(emptyList()) }
+    var youtubeResults by remember { mutableStateOf<List<YouTubeMusicResult>>(emptyList()) }
+    val youtubeKeyStore = remember(context) { runCatching { YouTubeApiKeyStore(context) }.getOrNull() }
+    var youtubeKeyInput by remember(context) { mutableStateOf(runCatching { youtubeKeyStore?.get().orEmpty() }.getOrDefault("")) }
     var searching by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("") }
     var musicSection by remember { mutableStateOf("Playlists") }
@@ -257,6 +263,31 @@ internal fun MusicPlayerTab(db: NotesDb, online: OnlineSession?, syncStatus: Str
                     if (musicSection == "Internet songs") Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilterChip(selected = searchSource == "Deezer previews", onClick = { searchSource = "Deezer previews" }, label = { Text("30-sec previews") })
                         FilterChip(selected = searchSource == "Open-license tracks", onClick = { searchSource = "Open-license tracks" }, label = { Text("Open-license full tracks") })
+                        FilterChip(selected = searchSource == "YouTube Music", onClick = { searchSource = "YouTube Music" }, label = { Text("YouTube Music") })
+                    }
+                    if (musicSection == "Internet songs" && searchSource == "YouTube Music") {
+                        OutlinedTextField(
+                            value = youtubeKeyInput,
+                            onValueChange = { youtubeKeyInput = it.take(256) },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            label = { Text("YouTube Data API key") },
+                            supportingText = { Text("Official video search only. Get a key from Google Cloud Console with YouTube Data API v3 enabled; saved encrypted on this phone.") },
+                            visualTransformation = PasswordVisualTransformation(),
+                            shape = RoundedCornerShape(14.dp),
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Button(onClick = {
+                                try {
+                                    youtubeKeyStore?.save(youtubeKeyInput) ?: error("Secure key storage is unavailable on this device.")
+                                    status = "YouTube API key saved securely on this phone."
+                                } catch (e: Exception) { status = e.message ?: "Could not save the YouTube API key." }
+                            }, enabled = youtubeKeyInput.isNotBlank()) { Icon(Icons.Default.Check, contentDescription = null); Spacer(Modifier.width(6.dp)); Text("Save key") }
+                            Button(onClick = {
+                                try { youtubeKeyStore?.remove(); youtubeKeyInput = ""; status = "YouTube API key removed from this phone." }
+                                catch (e: Exception) { status = e.message ?: "Could not remove the YouTube API key." }
+                            }, enabled = youtubeKeyInput.isNotBlank()) { Icon(Icons.Default.Close, contentDescription = null); Spacer(Modifier.width(6.dp)); Text("Clear") }
+                        }
                     }
                     OutlinedTextField(value = query, onValueChange = { query = it }, modifier = Modifier.fillMaxWidth(), label = { Text(if (musicSection == "Random playlists") "Playlist mood or genre" else "Search songs or artists") }, singleLine = true, shape = RoundedCornerShape(14.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -271,14 +302,19 @@ internal fun MusicPlayerTab(db: NotesDb, online: OnlineSession?, syncStatus: Str
                                 randomPlaylistName = name
                                 selectedPlaylist = name
                             }
-                            status = if (musicSection == "Random playlists") "Discovering an open-license mix for $requestQuery…" else "Searching ${if (searchSource == "Deezer previews") "Deezer previews" else "open-license audio"}…"
+                            status = if (musicSection == "Random playlists") "Discovering an open-license mix for $requestQuery…" else "Searching ${when (searchSource) { "Deezer previews" -> "Deezer previews"; "YouTube Music" -> "YouTube music videos"; else -> "open-license audio" }}…"
                             scope.launch {
                                 try {
                                     if (musicSection == "Random playlists" || searchSource == "Open-license tracks") {
-                                        openTrackResults = searchWikimediaAudio(requestQuery); searchResults = emptyList()
+                                        openTrackResults = searchWikimediaAudio(requestQuery); searchResults = emptyList(); youtubeResults = emptyList()
                                         status = if (openTrackResults.isEmpty()) "No matching open-license tracks found. Try another mood." else "Found ${openTrackResults.size} open-license tracks. Save individual tracks on this phone to build a playlist."
+                                    } else if (searchSource == "YouTube Music") {
+                                        val key = youtubeKeyStore?.get().orEmpty()
+                                        check(key.isNotBlank()) { "Save your YouTube Data API key above before searching." }
+                                        youtubeResults = searchYouTubeMusic(requestQuery, key); searchResults = emptyList(); openTrackResults = emptyList()
+                                        status = if (youtubeResults.isEmpty()) "No YouTube music-category videos found." else "${youtubeResults.size} results. Tap one to open it in YouTube Music; playback happens there."
                                     } else {
-                                        searchResults = searchDeezerTracks(requestQuery); openTrackResults = emptyList()
+                                        searchResults = searchDeezerTracks(requestQuery); openTrackResults = emptyList(); youtubeResults = emptyList()
                                         status = if (searchResults.isEmpty()) "No preview tracks found." else "${searchResults.size} preview tracks found."
                                     }
                                 } catch (e: Exception) { status = e.message ?: "Music search failed." }
@@ -292,7 +328,7 @@ internal fun MusicPlayerTab(db: NotesDb, online: OnlineSession?, syncStatus: Str
                             Icon(Icons.Default.Add, contentDescription = null); Spacer(Modifier.width(6.dp)); Text("Add local audio")
                         }
                     }
-                    Text("Audio is played or saved on this phone. Notepad sync sends metadata and license attribution only; Internet availability and rights depend on each source.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(if (musicSection == "Internet songs" && searchSource == "YouTube Music") "YouTube has no supported public Music playback API. Search uses the official YouTube Data API; full playback opens the YouTube Music app or website. Search quota and Google API terms apply. Notepad never downloads or syncs that audio." else "Audio is played or saved on this phone. Notepad sync sends metadata and license attribution only; Internet availability and rights depend on each source.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }
@@ -365,6 +401,24 @@ internal fun MusicPlayerTab(db: NotesDb, online: OnlineSession?, syncStatus: Str
                 }
                 val selected = playlists.firstOrNull { it.name == selectedPlaylist }
                 item { Text(if (selected == null) "ON-DEVICE LIBRARY · ${tracks.count { !it.localUri.isNullOrBlank() }}" else "${selected.name.uppercase()} · ${selected.trackIds.size} TRACKS", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            }
+            if (musicSection != "Playlists" && youtubeResults.isNotEmpty()) {
+                item { Text("YOUTUBE MUSIC SEARCH · ${youtubeResults.size}", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                items(youtubeResults, key = { "youtube-${it.videoId}" }) { result ->
+                    Card(onClick = {
+                        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, youTubeMusicWatchUri(result.videoId))) }
+                            .onFailure { status = "Could not open YouTube Music. Check that a browser or YouTube Music app is installed." }
+                    }) {
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Icon(Icons.Default.MusicNote, contentDescription = null)
+                            Column(Modifier.weight(1f)) {
+                                Text(result.title, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
+                                Text(result.channel, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
+                            }
+                            Icon(Icons.Default.PlayArrow, contentDescription = "Open in YouTube Music")
+                        }
+                    }
+                }
             }
             if (musicSection != "Playlists" && searchResults.isNotEmpty()) {
                 item { Text("DEEZER PREVIEWS · ${searchResults.size}", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant) }
