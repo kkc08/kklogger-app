@@ -55,8 +55,17 @@ for plugin_name in ("path_provider_android", "shared_preferences_android"):
     else:
         package_root = (package_config_path.parent / unquote(root_uri)).resolve()
     android_project = package_root / "android"
+    gradle_kotlin = android_project / "build.gradle.kts"
     if not any((android_project / name).is_file() for name in ("build.gradle", "build.gradle.kts")):
         raise SystemExit(f"{plugin_name} Android project is missing: {package_root}")
+    if plugin_name == "shared_preferences_android" and gradle_kotlin.is_file():
+        # This plugin's Kotlin DSL script cannot see Flutter's dynamically-added
+        # `flutter` extension during script compilation. Pin it to the host SDK.
+        gradle_script = gradle_kotlin.read_text()
+        patched_script = gradle_script.replace("flutter.compileSdkVersion", "36")
+        if patched_script != gradle_script:
+            gradle_kotlin.write_text(patched_script)
+            print("Patched shared_preferences_android Kotlin DSL compile SDK to host API 36")
 
     plugin = next(
         (item for item in android_plugins if item.get("name") == plugin_name),
