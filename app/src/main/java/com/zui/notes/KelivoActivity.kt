@@ -14,18 +14,29 @@ import org.json.JSONArray
 
 /** Hosts the AGPL-3.0 Kelivo client in its own Flutter route. */
 class KelivoActivity : FlutterActivity() {
-    private var pathProviderRegistrationStatus = "not_attempted"
+    private val nativePluginRegistrationStatuses = linkedMapOf<String, String>()
 
     override fun getDartEntrypointFunctionName(): String = "kelivoMain"
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        ensurePathProviderRegistered(flutterEngine)
+        ensureFlutterPluginRegistered(
+            flutterEngine,
+            "path_provider_android",
+            "io.flutter.plugins.pathprovider.PathProviderPlugin",
+        )
+        ensureFlutterPluginRegistered(
+            flutterEngine,
+            "shared_preferences_android",
+            "io.flutter.plugins.sharedpreferences.SharedPreferencesPlugin",
+        )
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "pathProviderRegistrationStatus" ->
-                        result.success(pathProviderRegistrationStatus)
+                        result.success(nativePluginRegistrationStatuses.entries.joinToString("; ") {
+                            "${it.key}=${it.value}"
+                        })
                     "loadNotepadKeys" -> {
                         val accountId = intent.getStringExtra(EXTRA_ACCOUNT_ID)
                         val token = intent.getStringExtra(EXTRA_SESSION_TOKEN)
@@ -67,29 +78,27 @@ class KelivoActivity : FlutterActivity() {
             }
     }
 
-    /**
-     * The generated registrant can leave this plugin listed but its Pigeon
-     * handler is not connected to the embedded engine's messenger. Reattach it
-     * explicitly so PathProviderApi.setUp runs on this exact engine before
-     * Kelivo makes its first app-directory lookup.
-     */
-    private fun ensurePathProviderRegistered(engine: FlutterEngine) {
+    /** Ensure Pigeon handlers are attached to this exact engine's messenger. */
+    private fun ensureFlutterPluginRegistered(
+        engine: FlutterEngine,
+        pluginName: String,
+        implementationClass: String,
+    ) {
         try {
-            val pluginClass = Class.forName(
-                "io.flutter.plugins.pathprovider.PathProviderPlugin",
-            ).asSubclass(FlutterPlugin::class.java)
-            // Reattach even when the class appears in the registry: this forces
-            // the generated Pigeon handler to bind to this engine's messenger.
+            val pluginClass = Class.forName(implementationClass)
+                .asSubclass(FlutterPlugin::class.java)
             val wasRegistered = engine.plugins.has(pluginClass)
             engine.plugins.remove(pluginClass)
             engine.plugins.add(pluginClass.getDeclaredConstructor().newInstance())
-            pathProviderRegistrationStatus =
+            val status =
                 "reattached; previously_registered=$wasRegistered; currently_registered=${engine.plugins.has(pluginClass)}"
-            Log.i(TAG, "Path provider plugin $pathProviderRegistrationStatus")
+            nativePluginRegistrationStatuses[pluginName] = status
+            Log.i(TAG, "$pluginName plugin $status")
         } catch (error: Exception) {
-            pathProviderRegistrationStatus =
+            val status =
                 "failed:${error.javaClass.simpleName}:${error.message.orEmpty().take(120)}"
-            Log.e(TAG, "Could not reattach path_provider_android", error)
+            nativePluginRegistrationStatuses[pluginName] = status
+            Log.e(TAG, "Could not register $pluginName", error)
         }
     }
 
