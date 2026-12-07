@@ -31,33 +31,39 @@ apply(from = inklusFlutterInclude)
 
 // Flutter add-to-app does not always expose every generated plugin project to
 // the host app. The embedded Dart bundle still calls path_provider's Pigeon
-// API, so make its Android implementation an explicit host dependency.
-val flutterPluginMetadata = file("inklus_module/.flutter-plugins-dependencies")
-if (flutterPluginMetadata.isFile) {
-    @Suppress("UNCHECKED_CAST")
-    val pluginMetadata = groovy.json.JsonSlurper().parseText(
-        flutterPluginMetadata.readText(),
-    ) as? Map<String, Any?>
-    @Suppress("UNCHECKED_CAST")
-    val androidPlugins = (pluginMetadata?.get("plugins") as? Map<String, Any?>)
-        ?.get("android") as? List<Map<String, Any?>>
-    val pathProvider = androidPlugins?.firstOrNull {
-        it["name"] == "path_provider_android"
-    }
-    val pluginPath = pathProvider?.get("path") as? String
-    if (!pluginPath.isNullOrBlank()) {
-        if (findProject(":path_provider_android") == null) {
-            include(":path_provider_android")
-            project(":path_provider_android").projectDir =
-                file("$pluginPath/android")
-        }
-    } else {
-        throw GradleException(
-            "path_provider_android was not resolved by Flutter. Run flutter pub get in inklus_module.",
-        )
-    }
-} else {
+// API, so make its Android implementation an explicit host dependency. Resolve
+// the package from pub's package_config (the stable output of `flutter pub get`)
+// rather than relying on the optional legacy .flutter-plugins file.
+val pubPackageConfig = file("inklus_module/.dart_tool/package_config.json")
+if (!pubPackageConfig.isFile) {
     throw GradleException(
-        "Flutter plugin metadata is missing. Run scripts/prepare-inklus-module.sh before Gradle configuration.",
+        "Flutter package metadata is missing. Run scripts/prepare-inklus-module.sh before Gradle configuration.",
     )
+}
+@Suppress("UNCHECKED_CAST")
+val packageConfig = groovy.json.JsonSlurper().parseText(
+    pubPackageConfig.readText(),
+) as? Map<String, Any?>
+@Suppress("UNCHECKED_CAST")
+val packages = packageConfig?.get("packages") as? List<Map<String, Any?>>
+val pathProviderPackage = packages?.firstOrNull {
+    it["name"] == "path_provider_android"
+}
+val pathProviderRoot = pathProviderPackage?.get("rootUri") as? String
+if (pathProviderRoot.isNullOrBlank()) {
+    throw GradleException(
+        "path_provider_android was not resolved by Flutter. Check inklus_module/pubspec.yaml and run flutter pub get.",
+    )
+}
+val pathProviderAndroidProject = file(
+    pubPackageConfig.toURI().resolve(pathProviderRoot),
+).resolve("android")
+if (!pathProviderAndroidProject.isDirectory) {
+    throw GradleException(
+        "path_provider_android Android project was not found at $pathProviderAndroidProject.",
+    )
+}
+if (findProject(":path_provider_android") == null) {
+    include(":path_provider_android")
+    project(":path_provider_android").projectDir = pathProviderAndroidProject
 }
