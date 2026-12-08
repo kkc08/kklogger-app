@@ -25,6 +25,7 @@ internal data class MusicPlaybackItem(
     val artist: String,
     val uri: String,
     val durationMs: Long,
+    val headers: Map<String, String> = emptyMap(),
 )
 
 class MusicPlaybackService : Service() {
@@ -198,7 +199,8 @@ class MusicPlaybackService : Service() {
                 true
             }
             if (item.uri.startsWith("https://", ignoreCase = true)) {
-                nextPlayer.setDataSource(item.uri)
+                if (item.headers.isEmpty()) nextPlayer.setDataSource(item.uri)
+                else nextPlayer.setDataSource(this, Uri.parse(item.uri), item.headers)
             } else {
                 nextPlayer.setDataSource(this, Uri.parse(item.uri))
             }

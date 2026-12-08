@@ -94,6 +94,8 @@ internal fun MusicPlayerTab(db: NotesDb, online: OnlineSession?, syncStatus: Str
     var searchSource by remember { mutableStateOf("Deezer previews") }
     var searchResults by remember { mutableStateOf<List<DeezerTrackResult>>(emptyList()) }
     var openTrackResults by remember { mutableStateOf<List<WikimediaAudioResult>>(emptyList()) }
+    var kikusanResults by remember { mutableStateOf<List<KikusanTrack>>(emptyList()) }
+    var downloadingKikusanId by remember { mutableStateOf<String?>(null) }
     var youtubeResults by remember { mutableStateOf<List<YouTubeMusicResult>>(emptyList()) }
     val youtubeKeyStore = remember(context) { runCatching { YouTubeApiKeyStore(context) }.getOrNull() }
     var youtubeKeyInput by remember(context) { mutableStateOf(runCatching { youtubeKeyStore?.get().orEmpty() }.getOrDefault("")) }
@@ -264,6 +266,7 @@ internal fun MusicPlayerTab(db: NotesDb, online: OnlineSession?, syncStatus: Str
                         FilterChip(selected = searchSource == "Deezer previews", onClick = { searchSource = "Deezer previews" }, label = { Text("30-sec previews") })
                         FilterChip(selected = searchSource == "Open-license tracks", onClick = { searchSource = "Open-license tracks" }, label = { Text("Open-license full tracks") })
                         FilterChip(selected = searchSource == "YouTube Music", onClick = { searchSource = "YouTube Music" }, label = { Text("YouTube Music") })
+                        FilterChip(selected = searchSource == "Kikusan YT Music", onClick = { searchSource = "Kikusan YT Music" }, label = { Text("Kikusan · YouTube Music") })
                     }
                     if (musicSection == "Internet songs" && searchSource == "YouTube Music") {
                         OutlinedTextField(
@@ -302,10 +305,18 @@ internal fun MusicPlayerTab(db: NotesDb, online: OnlineSession?, syncStatus: Str
                                 randomPlaylistName = name
                                 selectedPlaylist = name
                             }
-                            status = if (musicSection == "Random playlists") "Discovering an open-license mix for $requestQuery…" else "Searching ${when (searchSource) { "Deezer previews" -> "Deezer previews"; "YouTube Music" -> "YouTube music videos"; else -> "open-license audio" }}…"
+                            status = if (musicSection == "Random playlists") "Discovering an open-license mix for $requestQuery…" else "Searching ${when (searchSource) { "Deezer previews" -> "Deezer previews"; "YouTube Music" -> "YouTube music videos"; "Kikusan YT Music" -> "your Kikusan music host"; else -> "open-license audio" }}…"
                             scope.launch {
                                 try {
-                                    if (musicSection == "Random playlists" || searchSource == "Open-license tracks") {
+                                    kikusanResults = emptyList()
+                                    if (musicSection == "Internet songs" && searchSource == "Kikusan YT Music") {
+                                        val baseUrl = savedKikusanBaseUrl(context) ?: error("Set your HTTPS Kikusan URL and reverse-proxy credentials in Settings first.")
+                                        kikusanResults = searchKikusan(context, baseUrl, requestQuery)
+                                        searchResults = emptyList()
+                                        openTrackResults = emptyList()
+                                        youtubeResults = emptyList()
+                                        status = if (kikusanResults.isEmpty()) "No Kikusan YouTube Music results found." else "${kikusanResults.size} results. Playback streams from Kikusan; queued downloads stay on that host."
+                                    } else if (musicSection == "Random playlists" || searchSource == "Open-license tracks") {
                                         openTrackResults = searchWikimediaAudio(requestQuery); searchResults = emptyList(); youtubeResults = emptyList()
                                         status = if (openTrackResults.isEmpty()) "No matching open-license tracks found. Try another mood." else "Found ${openTrackResults.size} open-license tracks. Save individual tracks on this phone to build a playlist."
                                     } else if (searchSource == "YouTube Music") {
@@ -328,7 +339,15 @@ internal fun MusicPlayerTab(db: NotesDb, online: OnlineSession?, syncStatus: Str
                             Icon(Icons.Default.Add, contentDescription = null); Spacer(Modifier.width(6.dp)); Text("Add local audio")
                         }
                     }
-                    Text(if (musicSection == "Internet songs" && searchSource == "YouTube Music") "YouTube has no supported public Music playback API. Search uses the official YouTube Data API; full playback opens the YouTube Music app or website. Search quota and Google API terms apply. Notepad never downloads or syncs that audio." else "Audio is played or saved on this phone. Notepad sync sends metadata and license attribution only; Internet availability and rights depend on each source.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        when {
+                            musicSection == "Internet songs" && searchSource == "Kikusan YT Music" -> "Kikusan runs separately from Notepad. Search and preview use its authenticated HTTPS API; queued downloads are stored on that host only. Configure the gateway credentials in Settings."
+                            musicSection == "Internet songs" && searchSource == "YouTube Music" -> "YouTube has no supported public Music playback API. Search uses the official YouTube Data API; full playback opens the YouTube Music app or website. Search quota and Google API terms apply. Notepad never downloads or syncs that audio."
+                            else -> "Audio is played or saved on this phone. Notepad sync sends metadata and license attribution only; Internet availability and rights depend on each source."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
         }
@@ -401,6 +420,53 @@ internal fun MusicPlayerTab(db: NotesDb, online: OnlineSession?, syncStatus: Str
                 }
                 val selected = playlists.firstOrNull { it.name == selectedPlaylist }
                 item { Text(if (selected == null) "ON-DEVICE LIBRARY · ${tracks.count { !it.localUri.isNullOrBlank() }}" else "${selected.name.uppercase()} · ${selected.trackIds.size} TRACKS", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            }
+            if (musicSection == "Internet songs" && kikusanResults.isNotEmpty()) {
+                item { Text("KIKUSAN · YOUTUBE MUSIC · ${kikusanResults.size}", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                items(kikusanResults, key = { "kikusan-${it.videoId}" }) { track ->
+                    Card {
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Icon(Icons.Default.MusicNote, contentDescription = null)
+                            Column(Modifier.weight(1f)) {
+                                Text(track.title, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Text(listOf(track.artist, track.album, track.duration).filter { it.isNotBlank() }.joinToString(" · "), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
+                            }
+                            IconButton(onClick = {
+                                try {
+                                    val base = savedKikusanBaseUrl(context) ?: error("Save the Kikusan URL and gateway credentials in Settings first.")
+                                    runWithNotificationPermission {
+                                        service?.let {
+                                            startServiceIfNeeded()
+                                            it.playQueue(listOf(MusicPlaybackItem("kikusan-${track.videoId}", track.title, track.artist, kikusanPreviewUrl(base, track.videoId), parseKikusanDurationMs(track.duration), kikusanPlaybackHeaders(context))), 0)
+                                        } ?: run { status = "Player is still starting; try again in a moment." }
+                                    }
+                                } catch (e: Exception) { status = e.message ?: "Could not play this Kikusan stream." }
+                            }) { Icon(Icons.Default.PlayArrow, contentDescription = "Stream from Kikusan") }
+                            IconButton(onClick = {
+                                if (downloadingKikusanId != null) return@IconButton
+                                downloadingKikusanId = track.videoId
+                                scope.launch {
+                                    try {
+                                        val base = savedKikusanBaseUrl(context) ?: error("Save the Kikusan URL and gateway credentials in Settings first.")
+                                        val jobId = queueDownloadToKikusan(context, base, track)
+                                        status = "Queued on Kikusan (job ${jobId.take(8)}…). Waiting for its single download worker…"
+                                        waitForKikusanQueueJob(context, base, jobId) { job ->
+                                            status = when (job.state) {
+                                                "downloading" -> "Kikusan is downloading ${job.progress.toInt().coerceIn(0, 100)}%…"
+                                                else -> "Kikusan download is queued…"
+                                            }
+                                        }
+                                        status = "Download completed on your Kikusan music host. Audio was not sent to the Notepad server or saved by Notepad."
+                                    } catch (e: Exception) { status = e.message ?: "Kikusan download failed." }
+                                    finally { downloadingKikusanId = null }
+                                }
+                            }, enabled = downloadingKikusanId == null) {
+                                if (downloadingKikusanId == track.videoId) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                                else Icon(Icons.Default.Download, contentDescription = "Queue download on Kikusan host")
+                            }
+                        }
+                    }
+                }
             }
             if (musicSection != "Playlists" && youtubeResults.isNotEmpty()) {
                 item { Text("YOUTUBE MUSIC SEARCH · ${youtubeResults.size}", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant) }
