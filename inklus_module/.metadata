@@ -1,0 +1,7 @@
+# This file tracks properties of the Flutter module.
+# Generated Flutter platform wrappers are local build artifacts.
+version:
+  revision: unknown
+  channel: stable
+
+project_type: module

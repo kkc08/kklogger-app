@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- Twig supports user-configured FTP/HTTP/WebDAV/S3 endpoints, which often live on local networks without TLS. -->
+    <base-config cleartextTrafficPermitted="true" />
+    <!-- Retained for the phone's own Termux SearXNG instance; the base rule is needed for user-selected file servers. -->
+    <domain-config cleartextTrafficPermitted="true">
+        <domain>127.0.0.1</domain>
+    </domain-config>
+</network-security-config>

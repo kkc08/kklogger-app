@@ -1,0 +1,12 @@
+<!--
+  "Sharing on". Deliberately uses a **different silhouette** from the off state (solid fan
+  vs three thin arcs) rather than the same shape in a different color: action strip icons
+  are only 20dp, so hue alone is invisible in peripheral vision — only a different outline
+  is recognizable.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="@android:color/black"
+        android:pathData="M12,21.2L0.9,8.3C4,5.5 7.8,3.9 12,3.9c4.2,0 8,1.6 11.1,4.4L12,21.2z" />
+</vector>

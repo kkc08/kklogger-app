@@ -1,0 +1,332 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#000000">
+
+    <SurfaceView
+        android:id="@+id/surface"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center" />
+
+    <!-- Bitmap subtitle (PGS etc.) overlay, fills the screen, internally maps coordinates against the video display rectangle -->
+    <com.twig.app.ui.BitmapCueView
+        android:id="@+id/pgs_view"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent" />
+
+    <!-- Audio mode: icon + filename -->
+    <LinearLayout
+        android:id="@+id/audio_info"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center"
+        android:orientation="vertical"
+        android:gravity="center"
+        android:visibility="gone">
+
+        <ImageView
+            android:layout_width="96dp"
+            android:layout_height="96dp"
+            android:src="@drawable/ic_audio"
+            android:tint="@color/accent"
+            android:contentDescription="@null" />
+
+        <TextView
+            android:id="@+id/audio_name"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:textColor="@color/white"
+            android:textSize="15sp" />
+    </LinearLayout>
+
+    <!-- External / embedded subtitles -->
+    <TextView
+        android:id="@+id/tv_subtitle"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|center_horizontal"
+        android:layout_marginStart="16dp"
+        android:layout_marginEnd="16dp"
+        android:layout_marginBottom="8dp"
+        android:gravity="center"
+        android:shadowColor="#FF000000"
+        android:shadowDx="1"
+        android:shadowDy="1"
+        android:shadowRadius="4"
+        android:textColor="@color/white"
+        android:textSize="24sp"
+        android:visibility="gone" />
+
+    <!-- Long-press speed-up hint: top, no background; text shadow keeps it readable over bright frames.
+         The fast-forward glyph is set programmatically (MediaPlayerActivity.fastForwardIcon) rather
+         than via drawableEnd — a compound drawable never picks up the shadow* attrs below. -->
+    <TextView
+        android:id="@+id/tv_speed"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|center_horizontal"
+        android:layout_marginTop="28dp"
+        android:drawablePadding="6dp"
+        android:gravity="center_vertical"
+        android:includeFontPadding="false"
+        android:shadowColor="#CC000000"
+        android:shadowDx="1"
+        android:shadowDy="1"
+        android:shadowRadius="4"
+        android:textColor="@color/white"
+        android:textSize="16sp"
+        android:visibility="gone" />
+
+    <!-- Gesture feedback (progress / brightness / volume) -->
+    <TextView
+        android:id="@+id/tv_gesture"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center"
+        android:background="@drawable/bg_overlay"
+        android:paddingStart="20dp"
+        android:paddingEnd="20dp"
+        android:paddingTop="10dp"
+        android:paddingBottom="10dp"
+        android:textColor="@color/white"
+        android:textSize="16sp"
+        android:visibility="gone" />
+
+    <ProgressBar
+        android:id="@+id/loading"
+        style="?android:attr/progressBarStyle"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center" />
+
+    <androidx.appcompat.widget.Toolbar
+        android:id="@+id/toolbar"
+        android:layout_width="match_parent"
+        android:layout_height="?attr/actionBarSize"
+        android:layout_gravity="top"
+        android:background="#88000000"
+        app:titleTextColor="@color/white"
+        app:navigationIcon="@drawable/ic_up" />
+
+    <ImageButton
+        android:id="@+id/btn_loop"
+        android:layout_width="48dp"
+        android:layout_height="48dp"
+        android:layout_gravity="top|end"
+        android:layout_marginTop="64dp"
+        android:layout_marginEnd="12dp"
+        android:background="?attr/selectableItemBackgroundBorderless"
+        android:padding="12dp"
+        android:scaleType="fitCenter"
+        android:src="@drawable/ic_repeat"
+        android:tint="@color/white"
+        android:contentDescription="@string/settings_slideshow_loop" />
+
+    <!-- Three stacked rows: elapsed/total, the seek bar on a line of its own (a full-width
+         track is far easier to hit than one squeezed between four widgets), then the buttons.
+         Track controls sit on the left, playback controls in the middle, and display controls
+         on the right. -->
+    <LinearLayout
+        android:id="@+id/controls"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom"
+        android:orientation="vertical"
+        android:clipToPadding="false"
+        android:clipChildren="false"
+        android:background="#88000000"
+        android:paddingStart="12dp"
+        android:paddingEnd="12dp"
+        android:paddingTop="4dp"
+        android:paddingBottom="2dp">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/tv_pos"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="00:00"
+                android:textColor="@color/white"
+                android:textSize="12sp" />
+
+            <Space
+                android:layout_width="0dp"
+                android:layout_height="0dp"
+                android:layout_weight="1" />
+
+            <TextView
+                android:id="@+id/tv_dur"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="00:00"
+                android:textColor="@color/white"
+                android:textSize="12sp" />
+        </LinearLayout>
+
+        <!-- ★ thumbOffset MUST be 0. The platform default hangs the thumb half off each end of
+             the track (its centre on the end point), which puts half the circle inside this
+             view's own padding — and the control bar, like any ViewGroup, clips its children to
+             its padding, so the circle came out sliced flat at 0% and 100%. With no offset the
+             thumb travels strictly between the track ends: whole circle, and its edge lines up
+             with the timestamps and the buttons. The negative margin gives the padding back to
+             the track, and the vertical padding is the touch target, not decoration. -->
+        <com.twig.app.ui.EpisodeSeekBar
+            android:id="@+id/seek"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="-8dp"
+            android:layout_marginEnd="-8dp"
+            android:paddingStart="8dp"
+            android:paddingEnd="8dp"
+            android:paddingTop="12dp"
+            android:paddingBottom="12dp"
+            android:progressDrawable="@drawable/seek_track"
+            android:thumb="@drawable/seek_thumb"
+            android:thumbOffset="0dp"
+            android:splitTrack="false"
+            android:minHeight="4dp"
+            android:maxHeight="4dp" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:id="@+id/action_buttons"
+            android:layout_marginStart="-10dp"
+            android:layout_marginEnd="-10dp"
+            android:gravity="center_vertical">
+
+            <ImageButton
+                android:id="@+id/btn_subtitle"
+                android:layout_width="44dp"
+                android:layout_height="44dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:padding="10dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_subtitle"
+                android:tint="@color/white"
+                android:contentDescription="@string/player_subtitle" />
+
+            <ImageButton
+                android:id="@+id/btn_audio_track"
+                android:layout_width="44dp"
+                android:layout_height="44dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:padding="10dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_audio_track"
+                android:tint="@color/white"
+                android:contentDescription="@string/player_audio_track" />
+
+            <Space
+                android:layout_width="0dp"
+                android:layout_height="0dp"
+                android:layout_weight="1" />
+
+            <LinearLayout
+                android:id="@+id/playback_buttons"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal"
+                android:gravity="center_vertical">
+
+                <ImageButton
+                    android:id="@+id/btn_skip_head"
+                    android:layout_width="44dp"
+                    android:layout_height="44dp"
+                    android:visibility="gone"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:padding="10dp"
+                    android:scaleType="fitCenter"
+                    android:src="@drawable/ic_skip_head"
+                    android:tint="@color/white"
+                    android:contentDescription="@string/player_skip_head" />
+
+                <!-- Previous / next episode: only shown when a playlist queue is computed (a single
+                     video leaves no slot), see MediaPlayerActivity.syncQueueButtons -->
+                <ImageButton
+                    android:id="@+id/btn_prev"
+                    android:layout_width="44dp"
+                    android:layout_height="44dp"
+                    android:visibility="gone"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:padding="7dp"
+                    android:scaleType="fitCenter"
+                    android:src="@drawable/ic_skip_prev"
+                    android:tint="@color/white"
+                    android:contentDescription="@string/player_prev_episode" />
+
+                <ImageButton
+                    android:id="@+id/btn_play"
+                    android:layout_width="64dp"
+                    android:layout_height="64dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:padding="6dp"
+                    android:scaleType="fitCenter"
+                    android:src="@drawable/ic_pause"
+                    android:tint="@color/white"
+                    android:contentDescription="@string/slideshow" />
+
+                <ImageButton
+                    android:id="@+id/btn_next"
+                    android:layout_width="44dp"
+                    android:layout_height="44dp"
+                    android:visibility="gone"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:padding="7dp"
+                    android:scaleType="fitCenter"
+                    android:src="@drawable/ic_skip_next"
+                    android:tint="@color/white"
+                    android:contentDescription="@string/player_next_episode" />
+
+                <ImageButton
+                    android:id="@+id/btn_skip_tail"
+                    android:layout_width="44dp"
+                    android:layout_height="44dp"
+                    android:visibility="gone"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:padding="10dp"
+                    android:scaleType="fitCenter"
+                    android:src="@drawable/ic_skip_tail"
+                    android:tint="@color/white"
+                    android:contentDescription="@string/player_skip_tail" />
+
+            </LinearLayout>
+
+            <Space
+                android:layout_width="0dp"
+                android:layout_height="0dp"
+                android:layout_weight="1" />
+
+            <ImageButton
+                android:id="@+id/btn_scale"
+                android:layout_width="44dp"
+                android:layout_height="44dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:padding="10dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_scale"
+                android:tint="@color/white"
+                android:contentDescription="@string/player_scale_mode" />
+
+            <ImageButton
+                android:id="@+id/btn_orientation"
+                android:layout_width="44dp"
+                android:layout_height="44dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:padding="10dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_rotate_unlock"
+                android:tint="@color/white"
+                android:contentDescription="@string/player_orientation" />
+        </LinearLayout>
+    </LinearLayout>
+</FrameLayout>

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- One row of the middle status column: just a symbol; row height must match item_compare_row for alignment -->
+<TextView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/state"
+    android:layout_width="match_parent"
+    android:layout_height="52dp"
+    android:gravity="center"
+    android:textSize="13sp"
+    android:textStyle="bold" />

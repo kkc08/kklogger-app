@@ -1,0 +1,426 @@
+#include <jni.h>
+#include <android/log.h>
+#include <cstring>
+#include <cstdlib>
+#include <string>
+
+extern "C" {
+#include "libsmb2/include/smb2/smb2.h"
+#include "libsmb2/include/smb2/libsmb2.h"
+#include "libsmb2/include/smb2/libsmb2-raw.h"
+#include "libsmb2/include/smb2/libsmb2-dcerpc.h"
+#include "libsmb2/include/smb2/libsmb2-dcerpc-srvsvc.h"
+}
+
+#include <fcntl.h>
+#include "smb_credentials.h"
+#include "smb_copy.h"
+
+#define TAG "TwigSmbJNI"
+#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, TAG, __VA_ARGS__)
+#define LOGI(...) __android_log_print(ANDROID_LOG_INFO,  TAG, __VA_ARGS__)
+
+// ── helpers ──────────────────────────────────────────────────────────────────
+
+static const char* jstr(JNIEnv* env, jstring s) {
+    return s ? env->GetStringUTFChars(s, nullptr) : nullptr;
+}
+static void reljstr(JNIEnv* env, jstring s, const char* c) {
+    if (s && c) env->ReleaseStringUTFChars(s, c);
+}
+
+// ── connection lifecycle ──────────────────────────────────────────────────────
+
+extern "C"
+JNIEXPORT jlong JNICALL
+Java_com_twig_fs_smb_NativeSmbClient_nativeConnect(
+        JNIEnv* env, jobject /*thiz*/,
+        jstring jHost, jstring jShare, jstring jUser, jstring jPass, jstring jDomain) {
+
+    const char* host   = jstr(env, jHost);
+    const char* share  = jstr(env, jShare);
+    const char* user   = jstr(env, jUser);
+    const char* pass   = jstr(env, jPass);
+    const char* domain = jstr(env, jDomain);
+
+    smb2_context* ctx = smb2_init_context();
+    if (!ctx) {
+        LOGE("smb2_init_context failed");
+        reljstr(env, jHost, host); reljstr(env, jShare, share);
+        reljstr(env, jUser, user); reljstr(env, jPass, pass);
+        reljstr(env, jDomain, domain);
+        return 0;
+    }
+
+    twig_smb_set_credentials(ctx, user, pass, domain);
+    smb2_set_security_mode(ctx, SMB2_NEGOTIATE_SIGNING_ENABLED);
+
+    int ret = smb2_connect_share(ctx, host, share, nullptr);
+    reljstr(env, jHost, host); reljstr(env, jShare, share);
+    reljstr(env, jUser, user); reljstr(env, jPass, pass);
+    reljstr(env, jDomain, domain);
+
+    if (ret < 0) {
+        LOGE("smb2_connect_share failed: %s", smb2_get_error(ctx));
+        smb2_destroy_context(ctx);
+        return 0;
+    }
+    LOGI("Connected");
+    return reinterpret_cast<jlong>(ctx);
+}
+
+extern "C"
+JNIEXPORT void JNICALL
+Java_com_twig_fs_smb_NativeSmbClient_nativeDisconnect(
+        JNIEnv* /*env*/, jobject /*thiz*/, jlong handle) {
+    if (!handle) return;
+    auto* ctx = reinterpret_cast<smb2_context*>(handle);
+    smb2_disconnect_share(ctx);
+    smb2_destroy_context(ctx);
+    LOGI("Disconnected");
+}
+
+// Hard destroy: only release the context (no logoff, no smb2_close), used for
+// tearing down media-only connections at the end of their lifetime.
+// Avoids the heap-corruption seen when wait_for_reply inside
+// smb2_close / smb2_disconnect_share releases a stale reply pdu during teardown.
+extern "C"
+JNIEXPORT void JNICALL
+Java_com_twig_fs_smb_NativeSmbClient_nativeDestroy(
+        JNIEnv* /*env*/, jobject /*thiz*/, jlong handle) {
+    if (!handle) return;
+    smb2_destroy_context(reinterpret_cast<smb2_context*>(handle));
+    LOGI("Destroyed (no logoff)");
+}
+
+// ── directory listing ─────────────────────────────────────────────────────────
+// Each entry encoded as "name\tisDir\tsize\tmtime" (\t = 0x09; file names almost never contain one).
+
+extern "C"
+JNIEXPORT jobjectArray JNICALL
+Java_com_twig_fs_smb_NativeSmbClient_nativeListDirectory(
+        JNIEnv* env, jobject /*thiz*/, jlong handle, jstring jPath) {
+
+    if (!handle) return nullptr;
+    auto* ctx = reinterpret_cast<smb2_context*>(handle);
+    const char* path = jstr(env, jPath);
+
+    smb2dir* dir = smb2_opendir(ctx, path ? path : "");
+    reljstr(env, jPath, path);
+    if (!dir) {
+        LOGE("smb2_opendir failed: %s", smb2_get_error(ctx));
+        return nullptr;
+    }
+
+    int count = 0;
+    smb2dirent* ent;
+    while ((ent = smb2_readdir(ctx, dir)) != nullptr) {
+        if (strcmp(ent->name, ".") == 0 || strcmp(ent->name, "..") == 0) continue;
+        count++;
+    }
+    smb2_rewinddir(ctx, dir);
+
+    jclass strClass = env->FindClass("java/lang/String");
+    jobjectArray result = env->NewObjectArray(count, strClass, nullptr);
+
+    int idx = 0;
+    char numbuf[64];
+    while ((ent = smb2_readdir(ctx, dir)) != nullptr) {
+        if (strcmp(ent->name, ".") == 0 || strcmp(ent->name, "..") == 0) continue;
+        bool isDir = (ent->st.smb2_type == SMB2_TYPE_DIRECTORY);
+
+        std::string s(ent->name);
+        s += '\t';
+        s += (isDir ? '1' : '0');
+        s += '\t';
+        snprintf(numbuf, sizeof(numbuf), "%llu", (unsigned long long) ent->st.smb2_size);
+        s += numbuf;
+        s += '\t';
+        snprintf(numbuf, sizeof(numbuf), "%llu", (unsigned long long) ent->st.smb2_mtime);
+        s += numbuf;
+
+        jstring jEntry = env->NewStringUTF(s.c_str());
+        env->SetObjectArrayElement(result, idx++, jEntry);
+        env->DeleteLocalRef(jEntry);
+    }
+
+    smb2_closedir(ctx, dir);
+    return result;
+}
+
+// ── read ──────────────────────────────────────────────────────────────────────
+
+extern "C"
+JNIEXPORT jlong JNICALL
+Java_com_twig_fs_smb_NativeSmbClient_nativeOpenFile(
+        JNIEnv* env, jobject /*thiz*/, jlong handle, jstring jPath) {
+    if (!handle) return 0;
+    auto* ctx = reinterpret_cast<smb2_context*>(handle);
+    const char* path = jstr(env, jPath);
+    smb2fh* fh = smb2_open(ctx, path, O_RDONLY);
+    reljstr(env, jPath, path);
+    if (!fh) { LOGE("smb2_open(r) failed: %s", smb2_get_error(ctx)); return 0; }
+    return reinterpret_cast<jlong>(fh);
+}
+
+extern "C"
+JNIEXPORT jlong JNICALL
+Java_com_twig_fs_smb_NativeSmbClient_nativeGetFileSize(
+        JNIEnv* /*env*/, jobject /*thiz*/, jlong handle, jlong fhHandle) {
+    if (!handle || !fhHandle) return -1;
+    auto* ctx = reinterpret_cast<smb2_context*>(handle);
+    auto* fh  = reinterpret_cast<smb2fh*>(fhHandle);
+    struct smb2_stat_64 st{};
+    if (smb2_fstat(ctx, fh, &st) < 0) return -1;
+    return static_cast<jlong>(st.smb2_size);
+}
+
+extern "C"
+JNIEXPORT jint JNICALL
+Java_com_twig_fs_smb_NativeSmbClient_nativeReadFile(
+        JNIEnv* env, jobject /*thiz*/, jlong handle, jlong fhHandle,
+        jbyteArray jBuf, jint offset, jint length) {
+    if (!handle || !fhHandle) return -1;
+    auto* ctx = reinterpret_cast<smb2_context*>(handle);
+    auto* fh  = reinterpret_cast<smb2fh*>(fhHandle);
+    if (length <= 0) return 0;
+    // Let libsmb2 write into a native buffer (its reply iovector points straight
+    // at this pointer) and copy back into the Java array afterwards — avoids the
+    // heap-interaction issues that arise when it writes into the JVM-side copy
+    // that GetByteArrayElements may return.
+    auto* tmp = static_cast<uint8_t*>(malloc(static_cast<size_t>(length)));
+    if (!tmp) return -1;
+    int n = smb2_read(ctx, fh, tmp, static_cast<uint32_t>(length));
+    if (n > 0) env->SetByteArrayRegion(jBuf, offset, n, reinterpret_cast<const jbyte*>(tmp));
+    free(tmp);
+    if (n < 0) LOGE("smb2_read failed: %s", smb2_get_error(ctx));
+    return n;
+}
+
+// ── Positioned read (pread): used by media random-seek so we don't pay O(n)
+//   re-downloads to skip ───────────────────────────────────────────────────────
+
+extern "C"
+JNIEXPORT jint JNICALL
+Java_com_twig_fs_smb_NativeSmbClient_nativePread(
+        JNIEnv* env, jobject /*thiz*/, jlong handle, jlong fhHandle,
+        jlong offset, jbyteArray jBuf, jint bufOffset, jint length) {
+    if (!handle || !fhHandle) return -1;
+    auto* ctx = reinterpret_cast<smb2_context*>(handle);
+    auto* fh  = reinterpret_cast<smb2fh*>(fhHandle);
+    if (length <= 0) return 0;
+    auto* tmp = static_cast<uint8_t*>(malloc(static_cast<size_t>(length)));
+    if (!tmp) return -1;
+    int n = smb2_pread(ctx, fh, tmp,
+                       static_cast<uint32_t>(length), static_cast<uint64_t>(offset));
+    if (n > 0) env->SetByteArrayRegion(jBuf, bufOffset, n, reinterpret_cast<const jbyte*>(tmp));
+    free(tmp);
+    if (n < 0) LOGE("smb2_pread failed: %s", smb2_get_error(ctx));
+    return n;
+}
+
+// ── write ───────────────────────────────────────────────────────────────────
+
+extern "C"
+JNIEXPORT jlong JNICALL
+Java_com_twig_fs_smb_NativeSmbClient_nativeOpenWrite(
+        JNIEnv* env, jobject /*thiz*/, jlong handle, jstring jPath, jboolean append) {
+    if (!handle) return 0;
+    auto* ctx = reinterpret_cast<smb2_context*>(handle);
+    const char* path = jstr(env, jPath);
+    smb2fh* fh = smb2_open(ctx, path, O_WRONLY | (append ? 0 : (O_CREAT | O_TRUNC)));
+    reljstr(env, jPath, path);
+    if (!fh) { LOGE("smb2_open(w) failed: %s", smb2_get_error(ctx)); return 0; }
+    if (append && smb2_lseek(ctx, fh, 0, SEEK_END, nullptr) < 0) {
+        smb2_close(ctx, fh);
+        return 0;
+    }
+    return reinterpret_cast<jlong>(fh);
+}
+
+extern "C"
+JNIEXPORT jint JNICALL
+Java_com_twig_fs_smb_NativeSmbClient_nativeWriteFile(
+        JNIEnv* env, jobject /*thiz*/, jlong handle, jlong fhHandle,
+        jbyteArray jBuf, jint offset, jint length) {
+    if (!handle || !fhHandle) return -1;
+    auto* ctx = reinterpret_cast<smb2_context*>(handle);
+    auto* fh  = reinterpret_cast<smb2fh*>(fhHandle);
+    jbyte* buf = env->GetByteArrayElements(jBuf, nullptr);
+    int n = smb2_write(ctx, fh, reinterpret_cast<uint8_t*>(buf + offset),
+                       static_cast<uint32_t>(length));
+    env->ReleaseByteArrayElements(jBuf, buf, JNI_ABORT);
+    if (n < 0) LOGE("smb2_write failed: %s", smb2_get_error(ctx));
+    return n;
+}
+
+extern "C"
+JNIEXPORT void JNICALL
+Java_com_twig_fs_smb_NativeSmbClient_nativeCloseFile(
+        JNIEnv* /*env*/, jobject /*thiz*/, jlong handle, jlong fhHandle) {
+    if (!handle || !fhHandle) return;
+    auto* ctx = reinterpret_cast<smb2_context*>(handle);
+    auto* fh  = reinterpret_cast<smb2fh*>(fhHandle);
+    smb2_close(ctx, fh);
+}
+
+// ── mutating ops ──────────────────────────────────────────────────────────────
+
+extern "C"
+JNIEXPORT jint JNICALL
+Java_com_twig_fs_smb_NativeSmbClient_nativeMkdir(
+        JNIEnv* env, jobject /*thiz*/, jlong handle, jstring jPath) {
+    if (!handle) return -1;
+    auto* ctx = reinterpret_cast<smb2_context*>(handle);
+    const char* path = jstr(env, jPath);
+    int ret = smb2_mkdir(ctx, path);
+    reljstr(env, jPath, path);
+    return ret;
+}
+
+extern "C"
+JNIEXPORT jint JNICALL
+Java_com_twig_fs_smb_NativeSmbClient_nativeDelete(
+        JNIEnv* env, jobject /*thiz*/, jlong handle, jstring jPath, jboolean isDir) {
+    if (!handle) return -1;
+    auto* ctx = reinterpret_cast<smb2_context*>(handle);
+    const char* path = jstr(env, jPath);
+    int ret = isDir ? smb2_rmdir(ctx, path) : smb2_unlink(ctx, path);
+    reljstr(env, jPath, path);
+    return ret;
+}
+
+extern "C"
+JNIEXPORT jint JNICALL
+Java_com_twig_fs_smb_NativeSmbClient_nativeRename(
+        JNIEnv* env, jobject /*thiz*/, jlong handle, jstring jFrom, jstring jTo) {
+    if (!handle) return -1;
+    auto* ctx = reinterpret_cast<smb2_context*>(handle);
+    const char* from = jstr(env, jFrom);
+    const char* to   = jstr(env, jTo);
+    int ret = smb2_rename(ctx, from, to);
+    reljstr(env, jFrom, from); reljstr(env, jTo, to);
+    return ret;
+}
+
+extern "C"
+JNIEXPORT jint JNICALL
+Java_com_twig_fs_smb_NativeSmbClient_nativeMove(
+        JNIEnv* env, jobject, jlong handle, jstring jFrom, jstring jTo) {
+    const char* from = jstr(env, jFrom);
+    const char* to = env->ExceptionCheck() ? nullptr : jstr(env, jTo);
+    int result = from && to ? twig_smb_move(reinterpret_cast<smb2_context*>(handle), from, to) : -1;
+    reljstr(env, jFrom, from);
+    reljstr(env, jTo, to);
+    return result;
+}
+
+extern "C"
+JNIEXPORT jlong JNICALL
+Java_com_twig_fs_smb_NativeSmbClient_nativeOpenCopyTarget(
+        JNIEnv* env, jobject, jlong handle, jstring jPath, jboolean create) {
+    const char* path = jstr(env, jPath);
+    auto* ctx = reinterpret_cast<smb2_context*>(handle);
+    auto* target = path ? smb2_open(ctx, path, O_WRONLY | (create ? O_CREAT : 0)) : nullptr;
+    reljstr(env, jPath, path);
+    return reinterpret_cast<jlong>(target);
+}
+
+extern "C"
+JNIEXPORT jint JNICALL
+Java_com_twig_fs_smb_NativeSmbClient_nativeResumeKey(
+        JNIEnv* env, jobject, jlong handle, jlong source, jbyteArray key) {
+    uint8_t bytes[24];
+    int result = twig_smb_resume_key(reinterpret_cast<smb2_context*>(handle),
+                                     reinterpret_cast<smb2fh*>(source), bytes);
+    if (!result) env->SetByteArrayRegion(key, 0, sizeof(bytes), reinterpret_cast<const jbyte*>(bytes));
+    return result;
+}
+
+extern "C"
+JNIEXPORT jint JNICALL
+Java_com_twig_fs_smb_NativeSmbClient_nativeMaxCopyBytes(JNIEnv*, jobject) {
+    return TWIG_SMB_MAX_COPY_BYTES;
+}
+
+extern "C"
+JNIEXPORT jint JNICALL
+Java_com_twig_fs_smb_NativeSmbClient_nativeCopyRange(
+        JNIEnv* env, jobject, jlong handle, jlong target, jbyteArray key, jlong offset, jint length) {
+    uint8_t bytes[24];
+    env->GetByteArrayRegion(key, 0, sizeof(bytes), reinterpret_cast<jbyte*>(bytes));
+    if (env->ExceptionCheck()) return -1;
+    return twig_smb_copy_range(reinterpret_cast<smb2_context*>(handle),
+                               reinterpret_cast<smb2fh*>(target), bytes, offset, length);
+}
+
+// ── share enumeration (srvsvc NetrShareEnum) ─────────────────────────────────
+// Only works on a context connected to IPC$ (see NativeSmbClient.listShares).
+// Each entry encoded as "name\ttype"; the type bits are interpreted in Kotlin.
+
+extern "C"
+JNIEXPORT jobjectArray JNICALL
+Java_com_twig_fs_smb_NativeSmbClient_nativeListShares(
+        JNIEnv* env, jobject /*thiz*/, jlong handle) {
+
+    if (!handle) return nullptr;
+    auto* ctx = reinterpret_cast<smb2_context*>(handle);
+
+    struct srvsvc_NetrShareEnum_rep* rep = smb2_share_enum_sync(ctx, SHARE_INFO_1);
+    if (!rep) {
+        LOGE("smb2_share_enum_sync failed: %s", smb2_get_error(ctx));
+        return nullptr;
+    }
+    if (rep->status != 0) {
+        LOGE("NetrShareEnum status 0x%08x", rep->status);
+        smb2_free_data(ctx, rep);
+        return nullptr;
+    }
+
+    struct srvsvc_SHARE_INFO_1_CONTAINER* ctr = &rep->ses.ShareInfo.Level1;
+    uint32_t count = 0;
+    if (ctr->Buffer) {
+        // EntriesRead is what the server claims; max_count is what the decoder really
+        // allocated. Trusting the former alone would walk off the end of a short reply.
+        count = ctr->EntriesRead < ctr->Buffer->max_count ? ctr->EntriesRead
+                                                          : ctr->Buffer->max_count;
+        if (!ctr->Buffer->share_info_1) count = 0;
+    }
+
+    jclass strClass = env->FindClass("java/lang/String");
+    jobjectArray result = env->NewObjectArray((jsize) count, strClass, nullptr);
+
+    for (uint32_t i = 0; i < count; i++) {
+        struct srvsvc_SHARE_INFO_1* si = &ctr->Buffer->share_info_1[i];
+        std::string s(si->netname.utf8 ? si->netname.utf8 : "");
+        s += '\t';
+        char numbuf[32];
+        snprintf(numbuf, sizeof(numbuf), "%u", (unsigned) si->type);
+        s += numbuf;
+
+        jstring jEntry = env->NewStringUTF(s.c_str());
+        env->SetObjectArrayElement(result, (jsize) i, jEntry);
+        env->DeleteLocalRef(jEntry);
+    }
+
+    smb2_free_data(ctx, rep);
+    return result;
+}
+
+extern "C"
+JNIEXPORT jstring JNICALL
+Java_com_twig_fs_smb_NativeSmbClient_nativeGetLastError(
+        JNIEnv* env, jobject /*thiz*/, jlong handle) {
+    if (!handle) return env->NewStringUTF("no context");
+    auto* ctx = reinterpret_cast<smb2_context*>(handle);
+    const char* err = smb2_get_error(ctx);
+    return env->NewStringUTF(err ? err : "");
+}
+
+extern "C"
+JNIEXPORT jint JNICALL
+Java_com_twig_fs_smb_NativeSmbClient_nativeDialect(
+        JNIEnv* /*env*/, jobject /*thiz*/, jlong handle) {
+    if (!handle) return 0;
+    return (jint) smb2_get_dialect(reinterpret_cast<smb2_context*>(handle));
+}

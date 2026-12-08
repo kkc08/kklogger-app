@@ -1,0 +1,159 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      run_unit_tests:
+        description: "Also run the JVM unit tests after the APK has been uploaded"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-apk:
+    name: Build debug APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: "3.50.1"
+          cache: true
+
+      - name: Set up Gradle and cache dependencies
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.5.1"
+          cache-cleanup: on-success
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          cmdline-tools-version: 15859902
+          accept-android-sdk-licenses: true
+
+      # Install only the pinned platforms/build-tools/NDK/CMake needed by Notepad and Twig.
+      # Remove other preinstalled SDK versions and emulator images to preserve runner disk space.
+      - name: Free unused runner SDK components
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          if [[ -z "$sdk_root" ]]; then
+            echo "Android SDK location was not provided." >&2
+            exit 1
+          fi
+          echo "Disk space before cleanup:"
+          df -h /
+          for component in platforms build-tools ndk cmake system-images emulator; do
+            if [[ -e "$sdk_root/$component" ]]; then
+              sudo rm -rf "$sdk_root/$component"
+            fi
+          done
+          echo "Disk space after cleanup:"
+          df -h /
+
+      - name: Install Android SDK packages
+        run: sdkmanager 'platforms;android-34' 'platforms;android-36' 'build-tools;36.0.0' 'ndk;26.1.10909125' 'ndk;28.2.13676358' 'cmake;3.22.1'
+
+      - name: Prepare embedded Inklus Flutter module
+        shell: bash
+        run: |
+          set -o pipefail
+          bash scripts/prepare-inklus-module.sh 2>&1 | tee -a build.log
+
+      - name: Assemble debug APK
+        shell: bash
+        run: |
+          set -o pipefail
+          ./gradlew --build-cache --stacktrace --console=plain :app:assembleDebug 2>&1 | tee -a build.log
+
+      # Keep the APK available even if the optional test step fails later.
+      - name: Upload debug APK
+        id: upload-debug-apk
+        if: ${{ always() }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: Notepad-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: ignore
+          retention-days: 14
+
+      # Artifact storage can be exhausted by repeated large APKs. Keep the APK
+      # accessible to repository collaborators as an unpublished draft release.
+      - name: Keep APK in an unpublished draft if artifact upload fails
+        if: ${{ steps.upload-debug-apk.outcome == 'failure' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk_path="app/build/outputs/apk/debug/app-debug.apk"
+          test -s "$apk_path"
+          tag="debug-apk-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          gh release create "$tag" "$apk_path#app-debug.apk" \
+            --draft \
+            --title "Notepad debug APK · run ${GITHUB_RUN_NUMBER}" \
+            --notes "Unpublished debug build. Built from commit ${GITHUB_SHA}. The APK is attached only to this draft release for repository collaborators."
+
+      - name: Run optional JVM unit tests
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_unit_tests }}
+        shell: bash
+        run: |
+          set -o pipefail
+          ./gradlew --build-cache --stacktrace --console=plain :app:testDebugUnitTest 2>&1 | tee -a build.log
+
+      - name: Add build diagnostics to run summary
+        if: ${{ failure() }}
+        shell: bash
+        run: |
+          if [[ -f build.log ]]; then
+            flutter_diagnostics="$(grep -E '(^|[[:space:]])Error:|error •|Error when|Because |\.dart:[0-9]+:[0-9]+:|\.kt:[0-9]+:[0-9]+:' build.log | tail -n 40 | tr '\n' ';' | cut -c1-4000 || true)"
+            if [[ -n "$flutter_diagnostics" ]]; then
+              echo "::error title=Compiler diagnostics::$flutter_diagnostics"
+            fi
+            diagnostics="$(sed -n '/\* What went wrong:/,+24p' build.log | head -n 25 | tr '\n' ';' | cut -c1-4000)"
+            if [[ -z "$diagnostics" ]]; then
+              diagnostics="$(tail -n 36 build.log | tr '\n' ';' | cut -c1-4000)"
+            fi
+            echo "::error title=Gradle build diagnostic::$diagnostics"
+          fi
+          {
+            echo '### Build/test log (last 120 lines)'
+            echo '```text'
+            if [[ -f build.log ]]; then tail -n 120 build.log; else echo 'Build log was not created.'; fi
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload build log
+        if: ${{ always() }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-build-log
+          path: build.log
+          if-no-files-found: ignore
+          retention-days: 7

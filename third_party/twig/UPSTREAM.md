@@ -1,0 +1,7 @@
+# Twig source provenance
+
+The integrated file manager is based on [`dev2ex/twig`](https://github.com/dev2ex/twig), pinned to upstream commit `bbb96c8e0ec17acdc116c3b35b60573b39f81482` (the upstream 1.18.4 source tree retrieved for this integration).
+
+Twig is licensed under GPL-3.0-only. Its original `LICENSE`, `LICENSE-EXCEPTIONS.md`, `THIRD_PARTY.md`, and README are retained alongside the source. The host app uses the Notepad app name/icon; the Twig launcher entry point was removed and its main activity is opened from Notepad's Files tab. This integration includes Twig's full filesystem modules, NFS and RAR support, terminal, media viewers, and network backends; the Android library wrapper and manifest are adapted to embed Twig in the existing Notepad application.
+
+The complete upstream source is kept under `third_party/twig/`. Local integration changes include the Android library configuration, merged-manifest adjustments, the in-app entry point and display label, host-package-aware Shizuku binding, pinned Android SDK tool versions, and the ABI selection needed to package Twig's native libraries with Flutter. The host network-security policy allows cleartext because Twig supports user-configured FTP and plain-HTTP LAN services; prefer TLS-protected endpoints on untrusted networks. Updates should be based on a reviewed upstream revision and should keep the license and third-party notices synchronized.
