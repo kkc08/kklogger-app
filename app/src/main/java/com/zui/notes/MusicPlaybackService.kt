@@ -329,7 +329,7 @@ class MusicPlaybackService : Service() {
         .addAction(android.R.drawable.ic_media_next, "Next", serviceAction(ACTION_NEXT, 43))
         .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Stop", serviceAction(ACTION_STOP, 44))
         .setStyle(
-            NotificationCompat.MediaStyle()
+            androidx.media.app.NotificationCompat.MediaStyle()
                 .setMediaSession(mediaSession?.sessionToken)
                 .setShowActionsInCompactView(0, 1, 2),
         )
