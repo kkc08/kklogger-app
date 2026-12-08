@@ -86,6 +86,11 @@ import java.security.MessageDigest
 import org.json.JSONArray
 import org.json.JSONObject
 import coil.compose.AsyncImage
+import com.mossmusic.app.model.DiscoverSource
+import com.mossmusic.app.model.Track as DesignTrack
+import com.mossmusic.app.ui.IntegratedMusicApp
+import com.mossmusic.app.ui.MusicDesignActions
+import com.mossmusic.app.ui.theme.MossColors
 
 private data class MusicPlaylist(val name: String, val trackIds: List<String>)
 private data class NavidromeBrowseGroup(
@@ -111,6 +116,38 @@ private fun saveMusicPlaylists(context: Context, playlists: List<MusicPlaylist>)
     }
     check(context.getSharedPreferences("music_playlists", Context.MODE_PRIVATE).edit().putString("items", array.toString()).commit())
 }
+
+private fun MusicTrack.toDesignTrack() = com.mossmusic.app.model.Track(
+    id = "local:$id",
+    title = title,
+    artist = artist,
+    album = album.ifBlank { "On this device" },
+    albumId = "local-album:${album.ifBlank { "Unknown" }}:${artist.ifBlank { "Unknown" }}".lowercase(),
+    durationSeconds = (durationMs / 1_000L).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt(),
+    genre = license.ifBlank { "On device" },
+    addedDaysAgo = ((System.currentTimeMillis() - addedAt).coerceAtLeast(0L) / 86_400_000L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
+    artworkSeed = (id.hashCode() and Int.MAX_VALUE),
+)
+
+private fun NavidromeTrack.toDesignTrack() = com.mossmusic.app.model.Track(
+    id = "nav:$id",
+    title = title,
+    artist = artist,
+    album = album.ifBlank { "Unknown album" },
+    albumId = "nav-album:${album.ifBlank { "Unknown" }}:${artist.ifBlank { "Unknown" }}".lowercase(),
+    durationSeconds = (durationMs / 1_000L).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt(),
+    genre = genre.ifBlank { "Unknown genre" },
+    addedDaysAgo = ((System.currentTimeMillis() - createdAtMs).coerceAtLeast(0L) / 86_400_000L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
+    artworkSeed = (id.hashCode() and Int.MAX_VALUE),
+)
+
+private fun MusicPlaylist.toDesignPlaylist() = com.mossmusic.app.model.LocalPlaylist(
+    id = "playlist:${name.trim().lowercase()}",
+    name = name,
+    description = "Stored on this device",
+    trackIds = trackIds.map { id -> if (id.startsWith("navidrome:")) "nav:${id.removePrefix("navidrome:")}" else "local:$id" },
+    artworkSeed = name.hashCode() and Int.MAX_VALUE,
+)
 
 @Composable
 internal fun MusicPlayerTab(db: NotesDb, online: OnlineSession?, syncStatus: String?) {
@@ -140,20 +177,16 @@ internal fun MusicPlayerTab(db: NotesDb, online: OnlineSession?, syncStatus: Str
     var navidromeLoading by remember { mutableStateOf(false) }
     var navidromeLibraryLoaded by remember { mutableStateOf(false) }
     var navidromeStatus by remember { mutableStateOf("") }
-    var libraryFilter by remember { mutableStateOf("") }
-    var libraryView by remember { mutableStateOf("Songs") }
-    var genreFilter by remember { mutableStateOf("All genres") }
-    var selectedAlbumKey by remember { mutableStateOf<String?>(null) }
-    var selectedArtist by remember { mutableStateOf<String?>(null) }
     var favoriteBusyId by remember { mutableStateOf<String?>(null) }
     var musicSection by remember { mutableStateOf("Home") }
     var playlists by remember(context) { mutableStateOf(loadMusicPlaylists(context)) }
     var selectedPlaylist by remember { mutableStateOf<String?>(null) }
     var randomPlaylistName by remember { mutableStateOf("") }
-    var newPlaylistName by remember { mutableStateOf("") }
     var djBusy by remember { mutableStateOf(false) }
+    var localFavoriteIds by remember(context) {
+        mutableStateOf(context.getSharedPreferences("music_favorites", Context.MODE_PRIVATE).getStringSet("ids", emptySet())?.toSet().orEmpty())
+    }
     var pendingPlayback by remember { mutableStateOf<(() -> Unit)?>(null) }
-    var showNowPlaying by remember { mutableStateOf(false) }
     val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         pendingPlayback?.invoke()
         pendingPlayback = null
@@ -230,16 +263,16 @@ internal fun MusicPlayerTab(db: NotesDb, online: OnlineSession?, syncStatus: Str
         }
     }
 
-    fun connectNavidrome() {
+    fun connectNavidrome(serverUrl: String = navidromeBaseUrl, username: String = navidromeUsername, enteredPassword: String = navidromePassword) {
         try {
             val old = loadNavidromeConfig(context)
-            val password = navidromePassword.ifBlank {
-                if (old?.baseUrl == navidromeBaseUrl.trimEnd('/') && old.username == navidromeUsername.trim()) old.password
+            val password = enteredPassword.ifBlank {
+                if (old?.baseUrl == serverUrl.trimEnd('/') && old.username == username.trim()) old.password
                 else error("Enter the Navidrome password for this server.")
             }
-            saveNavidromeConfig(context, navidromeBaseUrl, navidromeUsername, password)
+            saveNavidromeConfig(context, serverUrl, username, password)
             navidromeBaseUrl = loadNavidromeConfig(context)?.baseUrl.orEmpty()
-            navidromeUsername = navidromeUsername.trim()
+            navidromeUsername = username.trim()
             navidromePassword = ""
             navidromeConnected = true
             navidromeConfigRevision++
@@ -311,6 +344,218 @@ internal fun MusicPlayerTab(db: NotesDb, online: OnlineSession?, syncStatus: Str
         }
     }
 
+    fun performDesignSearch(source: com.mossmusic.app.model.DiscoverSource, rawQuery: String) {
+        val sourceName = when (source) {
+            com.mossmusic.app.model.DiscoverSource.Deezer -> "Deezer previews"
+            com.mossmusic.app.model.DiscoverSource.OpenLicense -> "Open-license tracks"
+            com.mossmusic.app.model.DiscoverSource.YouTubeMusic -> "YouTube Music"
+            com.mossmusic.app.model.DiscoverSource.Kikusan -> "Kikusan YT Music"
+            com.mossmusic.app.model.DiscoverSource.DiscoveryMix -> "Open-license tracks"
+        }
+        searchSource = sourceName
+        musicSection = if (source == com.mossmusic.app.model.DiscoverSource.DiscoveryMix) "Random playlists" else "Internet songs"
+        if (searching) return
+        val randomMode = source == com.mossmusic.app.model.DiscoverSource.DiscoveryMix
+        val randomQuery = if (randomMode) listOf("jazz instrumental", "classical piano", "ambient electronic", "folk acoustic", "nature sounds").random() else ""
+        val requestQuery = if (randomMode) rawQuery.trim().ifBlank { randomQuery } + " ${listOf("music", "instrumental", "live", "acoustic").random()}" else rawQuery.trim()
+        if (requestQuery.isBlank()) { status = "Enter a song, artist, or album to search."; return }
+        if (randomMode) {
+            val name = "Discovery · ${requestQuery.take(40)}"
+            if (playlists.none { it.name == name }) {
+                playlists = playlists + MusicPlaylist(name, emptyList())
+                saveMusicPlaylists(context, playlists)
+            }
+            randomPlaylistName = name
+        }
+        searching = true
+        status = if (randomMode) "Discovering an open-license mix for $requestQuery…" else "Searching ${source.label}…"
+        scope.launch {
+            try {
+                searchResults = emptyList()
+                openTrackResults = emptyList()
+                youtubeResults = emptyList()
+                kikusanResults = emptyList()
+                when (source) {
+                    com.mossmusic.app.model.DiscoverSource.Kikusan -> {
+                        val baseUrl = savedKikusanBaseUrl(context) ?: error("Set your HTTPS Kikusan URL and reverse-proxy credentials in Settings first.")
+                        kikusanResults = searchKikusan(context, baseUrl, requestQuery)
+                        status = if (kikusanResults.isEmpty()) "No Kikusan YouTube Music results found." else "${kikusanResults.size} results. Playback streams from Kikusan; queued downloads stay on that host."
+                    }
+                    com.mossmusic.app.model.DiscoverSource.OpenLicense, com.mossmusic.app.model.DiscoverSource.DiscoveryMix -> {
+                        openTrackResults = searchWikimediaAudio(requestQuery)
+                        status = if (openTrackResults.isEmpty()) "No matching open-license tracks found. Try another mood or search." else "${openTrackResults.size} open-license tracks found. License and attribution are shown on each result."
+                    }
+                    com.mossmusic.app.model.DiscoverSource.YouTubeMusic -> {
+                        val key = youtubeKeyStore?.get().orEmpty()
+                        check(key.isNotBlank()) { "Save your YouTube Data API key below before searching." }
+                        youtubeResults = searchYouTubeMusic(requestQuery, key)
+                        status = if (youtubeResults.isEmpty()) "No YouTube music-category videos found." else "${youtubeResults.size} results. Full playback opens in YouTube Music; this app does not download that audio."
+                    }
+                    com.mossmusic.app.model.DiscoverSource.Deezer -> {
+                        searchResults = searchDeezerTracks(requestQuery)
+                        status = if (searchResults.isEmpty()) "No preview tracks found." else "${searchResults.size} Deezer previews found. Playback is limited to 30 seconds."
+                    }
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                status = e.message ?: "Music search failed."
+            } finally {
+                searching = false
+            }
+        }
+    }
+
+    fun createAiDjPlaylist() {
+        if (online == null || djBusy) return
+        djBusy = true
+        status = "AI DJ is curating your on-device library…"
+        scope.launch {
+            try {
+                val secretStore = PhoneAiKeys(context)
+                val keyList = request("/keys", token = online.token).getJSONArray("keys")
+                val key = (0 until keyList.length()).map { keyList.getJSONObject(it) }.firstNotNullOfOrNull { item ->
+                    val id = item.optString("id")
+                    val provider = item.optString("provider")
+                    val secret = runCatching { secretStore.get(online.id, id) }.getOrNull()
+                    if (secret.isNullOrBlank() || provider !in setOf("openrouter", "nvidia")) null else Triple(provider, secret, item.optString("model"))
+                } ?: error("Add an OpenRouter or NVIDIA key in AI settings first.")
+                val pool = tracks.filter { !it.localUri.isNullOrBlank() }.take(80)
+                check(pool.isNotEmpty()) { "Add local audio before asking AI DJ to curate a playlist." }
+                val catalog = JSONArray().apply { pool.forEach { put(JSONObject().put("id", it.id).put("title", it.title).put("artist", it.artist)) } }
+                val prompt = "Curate a coherent listening set of up to 20 tracks from this catalog. Return only the selected track IDs, one per line, exactly as given. Do not invent IDs. Catalog: $catalog"
+                val answer = phoneAiChat(key.first, key.second, key.third.ifBlank { if (key.first == "nvidia") "meta/llama-3.3-70b-instruct" else "openrouter/auto" }, JSONArray().put(JSONObject().put("role", "user").put("content", prompt)), false).text
+                val allowed = pool.associateBy { it.id }
+                val chosen = answer.lines().map { it.trim().removePrefix("-").trim().trim('`', '"') }.mapNotNull { allowed[it]?.id }.distinct().take(20)
+                check(chosen.isNotEmpty()) { "AI DJ returned no matching tracks. Try again or check the selected provider model." }
+                val name = "AI DJ · ${System.currentTimeMillis() % 100000}"
+                playlists = playlists + MusicPlaylist(name, chosen)
+                saveMusicPlaylists(context, playlists)
+                selectedPlaylist = name
+                status = "AI DJ made a $name playlist from your local tracks."
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                status = e.message ?: "AI DJ could not create a playlist."
+            } finally {
+                djBusy = false
+            }
+        }
+    }
+
+    fun playDesignQueue(source: List<com.mossmusic.app.model.Track>, selected: com.mossmusic.app.model.Track) {
+        val config = loadNavidromeConfig(context)
+        fun playbackItem(track: com.mossmusic.app.model.Track): MusicPlaybackItem? = when {
+            track.id.startsWith("local:") -> tracks.firstOrNull { it.id == track.id.removePrefix("local:") }?.let { local ->
+                local.localUri?.takeIf { it.isNotBlank() }?.let { uri -> MusicPlaybackItem(local.id, local.title, local.artist, uri, local.durationMs) }
+            }
+            track.id.startsWith("nav:") -> {
+                val navTrack = navidromeTracks.firstOrNull { it.id == track.id.removePrefix("nav:") }
+                if (navTrack == null || config == null) null else MusicPlaybackItem(
+                    id = "navidrome-${navTrack.id}", title = navTrack.title, artist = navTrack.artist,
+                    uri = navidromeStreamUrl(config, navTrack.id), durationMs = navTrack.durationMs,
+                )
+            }
+            track.id.startsWith("deezer:") -> searchResults.firstOrNull { it.id == track.id.removePrefix("deezer:") }?.let { result ->
+                MusicPlaybackItem("deezer-${result.id}", result.title, result.artist, result.previewUrl, result.durationMs)
+            }
+            track.id.startsWith("kikusan:") -> {
+                val result = kikusanResults.firstOrNull { it.videoId == track.id.removePrefix("kikusan:") }
+                val base = savedKikusanBaseUrl(context)
+                if (result == null || base == null) null else MusicPlaybackItem(
+                    id = "kikusan-${result.videoId}", title = result.title, artist = result.artist,
+                    uri = kikusanPreviewUrl(base, result.videoId), durationMs = parseKikusanDurationMs(result.duration),
+                    headers = kikusanPlaybackHeaders(context),
+                )
+            }
+            else -> null
+        }
+        val prepared = source.mapNotNull { playbackItem(it) }
+        val selectedItem = playbackItem(selected)
+        val startAt = prepared.indexOfFirst { it.id == selectedItem?.id }
+        if (startAt < 0) {
+            status = if (selected.id.startsWith("youtube:")) "YouTube Music results open in the YouTube Music app; they are not streamed here." else "This item has no playable audio on this device yet."
+            return
+        }
+        runWithNotificationPermission {
+            service?.let { startServiceIfNeeded(); it.playQueue(prepared, startAt) }
+                ?: run { status = "Player is still starting; try again in a moment." }
+        }
+    }
+
+    fun toggleDesignFavorite(track: com.mossmusic.app.model.Track) {
+        if (track.id.startsWith("nav:")) {
+            navidromeTracks.firstOrNull { it.id == track.id.removePrefix("nav:") }?.let(::toggleNavidromeFavorite)
+        } else {
+            val next = if (track.id in localFavoriteIds) localFavoriteIds - track.id else localFavoriteIds + track.id
+            localFavoriteIds = next
+            context.getSharedPreferences("music_favorites", Context.MODE_PRIVATE).edit().putStringSet("ids", next).apply()
+        }
+    }
+
+    fun forgetNavidrome() {
+        try {
+            forgetNavidromeConfig(context)
+            navidromeConnected = false
+            navidromeConfigRevision++
+            editingNavidrome = true
+            navidromeTracks = emptyList()
+            navidromeLibraryLoaded = false
+            navidromeBaseUrl = ""
+            navidromeUsername = ""
+            navidromePassword = ""
+            navidromeStatus = "Navidrome connection removed from this device."
+        } catch (e: Exception) {
+            navidromeStatus = e.message ?: "Could not remove the connection."
+        }
+    }
+
+    fun downloadOpenLicenseTrack(track: com.mossmusic.app.model.Track) {
+        val pageId = track.id.removePrefix("commons:").toLongOrNull() ?: return
+        val result = openTrackResults.firstOrNull { it.pageId == pageId } ?: run {
+            status = "Search for this open-license item again before downloading it."
+            return
+        }
+        status = "Downloading open-license track to this device…"
+        scope.launch {
+            try {
+                val saved = downloadWikimediaAudio(context, result)
+                db.musicTracks().put(saved)
+                if (musicSection == "Random playlists" && randomPlaylistName.isNotBlank()) {
+                    playlists = playlists.map { p -> if (p.name == randomPlaylistName && saved.id !in p.trackIds) p.copy(trackIds = p.trackIds + saved.id) else p }
+                    saveMusicPlaylists(context, playlists)
+                }
+                status = if (musicSection == "Random playlists") "Saved locally and added to $randomPlaylistName." else "Full track downloaded with license attribution."
+            } catch (e: Exception) {
+                status = e.message ?: "Could not download this track."
+            }
+        }
+    }
+
+    fun saveDeezerDesignTrack(track: com.mossmusic.app.model.Track, playlistName: String? = null) {
+        val id = track.id.removePrefix("deezer:")
+        val result = searchResults.firstOrNull { it.id == id } ?: service?.currentItem?.takeIf { it.id == "deezer-$id" }?.let { item ->
+            DeezerTrackResult(id, item.title, item.artist, track.album, item.uri, item.durationMs, "")
+        } ?: run {
+            status = "Search for this Deezer preview again before saving it."
+            return
+        }
+        status = "Saving the 30-second preview on this device…"
+        scope.launch {
+            try {
+                val saved = saveDeezerPreview(context, result)
+                db.musicTracks().put(saved)
+                if (playlistName != null) {
+                    playlists = playlists.map { p -> if (p.name == playlistName && saved.id !in p.trackIds) p.copy(trackIds = p.trackIds + saved.id) else p }
+                    saveMusicPlaylists(context, playlists)
+                    status = "Preview saved and added to $playlistName."
+                } else status = "Preview saved on this device."
+            } catch (e: Exception) {
+                status = e.message ?: "Could not save this preview."
+            }
+        }
+    }
+
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { selected ->
         if (selected.isNotEmpty()) {
             status = "Reading ${selected.size} audio file(s)…"
@@ -346,903 +591,177 @@ internal fun MusicPlayerTab(db: NotesDb, online: OnlineSession?, syncStatus: Str
         }
     }
 
-    val filteredNavidromeTracks = remember(navidromeTracks, libraryFilter, libraryView, genreFilter, selectedAlbumKey, selectedArtist) {
-        val filter = libraryFilter.trim()
-        navidromeTracks.filter { track ->
-            val matchesText = filter.isBlank() || track.title.contains(filter, ignoreCase = true) ||
-                track.artist.contains(filter, ignoreCase = true) || track.album.contains(filter, ignoreCase = true)
-            val matchesGenre = genreFilter == "All genres" || track.genre.equals(genreFilter, ignoreCase = true)
-            val matchesAlbum = selectedAlbumKey == null || "${track.album.ifBlank { "Unknown album" }}|${track.artist}" == selectedAlbumKey
-            val matchesArtist = selectedArtist == null || (if (selectedArtist == "Unknown artist") track.artist.isBlank() else track.artist.equals(selectedArtist, ignoreCase = true))
-            val matchesView = libraryView != "Favorites" || track.isStarred
-            matchesText && matchesGenre && matchesAlbum && matchesArtist && matchesView
-        }.let { result -> if (libraryView == "Recently added") result.sortedByDescending { it.createdAtMs } else result }
+    val designLocalTracks = tracks.map(MusicTrack::toDesignTrack)
+    val designServerTracks = navidromeTracks.map(NavidromeTrack::toDesignTrack)
+    val designLibraryTracks = (designServerTracks + designLocalTracks).distinctBy { it.id }
+    val designPlaylists = playlists.map(MusicPlaylist::toDesignPlaylist)
+    val designFavorites = localFavoriteIds + navidromeTracks.filter { it.isStarred }.map { "nav:${it.id}" }
+    val designDiscoveryResults: List<DesignTrack> = when (searchSource) {
+        "Deezer previews" -> searchResults.map { result -> DesignTrack(
+            id = "deezer:${result.id}", title = result.title, artist = result.artist, album = result.album.ifBlank { "Deezer" },
+            albumId = "deezer:${result.album}", durationSeconds = 30, genre = "Preview", addedDaysAgo = 0,
+            artworkSeed = result.id.hashCode() and Int.MAX_VALUE,
+        ) }
+        "YouTube Music" -> youtubeResults.map { result -> DesignTrack(
+            id = "youtube:${result.videoId}", title = result.title, artist = result.channel, album = "YouTube Music",
+            albumId = "youtube:${result.channel}", durationSeconds = 0, genre = "Music", addedDaysAgo = 0,
+            artworkSeed = result.videoId.hashCode() and Int.MAX_VALUE,
+        ) }
+        "Kikusan YT Music" -> kikusanResults.map { result -> DesignTrack(
+            id = "kikusan:${result.videoId}", title = result.title, artist = result.artist, album = result.album.ifBlank { "Kikusan YT Music" },
+            albumId = "kikusan:${result.album}", durationSeconds = (parseKikusanDurationMs(result.duration) / 1_000L).toInt(),
+            genre = "YouTube Music", addedDaysAgo = 0, artworkSeed = result.videoId.hashCode() and Int.MAX_VALUE,
+        ) }
+        else -> openTrackResults.map { result -> DesignTrack(
+            id = "commons:${result.pageId}", title = result.title, artist = result.artist.ifBlank { "Creator not listed" },
+            album = result.license.ifBlank { "Open-license audio" }, albumId = "commons:${result.license}", durationSeconds = 0,
+            genre = result.license.ifBlank { "Open license" }, addedDaysAgo = 0, artworkSeed = result.pageId.hashCode() and Int.MAX_VALUE,
+            licenseUrl = result.licenseUrl, attribution = result.attribution, sourceUrl = result.pageUrl,
+        ) }
     }
-    val libraryGenres = remember(navidromeTracks) {
-        listOf("All genres") + navidromeTracks.map { it.genre.trim() }.filter { it.isNotBlank() }.distinct().sorted().take(8)
-    }
-    val albumGroups = remember(filteredNavidromeTracks) {
-        filteredNavidromeTracks.groupBy { "${it.album.ifBlank { "Unknown album" }}|${it.artist}" }
-            .map { (key, songs) ->
-                val first = songs.first()
-                NavidromeBrowseGroup(key, first.album.ifBlank { "Unknown album" }, first.artist.ifBlank { "Various artists" }, first.coverArtId, songs.size)
+    val currentDesignTrack = service?.currentItem?.let { item ->
+        when {
+            item.id.startsWith("navidrome-") -> navidromeTracks.firstOrNull { it.id == item.id.removePrefix("navidrome-") }?.toDesignTrack()
+            item.id.startsWith("deezer-") -> tracks.firstOrNull { it.id == item.id }?.toDesignTrack() ?: searchResults.firstOrNull { it.id == item.id.removePrefix("deezer-") }?.let { result ->
+                DesignTrack("deezer:${result.id}", result.title, result.artist, result.album.ifBlank { "Deezer" }, "deezer:${result.album}", 30, "Preview", 0, result.id.hashCode() and Int.MAX_VALUE)
             }
-            .sortedBy { it.title.lowercase() }
+            item.id.startsWith("kikusan-") -> kikusanResults.firstOrNull { it.videoId == item.id.removePrefix("kikusan-") }?.let { result ->
+                DesignTrack("kikusan:${result.videoId}", result.title, result.artist, result.album, "kikusan:${result.album}", (item.durationMs / 1_000L).toInt(), "YouTube Music", 0, result.videoId.hashCode() and Int.MAX_VALUE)
+            }
+            else -> tracks.firstOrNull { it.id == item.id }?.toDesignTrack() ?: DesignTrack(
+                id = "local:${item.id}", title = item.title, artist = item.artist, album = "On this device", albumId = "local:unknown",
+                durationSeconds = (item.durationMs / 1_000L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt(), genre = "On device", addedDaysAgo = 0,
+                artworkSeed = item.id.hashCode() and Int.MAX_VALUE,
+            )
+        }
     }
-    val artistGroups = remember(filteredNavidromeTracks) {
-        filteredNavidromeTracks.groupBy { it.artist.ifBlank { "Unknown artist" } }
-            .map { (artist, songs) -> NavidromeBrowseGroup(artist, artist, "Artist", songs.first().coverArtId, songs.size) }
-            .sortedBy { it.title.lowercase() }
+    val serverSummary = when {
+        !navidromeConnected -> "Not connected"
+        navidromeStatus.isNotBlank() -> navidromeStatus
+        navidromeLoading -> "Connecting and loading your library…"
+        else -> "Connected · ${navidromeTracks.size} tracks"
     }
-    val activeNavidromeConfig = remember(navidromeConnected, navidromeConfigRevision) {
-        if (navidromeConnected) loadNavidromeConfig(context) else null
-    }
-    val activeItem = service?.currentItem
+    val currentDuration = service?.currentItem?.durationMs ?: 0L
+    val currentProgress = if (currentDuration > 0L) (service?.positionMs ?: 0L).toFloat() / currentDuration.toFloat() else 0f
+    val queueLabel = if ((service?.queueCount ?: 0) > 0) "${service?.queuePosition ?: 1} of ${service?.queueCount ?: 1}" else "1 of 1"
 
-    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Card(
-            shape = RoundedCornerShape(28.dp),
-            colors = androidx.compose.material3.CardDefaults.cardColors(containerColor = AppPalette.Surface),
-        ) {
-            Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                Box(
-                    Modifier.fillMaxWidth()
-                        .clip(RoundedCornerShape(22.dp))
-                        .background(Brush.linearGradient(listOf(Color(0xFF32A96B), Color(0xFF17603A), Color(0xFF0A2516))))
-                        .padding(horizontal = 20.dp, vertical = 22.dp),
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                            Text(
-                                if (musicSection == "Home" && navidromeConnected) "YOUR MUSIC · YOUR SERVER" else "YOUR SOUND · YOUR WAY",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = Color(0xFFD6FFE2),
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = 1.6.sp,
-                            )
-                            Text(
-                                when (musicSection) { "Home" -> "Your music, in one place"; "Playlists" -> "Your library"; "Internet songs" -> "Discover music"; else -> "Find your mix" },
-                                style = MaterialTheme.typography.headlineMedium,
-                                color = Color.White,
-                                fontWeight = FontWeight.ExtraBold,
-                                letterSpacing = (-0.6).sp,
-                            )
-                            Text(
-                                when (musicSection) {
-                                    "Home" -> if (navidromeConnected) "${navidromeTracks.size} tracks on your server" else "Connect Navidrome to browse your server library"
-                                    "Playlists" -> "${tracks.count { !it.localUri.isNullOrBlank() }} tracks · yours to play"
-                                    "Internet songs" -> "Search, stream, and save your next favorite"
-                                    else -> "Build a mood and let the music flow"
-                                },
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = Color(0xFFD5E9DD),
-                            )
-                        }
-                        Surface(
-                            modifier = Modifier.size(58.dp),
-                            shape = CircleShape,
-                            color = Color.White.copy(alpha = 0.12f),
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(Icons.Default.MusicNote, contentDescription = null, tint = Color(0xFFC5F5D6), modifier = Modifier.size(30.dp))
-                            }
-                        }
-                    }
-                }
-                if (musicSection in setOf("Internet songs", "Random playlists")) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    MusicSectionPill("Discover songs", musicSection == "Internet songs") { musicSection = "Internet songs" }
-                    MusicSectionPill("Surprise me", musicSection == "Random playlists") { musicSection = "Random playlists" }
-                }
-                if (musicSection == "Playlists") {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(value = newPlaylistName, onValueChange = { newPlaylistName = it.take(80) }, modifier = Modifier.weight(1f), singleLine = true, label = { Text("New playlist") }, shape = RoundedCornerShape(14.dp))
-                        IconButton(onClick = {
-                            val name = newPlaylistName.trim()
-                            if (name.isNotEmpty() && playlists.none { it.name.equals(name, true) }) {
-                                playlists = playlists + MusicPlaylist(name, emptyList())
-                                saveMusicPlaylists(context, playlists)
-                                selectedPlaylist = name
-                                newPlaylistName = ""
-                            }
-                        }, enabled = newPlaylistName.isNotBlank()) { Icon(Icons.Default.Add, contentDescription = "Create playlist") }
-                        if (online != null) IconButton(onClick = {
-                            if (djBusy) return@IconButton
-                            djBusy = true
-                            status = "AI DJ is curating your on-device library…"
-                            scope.launch {
-                                try {
-                                    val secretStore = PhoneAiKeys(context)
-                                    val keyList = request("/keys", token = online.token).getJSONArray("keys")
-                                    val key = (0 until keyList.length()).map { keyList.getJSONObject(it) }.firstNotNullOfOrNull { item ->
-                                        val id = item.optString("id")
-                                        val provider = item.optString("provider")
-                                        val secret = runCatching { secretStore.get(online.id, id) }.getOrNull()
-                                        if (secret.isNullOrBlank() || provider !in setOf("openrouter", "nvidia")) null else Triple(provider, secret, item.optString("model"))
-                                    } ?: error("Add an OpenRouter or NVIDIA key in AI settings first.")
-                                    val pool = tracks.filter { !it.localUri.isNullOrBlank() }.take(80)
-                                    check(pool.isNotEmpty()) { "Add local audio before asking AI DJ to curate a playlist." }
-                                    val catalog = JSONArray().apply { pool.forEach { put(JSONObject().put("id", it.id).put("title", it.title).put("artist", it.artist)) } }
-                                    val prompt = "Curate a coherent listening set of up to 20 tracks from this catalog. Return only the selected track IDs, one per line, exactly as given. Do not invent IDs. Catalog: $catalog"
-                                    val answer = phoneAiChat(key.first, key.second, key.third.ifBlank { if (key.first == "nvidia") "meta/llama-3.3-70b-instruct" else "openrouter/auto" }, JSONArray().put(JSONObject().put("role", "user").put("content", prompt)), false).text
-                                    val allowed = pool.associateBy { it.id }
-                                    val chosen = answer.lines().map { it.trim().removePrefix("-").trim().trim('`', '"') }.mapNotNull { allowed[it]?.id }.distinct().take(20)
-                                    check(chosen.isNotEmpty()) { "AI DJ returned no matching tracks. Try again or check the selected provider model." }
-                                    val name = "AI DJ · ${System.currentTimeMillis() % 100000}"
-                                    playlists = playlists + MusicPlaylist(name, chosen)
-                                    saveMusicPlaylists(context, playlists)
-                                    selectedPlaylist = name
-                                    status = "AI DJ made a $name playlist from your local tracks."
-                                } catch (e: Exception) { status = e.message ?: "AI DJ could not create a playlist." }
-                                finally { djBusy = false }
-                            }
-                        }, enabled = !djBusy) {
-                            if (djBusy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp) else Icon(Icons.Default.AutoAwesome, contentDescription = "AI DJ")
-                        }
-                    }
-                } else if (musicSection == "Home") {
-                    if (navidromeConnected && !editingNavidrome) {
-                        Surface(color = AppPalette.AccentContainer, shape = RoundedCornerShape(18.dp)) {
-                            Row(
-                                Modifier.fillMaxWidth().padding(start = 13.dp, end = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Icon(Icons.Default.CloudSync, contentDescription = null, tint = AppPalette.Accent)
-                                Column(Modifier.weight(1f)) {
-                                    Text("CONNECTED TO NAVIDROME", style = MaterialTheme.typography.labelMedium, color = AppPalette.Accent, fontWeight = FontWeight.Bold, letterSpacing = 0.7.sp)
-                                    Text(navidromeBaseUrl, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                                IconButton(onClick = { refreshNavidromeLibrary() }, enabled = !navidromeLoading) {
-                                    if (navidromeLoading) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                                    else Icon(Icons.Default.Refresh, contentDescription = "Refresh server library")
-                                }
-                                IconButton(onClick = { editingNavidrome = true }) {
-                                    Icon(Icons.Default.Edit, contentDescription = "Edit Navidrome connection")
-                                }
-                            }
-                        }
-                        OutlinedTextField(
-                            value = libraryFilter,
-                            onValueChange = { libraryFilter = it },
-                            modifier = Modifier.fillMaxWidth(),
-                            label = { Text("Filter your server music") },
-                            placeholder = { Text("Song, artist, or album") },
-                            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                            singleLine = true,
-                            shape = RoundedCornerShape(18.dp),
-                        )
-                        Text("QUICK BROWSE", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
-                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf("Songs", "Albums", "Artists", "Recently added", "Favorites").forEach { view ->
-                                MusicSourcePill(
-                                    label = when (view) { "Favorites" -> "♥  Liked"; "Recently added" -> "◷  Recent"; else -> view },
-                                    selected = libraryView == view,
-                                    onClick = {
-                                        libraryView = view
-                                        selectedAlbumKey = null
-                                        selectedArtist = null
-                                    },
-                                )
-                            }
-                        }
-                        if (libraryGenres.size > 1) Row(
-                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            libraryGenres.forEach { genre ->
-                                MusicSourcePill(genre, genreFilter == genre) { genreFilter = genre }
-                            }
-                        }
-                        if (selectedAlbumKey != null || selectedArtist != null) {
-                            TextButton(onClick = {
-                                selectedAlbumKey = null
-                                selectedArtist = null
-                                libraryView = "Albums"
-                            }) { Text("← Back to albums and artists") }
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
-                                onClick = { filteredNavidromeTracks.firstOrNull()?.let { playNavidromeTrack(it, filteredNavidromeTracks) } },
-                                enabled = filteredNavidromeTracks.isNotEmpty(),
-                            ) {
-                                Icon(Icons.Default.PlayArrow, contentDescription = null)
-                                Spacer(Modifier.width(6.dp))
-                                Text("Play all")
-                            }
-                            Button(
-                                onClick = {
-                                    val shuffled = filteredNavidromeTracks.shuffled()
-                                    shuffled.firstOrNull()?.let { playNavidromeTrack(it, shuffled) }
-                                },
-                                enabled = filteredNavidromeTracks.isNotEmpty(),
-                            ) {
-                                Icon(Icons.Default.Shuffle, contentDescription = null)
-                                Spacer(Modifier.width(6.dp))
-                                Text("Shuffle")
-                            }
-                        }
-                    } else {
-                        Text("Connect to your Navidrome library", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                        OutlinedTextField(
-                            value = navidromeBaseUrl,
-                            onValueChange = { navidromeBaseUrl = it.take(500) },
-                            modifier = Modifier.fillMaxWidth(),
-                            singleLine = true,
-                            label = { Text("Navidrome HTTPS address") },
-                            placeholder = { Text("https://music.example.net") },
-                        )
-                        OutlinedTextField(
-                            value = navidromeUsername,
-                            onValueChange = { navidromeUsername = it.take(200) },
-                            modifier = Modifier.fillMaxWidth(),
-                            singleLine = true,
-                            label = { Text("Username") },
-                        )
-                        OutlinedTextField(
-                            value = navidromePassword,
-                            onValueChange = { navidromePassword = it.take(500) },
-                            modifier = Modifier.fillMaxWidth(),
-                            singleLine = true,
-                            label = { Text("Password") },
-                            placeholder = { Text(if (navidromeConnected) "Saved securely · blank keeps current password" else "Required") },
-                            visualTransformation = PasswordVisualTransformation(),
-                        )
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(onClick = { connectNavidrome() }, enabled = !navidromeLoading && navidromeBaseUrl.isNotBlank() && navidromeUsername.isNotBlank()) {
-                                if (navidromeLoading) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                                else Icon(Icons.Default.CloudSync, contentDescription = null)
-                                Spacer(Modifier.width(6.dp))
-                                Text(if (navidromeConnected) "Save & reload" else "Connect & load music")
-                            }
-                            if (navidromeConnected) TextButton(onClick = {
-                                navidromeBaseUrl = loadNavidromeConfig(context)?.baseUrl.orEmpty()
-                                navidromeUsername = loadNavidromeConfig(context)?.username.orEmpty()
-                                navidromePassword = ""
-                                editingNavidrome = false
-                            }) { Text("Cancel") }
-                            if (navidromeConnected) TextButton(onClick = {
-                                try {
-                                    forgetNavidromeConfig(context)
-                                    navidromeConnected = false
-                                    navidromeConfigRevision++
-                                    editingNavidrome = true
-                                    navidromeTracks = emptyList()
-                                    navidromeLibraryLoaded = false
-                                    navidromeBaseUrl = ""
-                                    navidromeUsername = ""
-                                    navidromePassword = ""
-                                    navidromeStatus = "Navidrome connection removed from this device."
-                                } catch (e: Exception) { navidromeStatus = e.message ?: "Could not remove the connection." }
-                            }) { Text("Forget") }
-                        }
-                    }
-                    if (navidromeStatus.isNotBlank()) {
-                        Surface(color = AppPalette.SurfaceElevated, shape = RoundedCornerShape(14.dp)) {
-                            Text(navidromeStatus, Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    }
-                    if (editingNavidrome || !navidromeConnected) Text(
-                        "Your library streams directly from Navidrome. The password is encrypted on this device, never synced to Notepad. Use an HTTPS server address.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                } else {
-                    if (musicSection == "Internet songs") Row(
-                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        listOf("Deezer previews", "Open-license tracks", "YouTube Music", "Kikusan YT Music").forEach { source ->
-                            MusicSourcePill(
-                                label = when (source) {
-                                    "Deezer previews" -> "Deezer"
-                                    "Open-license tracks" -> "Open license"
-                                    "Kikusan YT Music" -> "Kikusan"
-                                    else -> source
-                                },
-                                selected = searchSource == source,
-                                onClick = { searchSource = source },
-                            )
-                        }
-                    }
-                    if (musicSection == "Internet songs" && searchSource == "YouTube Music") {
-                        OutlinedTextField(
-                            value = youtubeKeyInput,
-                            onValueChange = { youtubeKeyInput = it.take(256) },
-                            modifier = Modifier.fillMaxWidth(),
-                            singleLine = true,
-                            label = { Text("YouTube Data API key") },
-                            supportingText = { Text("Official video search only. Get a key from Google Cloud Console with YouTube Data API v3 enabled; saved encrypted on this phone.") },
-                            visualTransformation = PasswordVisualTransformation(),
-                            shape = RoundedCornerShape(14.dp),
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Button(onClick = {
-                                try {
-                                    youtubeKeyStore?.save(youtubeKeyInput) ?: error("Secure key storage is unavailable on this device.")
-                                    status = "YouTube API key saved securely on this phone."
-                                } catch (e: Exception) { status = e.message ?: "Could not save the YouTube API key." }
-                            }, enabled = youtubeKeyInput.isNotBlank()) { Icon(Icons.Default.Check, contentDescription = null); Spacer(Modifier.width(6.dp)); Text("Save key") }
-                            Button(onClick = {
-                                try { youtubeKeyStore?.remove(); youtubeKeyInput = ""; status = "YouTube API key removed from this phone." }
-                                catch (e: Exception) { status = e.message ?: "Could not remove the YouTube API key." }
-                            }, enabled = youtubeKeyInput.isNotBlank()) { Icon(Icons.Default.Close, contentDescription = null); Spacer(Modifier.width(6.dp)); Text("Clear") }
-                        }
-                    }
-                    OutlinedTextField(
-                        value = query,
-                        onValueChange = { query = it },
-                        modifier = Modifier.fillMaxWidth(),
-                        label = { Text(if (musicSection == "Random playlists") "What mood are you in?" else "Search songs, artists, or albums") },
-                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                        singleLine = true,
-                        shape = RoundedCornerShape(18.dp),
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Button(onClick = {
-                            searching = true
-                            val randomQuery = if (musicSection == "Random playlists") listOf("jazz instrumental", "classical piano", "ambient electronic", "folk acoustic", "nature sounds").random() else ""
-                            val requestQuery = if (musicSection == "Random playlists") (query.trim().ifBlank { randomQuery } + " ${listOf("music", "instrumental", "live", "acoustic").random()}") else query.trim()
-                            if (requestQuery.isBlank()) { searching = false; return@Button }
-                            if (musicSection == "Random playlists") {
-                                val name = "Discovery · ${requestQuery.take(40)}"
-                                if (playlists.none { it.name == name }) { playlists = playlists + MusicPlaylist(name, emptyList()); saveMusicPlaylists(context, playlists) }
-                                randomPlaylistName = name
-                                selectedPlaylist = name
-                            }
-                            status = if (musicSection == "Random playlists") "Discovering an open-license mix for $requestQuery…" else "Searching ${when (searchSource) { "Deezer previews" -> "Deezer previews"; "YouTube Music" -> "YouTube music videos"; "Kikusan YT Music" -> "your Kikusan music host"; else -> "open-license audio" }}…"
-                            scope.launch {
-                                try {
-                                    kikusanResults = emptyList()
-                                    if (musicSection == "Internet songs" && searchSource == "Kikusan YT Music") {
-                                        val baseUrl = savedKikusanBaseUrl(context) ?: error("Set your HTTPS Kikusan URL and reverse-proxy credentials in Settings first.")
-                                        kikusanResults = searchKikusan(context, baseUrl, requestQuery)
-                                        searchResults = emptyList()
-                                        openTrackResults = emptyList()
-                                        youtubeResults = emptyList()
-                                        status = if (kikusanResults.isEmpty()) "No Kikusan YouTube Music results found." else "${kikusanResults.size} results. Playback streams from Kikusan; queued downloads stay on that host."
-                                    } else if (musicSection == "Random playlists" || searchSource == "Open-license tracks") {
-                                        openTrackResults = searchWikimediaAudio(requestQuery); searchResults = emptyList(); youtubeResults = emptyList()
-                                        status = if (openTrackResults.isEmpty()) "No matching open-license tracks found. Try another mood." else "Found ${openTrackResults.size} open-license tracks. Save individual tracks on this phone to build a playlist."
-                                    } else if (searchSource == "YouTube Music") {
-                                        val key = youtubeKeyStore?.get().orEmpty()
-                                        check(key.isNotBlank()) { "Save your YouTube Data API key above before searching." }
-                                        youtubeResults = searchYouTubeMusic(requestQuery, key); searchResults = emptyList(); openTrackResults = emptyList()
-                                        status = if (youtubeResults.isEmpty()) "No YouTube music-category videos found." else "${youtubeResults.size} results. Tap one to open it in YouTube Music; playback happens there."
-                                    } else {
-                                        searchResults = searchDeezerTracks(requestQuery); openTrackResults = emptyList(); youtubeResults = emptyList()
-                                        status = if (searchResults.isEmpty()) "No preview tracks found." else "${searchResults.size} preview tracks found."
-                                    }
-                                } catch (e: Exception) { status = e.message ?: "Music search failed." }
-                                finally { searching = false }
-                            }
-                        }, enabled = !searching && (query.isNotBlank() || musicSection == "Random playlists")) {
-                            if (searching) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp) else Icon(Icons.Default.Search, contentDescription = null)
-                            Spacer(Modifier.width(6.dp)); Text(if (musicSection == "Random playlists") "Surprise me" else "Search")
-                        }
-                        if (musicSection == "Internet songs") Button(onClick = { filePicker.launch(arrayOf("audio/*")) }) {
-                            Icon(Icons.Default.Add, contentDescription = null); Spacer(Modifier.width(6.dp)); Text("Add local audio")
-                        }
-                    }
-                    Text(
-                        when {
-                            musicSection == "Internet songs" && searchSource == "Kikusan YT Music" -> "Kikusan runs separately from Notepad. Search and preview use its authenticated HTTPS API; queued downloads are stored on that host only. Configure the gateway credentials in Settings."
-                            musicSection == "Internet songs" && searchSource == "YouTube Music" -> "YouTube has no supported public Music playback API. Search uses the official YouTube Data API; full playback opens the YouTube Music app or website. Search quota and Google API terms apply. Notepad never downloads or syncs that audio."
-                            else -> "Audio is played or saved on this phone. Notepad sync sends metadata and license attribution only; Internet availability and rights depend on each source."
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-        }
-
-        if (activeItem != null) {
-            Surface(
-                modifier = Modifier.fillMaxWidth().clickable { showNowPlaying = true },
-                color = AppPalette.SurfaceElevated,
-                shape = RoundedCornerShape(18.dp),
-            ) {
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    MusicArtwork(id = activeItem.id, modifier = Modifier.size(46.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(activeItem.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
-                        Text(
-                            "${service?.queuePosition ?: 0}/${service?.queueCount ?: 0} · " + when {
-                                service?.isPreparing == true -> "Preparing…"
-                                service?.playbackError?.isNotBlank() == true -> service?.playbackError.orEmpty()
-                                service?.isPlaying == true -> "${formatMusicTime(service?.positionMs ?: 0L)} · ${formatMusicTime(activeItem.durationMs)}"
-                                else -> "Paused"
-                            },
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
-                    IconButton(onClick = { service?.skip(-1) }) { Icon(Icons.Default.SkipPrevious, "Previous") }
-                    IconButton(onClick = { service?.togglePlayback() }, enabled = service?.isPreparing != true) {
-                        Icon(if (service?.isPlaying == true) Icons.Default.Pause else Icons.Default.PlayArrow, if (service?.isPlaying == true) "Pause" else "Play")
-                    }
-                    IconButton(onClick = { service?.skip(1) }) { Icon(Icons.Default.SkipNext, "Next") }
-                }
-            }
-        }
-
-        if (status.isNotBlank()) {
-            Surface(color = AppPalette.SurfaceElevated, shape = RoundedCornerShape(14.dp)) {
-                Text(status, Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-        if (online != null && (syncStatus?.startsWith("Sync failed") == true || syncStatus?.contains("Music metadata stays on this device") == true)) {
-            Text(syncStatus.orEmpty(), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-        }
-
-        LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 20.dp)) {
-            if (musicSection == "Home") {
-                item {
-                    Text(
-                        if (libraryFilter.isBlank() && genreFilter == "All genres" && libraryView == "Songs") "YOUR SERVER LIBRARY · ${navidromeTracks.size} TRACKS" else "${filteredNavidromeTracks.size} RESULTS · ${navidromeTracks.size} TRACKS ON SERVER",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                if (!navidromeConnected) item {
-                    Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(18.dp)) {
-                        Text("Connect your Navidrome server above to see and play its complete music collection here.", Modifier.fillMaxWidth().padding(16.dp))
-                    }
-                }
-                if (navidromeConnected && navidromeLoading && navidromeTracks.isEmpty()) item {
-                    Row(Modifier.fillMaxWidth().padding(18.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
-                        Text("Reading your server library…", style = MaterialTheme.typography.bodyMedium)
-                    }
-                }
-                if (navidromeConnected && !navidromeLoading && filteredNavidromeTracks.isEmpty()) item {
-                    Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(18.dp)) {
-                        Text(
-                            when {
-                                navidromeTracks.isEmpty() -> "No tracks are available yet. Refresh the library or check your Navidrome music folders."
-                                libraryView == "Favorites" -> "No liked songs yet. Tap the heart beside a track to save a favorite."
-                                libraryView == "Albums" -> "No albums match the current search or genre filter."
-                                libraryView == "Artists" -> "No artists match the current search or genre filter."
-                                else -> "No songs match this filter. Try another title, artist, album, or genre."
-                            },
-                            Modifier.fillMaxWidth().padding(16.dp),
-                        )
-                    }
-                }
-                if (libraryView == "Albums") {
-                    item { Text("ALBUMS · ${albumGroups.size}", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                    items(albumGroups, key = { "album-${it.key}" }) { group ->
-                        Card(onClick = {
-                            selectedAlbumKey = group.key
-                            selectedArtist = null
-                            libraryView = "Songs"
-                        }, shape = RoundedCornerShape(20.dp)) {
-                            Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                MusicArtwork(
-                                    id = group.key,
-                                    imageUrl = activeNavidromeConfig?.let { navidromeCoverArtUrl(it, group.coverArtId) },
-                                    modifier = Modifier.size(68.dp),
-                                )
-                                Column(Modifier.weight(1f)) {
-                                    Text(group.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                                    Text(group.subtitle, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
-                                    Text("${group.trackCount} songs", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                                }
-                                Icon(Icons.Default.PlayArrow, contentDescription = "Browse ${group.title}", tint = MaterialTheme.colorScheme.primary)
-                            }
-                        }
-                    }
-                } else if (libraryView == "Artists") {
-                    item { Text("ARTISTS · ${artistGroups.size}", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                    items(artistGroups, key = { "artist-${it.key}" }) { group ->
-                        Card(onClick = {
-                            selectedArtist = group.key
-                            selectedAlbumKey = null
-                            libraryView = "Songs"
-                        }, shape = RoundedCornerShape(20.dp)) {
-                            Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                Surface(shape = CircleShape, color = AppPalette.SurfaceVariant) {
-                                    MusicArtwork(
-                                        id = group.key,
-                                        imageUrl = activeNavidromeConfig?.let { navidromeCoverArtUrl(it, group.coverArtId) },
-                                        modifier = Modifier.size(62.dp).clip(CircleShape),
-                                    )
-                                }
-                                Column(Modifier.weight(1f)) {
-                                    Text(group.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                                    Text("${group.trackCount} tracks in your library", style = MaterialTheme.typography.bodySmall)
-                                }
-                                Icon(Icons.Default.PlayArrow, contentDescription = "Browse ${group.title}", tint = MaterialTheme.colorScheme.primary)
-                            }
-                        }
-                    }
-                } else {
-                    item {
-                        Text(
-                            when {
-                                selectedAlbumKey != null -> "ALBUM TRACKS · ${filteredNavidromeTracks.size}"
-                                selectedArtist != null -> "ARTIST TRACKS · ${filteredNavidromeTracks.size}"
-                                libraryView == "Favorites" -> "YOUR LIKED SONGS · ${filteredNavidromeTracks.size}"
-                                libraryView == "Recently added" -> "FRESH FROM YOUR SERVER · ${filteredNavidromeTracks.size}"
-                                else -> "ALL SONGS · ${filteredNavidromeTracks.size}"
-                            },
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    items(filteredNavidromeTracks, key = { "navidrome-${it.id}" }) { track ->
-                        Card(
-                            modifier = Modifier.fillMaxWidth().clickable { playNavidromeTrack(track) },
-                            shape = RoundedCornerShape(18.dp),
-                            colors = androidx.compose.material3.CardDefaults.cardColors(containerColor = AppPalette.Surface),
-                        ) {
-                            Row(
-                                Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(9.dp),
-                            ) {
-                                MusicArtwork(
-                                    id = track.id,
-                                    imageUrl = activeNavidromeConfig?.let { config -> navidromeCoverArtUrl(config, track.coverArtId) },
-                                    modifier = Modifier.size(58.dp),
-                                )
-                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                    Text(track.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                                    Text(
-                                        listOf(track.artist, track.album, track.year.takeIf { it > 0 }?.toString(), track.genre.takeIf { it.isNotBlank() })
-                                            .filterNotNull().filter { it.isNotBlank() }.joinToString(" · ").ifBlank { "Navidrome server" },
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        style = MaterialTheme.typography.bodySmall,
-                                    )
-                                }
-                                Text(formatMusicTime(track.durationMs), style = MaterialTheme.typography.labelSmall)
-                                IconButton(onClick = { toggleNavidromeFavorite(track) }, enabled = favoriteBusyId == null) {
-                                    Icon(
-                                        if (track.isStarred) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                                        contentDescription = if (track.isStarred) "Remove from favorites" else "Add to favorites",
-                                        tint = if (track.isStarred) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                                IconButton(onClick = { playNavidromeTrack(track) }) {
-                                    Icon(Icons.Default.PlayArrow, contentDescription = "Play ${track.title}", tint = MaterialTheme.colorScheme.primary)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            if (musicSection == "Playlists") {
-                item { Text("YOUR PLAYLISTS · ${playlists.size}", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                if (playlists.isEmpty()) item {
-                    Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(16.dp)) {
-                        Text("Create a playlist, then choose it and tap the playlist icon beside a local track. AI DJ can curate one from your saved AI key.", Modifier.fillMaxWidth().padding(16.dp))
-                    }
-                }
-                items(playlists, key = { "playlist-${it.name}" }) { playlist ->
-                    val isSelected = selectedPlaylist == playlist.name
-                    Card(onClick = { selectedPlaylist = if (isSelected) null else playlist.name }) {
-                        Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            MusicArtwork(id = playlist.name, modifier = Modifier.size(52.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(playlist.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text("${playlist.trackIds.size} tracks · stored only on this device", style = MaterialTheme.typography.bodySmall)
-                            }
-                            IconButton(onClick = {
-                                val playable = playlist.trackIds.mapNotNull { id -> tracks.firstOrNull { it.id == id && !it.localUri.isNullOrBlank() } }
-                                if (playable.isEmpty()) status = "Add playable tracks to this playlist first."
-                                else {
-                                    val queue = playable.map { track -> MusicPlaybackItem(track.id, track.title, track.artist, track.localUri.orEmpty(), track.durationMs) }
-                                    runWithNotificationPermission {
-                                        service?.let { startServiceIfNeeded(); it.playQueue(queue, 0) } ?: run { status = "Player is still starting; try again." }
-                                    }
-                                }
-                            }) { Icon(Icons.Default.PlayArrow, contentDescription = "Play ${playlist.name}") }
-                        }
-                    }
-                }
-                val selected = playlists.firstOrNull { it.name == selectedPlaylist }
-                item { Text(if (selected == null) "ON-DEVICE LIBRARY · ${tracks.count { !it.localUri.isNullOrBlank() }}" else "${selected.name.uppercase()} · ${selected.trackIds.size} TRACKS", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-            }
-            if (musicSection == "Internet songs" && kikusanResults.isNotEmpty()) {
-                item { Text("KIKUSAN · YOUTUBE MUSIC · ${kikusanResults.size}", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                items(kikusanResults, key = { "kikusan-${it.videoId}" }) { track ->
-                    Card {
-                        Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            MusicArtwork(id = track.videoId, fetchYouTubeThumbnail = true, modifier = Modifier.size(54.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(track.title, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                                Text(listOf(track.artist, track.album, track.duration).filter { it.isNotBlank() }.joinToString(" · "), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
-                            }
-                            IconButton(onClick = {
-                                try {
-                                    val base = savedKikusanBaseUrl(context) ?: error("Save the Kikusan URL and gateway credentials in Settings first.")
-                                    runWithNotificationPermission {
-                                        service?.let {
-                                            startServiceIfNeeded()
-                                            it.playQueue(listOf(MusicPlaybackItem("kikusan-${track.videoId}", track.title, track.artist, kikusanPreviewUrl(base, track.videoId), parseKikusanDurationMs(track.duration), kikusanPlaybackHeaders(context))), 0)
-                                        } ?: run { status = "Player is still starting; try again in a moment." }
-                                    }
-                                } catch (e: Exception) { status = e.message ?: "Could not play this Kikusan stream." }
-                            }) { Icon(Icons.Default.PlayArrow, contentDescription = "Stream from Kikusan") }
-                            IconButton(onClick = {
-                                if (downloadingKikusanId != null) return@IconButton
-                                downloadingKikusanId = track.videoId
-                                scope.launch {
-                                    try {
-                                        val base = savedKikusanBaseUrl(context) ?: error("Save the Kikusan URL and gateway credentials in Settings first.")
-                                        val jobId = queueDownloadToKikusan(context, base, track)
-                                        status = "Queued on Kikusan (job ${jobId.take(8)}…). Waiting for its single download worker…"
-                                        waitForKikusanQueueJob(context, base, jobId) { job ->
-                                            status = when (job.state) {
-                                                "downloading" -> "Kikusan is downloading ${job.progress.toInt().coerceIn(0, 100)}%…"
-                                                else -> "Kikusan download is queued…"
-                                            }
-                                        }
-                                        status = "Download completed on your Kikusan music host. Audio was not sent to the Notepad server or saved by Notepad."
-                                    } catch (e: Exception) { status = e.message ?: "Kikusan download failed." }
-                                    finally { downloadingKikusanId = null }
-                                }
-                            }, enabled = downloadingKikusanId == null) {
-                                if (downloadingKikusanId == track.videoId) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                                else Icon(Icons.Default.Download, contentDescription = "Queue download on Kikusan host")
-                            }
-                        }
-                    }
-                }
-            }
-            if (musicSection == "Internet songs" && youtubeResults.isNotEmpty()) {
-                item { Text("YOUTUBE MUSIC SEARCH · ${youtubeResults.size}", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                items(youtubeResults, key = { "youtube-${it.videoId}" }) { result ->
-                    Card(onClick = {
-                        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, youTubeMusicWatchUri(result.videoId))) }
-                            .onFailure { status = "Could not open YouTube Music. Check that a browser or YouTube Music app is installed." }
-                    }) {
-                        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            MusicArtwork(id = result.videoId, fetchYouTubeThumbnail = true, modifier = Modifier.size(54.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(result.title, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                                Text(result.channel, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
-                            }
-                            Icon(Icons.Default.PlayArrow, contentDescription = "Open in YouTube Music")
-                        }
-                    }
-                }
-            }
-            if (musicSection == "Internet songs" && searchResults.isNotEmpty()) {
-                item { Text("DEEZER PREVIEWS · ${searchResults.size}", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                items(searchResults, key = { "deezer-${it.id}" }) { result ->
-                    val alreadySaved = tracks.any { it.id == "deezer-${result.id}" && !it.localUri.isNullOrBlank() }
-                    Card {
-                        Row(
-                            Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            MusicArtwork(id = result.id, imageUrl = result.coverUrl, modifier = Modifier.size(54.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(result.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                                Text(listOf(result.artist, result.album).filter { it.isNotBlank() }.joinToString(" · "), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
-                            }
-                            IconButton(onClick = { playSearchResults(searchResults.indexOf(result)) }) {
-                                Icon(Icons.Default.PlayArrow, contentDescription = "Play preview")
-                            }
-                            IconButton(
-                                enabled = !alreadySaved,
-                                onClick = {
-                                    status = "Saving 30-second preview on this device…"
-                                    scope.launch {
-                                        try {
-                                            val track = saveDeezerPreview(context, result)
-                                            db.musicTracks().put(track)
-                                            status = "Preview saved on this device."
-                                        } catch (e: Exception) {
-                                            status = e.message ?: "Could not save this preview."
-                                        }
-                                    }
-                                },
-                            ) {
-                                Icon(Icons.Default.Download, contentDescription = if (alreadySaved) "Preview saved" else "Save preview on device")
-                            }
-                        }
-                    }
-                }
-            }
-            if (musicSection != "Home" && musicSection != "Playlists" && openTrackResults.isNotEmpty()) {
-                item { Text("OPEN-LICENSE FULL TRACKS · ${openTrackResults.size}", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                items(openTrackResults, key = { "commons-${it.pageId}" }) { result ->
-                    val alreadySaved = tracks.any { it.id == "commons-${result.pageId}" && !it.localUri.isNullOrBlank() }
-                    Card {
-                        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(result.title, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
-                            Text(result.artist.ifBlank { "Creator not listed" }, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
-                            Text("License: ${result.license}${result.licenseUrl.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text("Source: ${result.pageUrl}", maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text("Attribution: ${result.attribution}", maxLines = 3, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
-                            Button(
-                                enabled = !alreadySaved,
-                                onClick = {
-                                    status = "Downloading open-license track to this device…"
-                                    scope.launch {
-                                        try {
-                                            val track = downloadWikimediaAudio(context, result)
-                                            db.musicTracks().put(track)
-                                            if (musicSection == "Random playlists" && randomPlaylistName.isNotBlank()) {
-                                                playlists = playlists.map { playlist -> if (playlist.name == randomPlaylistName && track.id !in playlist.trackIds) playlist.copy(trackIds = playlist.trackIds + track.id) else playlist }
-                                                saveMusicPlaylists(context, playlists)
-                                            }
-                                            status = if (musicSection == "Random playlists") "Saved on this device and added to $randomPlaylistName. Metadata only syncs to Notepad." else "Full track downloaded on this device. Attribution and license saved."
-                                        } catch (e: Exception) {
-                                            status = e.message ?: "Could not download this track."
-                                        }
-                                    }
-                                },
-                            ) {
-                                Icon(Icons.Default.Download, contentDescription = null)
-                                Spacer(Modifier.width(6.dp))
-                                Text(if (alreadySaved) "Downloaded" else "Download full track")
-                            }
-                        }
-                    }
-                }
-            }
-            if (musicSection == "Playlists") item { Text("ON-DEVICE LIBRARY · ${tracks.size}", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-            if (musicSection == "Playlists" && tracks.isEmpty()) {
-                item {
-                    Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(16.dp)) {
-                        Text("Search for a preview or add audio from your device.", Modifier.fillMaxWidth().padding(16.dp))
-                    }
-                }
-            }
-            if (musicSection == "Playlists") items(tracks, key = { "local-${it.id}" }) { track ->
-                val available = !track.localUri.isNullOrBlank()
-                Card(modifier = Modifier.fillMaxWidth().clickable { playLocalTrack(track) }) {
-                    Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 9.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        MusicArtwork(id = track.id, modifier = Modifier.size(52.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(track.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                            Text(
-                                listOf(track.artist, track.album).filter { it.isNotBlank() }.joinToString(" · ").ifBlank { if (available) "On this device" else "Metadata only · add audio to play" },
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                style = MaterialTheme.typography.bodySmall,
-                            )
-                            if (track.license.isNotBlank()) {
-                                Text("${track.license} · ${track.attribution}", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        }
-                        Text(formatMusicTime(track.durationMs), style = MaterialTheme.typography.labelSmall)
-                        IconButton(onClick = {
-                            val targetName = selectedPlaylist ?: playlists.firstOrNull()?.name
-                            if (targetName == null) status = "Create a playlist first."
-                            else {
-                                playlists = playlists.map { playlist ->
-                                    if (playlist.name == targetName && track.id !in playlist.trackIds) playlist.copy(trackIds = playlist.trackIds + track.id) else playlist
-                                }
-                                saveMusicPlaylists(context, playlists)
-                                selectedPlaylist = targetName
-                                status = "Added ${track.title} to $targetName."
-                            }
-                        }, enabled = playlists.isNotEmpty()) { Icon(Icons.Default.PlaylistAdd, contentDescription = "Add ${track.title} to selected playlist") }
-                        IconButton(onClick = { playLocalTrack(track) }, enabled = available || service != null) {
-                            Icon(Icons.Default.PlayArrow, contentDescription = "Play ${track.title}")
-                        }
-                    }
-                }
-            }
-        }
-        NavigationBar(containerColor = AppPalette.Surface, tonalElevation = 0.dp) {
-            val activeItemForNav = service?.currentItem
-            listOf("Home", "Browse", "Playlists", "Discover", "Now Playing").forEach { destination ->
-                val selected = when (destination) {
-                    "Home" -> musicSection == "Home" && libraryView != "Albums"
-                    "Browse" -> musicSection == "Home" && libraryView == "Albums"
-                    "Playlists" -> musicSection == "Playlists"
-                    "Discover" -> musicSection == "Internet songs" || musicSection == "Random playlists"
-                    else -> showNowPlaying
-                }
-                NavigationBarItem(
-                    selected = selected,
-                    onClick = {
-                        when (destination) {
-                            "Home" -> { musicSection = "Home"; showNowPlaying = false }
-                            "Browse" -> { musicSection = "Home"; libraryView = "Albums"; showNowPlaying = false }
-                            "Playlists" -> { musicSection = "Playlists"; showNowPlaying = false }
-                            "Discover" -> { musicSection = "Internet songs"; showNowPlaying = false }
-                            else -> if (activeItemForNav != null) showNowPlaying = true else status = "Start a track to open Now Playing."
-                        }
-                    },
-                    icon = {
-                        Icon(
-                            when (destination) {
-                                "Home" -> Icons.Default.MusicNote
-                                "Browse" -> Icons.Default.Search
-                                "Playlists" -> Icons.Default.PlaylistAdd
-                                "Discover" -> Icons.Default.AutoAwesome
-                                else -> if (service?.isPlaying == true) Icons.Default.Pause else Icons.Default.PlayArrow
-                            },
-                            contentDescription = destination,
-                        )
-                    },
-                    label = { Text(destination, maxLines = 1) },
-                    alwaysShowLabel = false,
-                    colors = NavigationBarItemDefaults.colors(
-                        selectedIconColor = AppPalette.Accent,
-                        indicatorColor = AppPalette.AccentContainer,
-                    ),
+    IntegratedMusicApp(
+        tracks = designLibraryTracks,
+        localTracks = designLocalTracks,
+        favoriteIds = designFavorites,
+        playlists = designPlaylists,
+        serverConnected = navidromeConnected && !editingNavidrome,
+        serverStatus = serverSummary,
+        serverUrl = navidromeBaseUrl,
+        serverUsername = navidromeUsername,
+        serverRefreshing = navidromeLoading,
+        discoveryResults = designDiscoveryResults,
+        discoverySearching = searching,
+        discoveryStatus = status.ifBlank { navidromeStatus },
+        statusMessage = status,
+        currentTrack = currentDesignTrack,
+        isPlaying = service?.isPlaying == true,
+        queuePosition = queueLabel,
+        progress = currentProgress,
+        aiDjBusy = djBusy,
+        providerSettings = {
+            if (searchSource == "YouTube Music") Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = youtubeKeyInput,
+                    onValueChange = { youtubeKeyInput = it.take(256) },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    label = { Text("YouTube Data API key") },
+                    supportingText = { Text("Searches official music-category videos. The key is encrypted on this phone; playback opens YouTube Music or a browser.") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    shape = RoundedCornerShape(14.dp),
                 )
-            }
-        }
-    }
-    if (showNowPlaying && activeItem != null) {
-        Dialog(onDismissRequest = { showNowPlaying = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-            Surface(
-                modifier = Modifier.fillMaxSize(),
-                color = AppPalette.Background,
-            ) {
-                Column(
-                    Modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 20.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = { showNowPlaying = false }) { Icon(Icons.Default.Close, "Close player") }
-                        Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text("NOW PLAYING", style = MaterialTheme.typography.labelSmall, color = AppPalette.Accent, fontWeight = FontWeight.Bold, letterSpacing = 1.8.sp)
-                            Text("${service?.queuePosition ?: 0} of ${service?.queueCount ?: 0}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        IconButton(onClick = { service?.skip(1) }) { Icon(Icons.Default.SkipNext, "Next track") }
-                    }
-                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(24.dp)) {
-                        MusicArtwork(
-                            id = activeItem.id,
-                            modifier = Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(30.dp)),
-                        )
-                        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(activeItem.title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            Text(activeItem.artist.ifBlank { "On-device playback" }, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            LinearProgressIndicator(
-                                progress = { if (activeItem.durationMs > 0L) (service?.positionMs ?: 0L).toFloat().div(activeItem.durationMs).coerceIn(0f, 1f) else 0f },
-                                modifier = Modifier.fillMaxWidth(),
-                                color = AppPalette.Accent,
-                                trackColor = AppPalette.SurfaceElevated,
-                            )
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text(formatMusicTime(service?.positionMs ?: 0L), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Text(formatMusicTime(activeItem.durationMs), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        }
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-                            IconButton(onClick = { service?.skip(-1) }) { Icon(Icons.Default.SkipPrevious, "Previous track", modifier = Modifier.size(34.dp)) }
-                            Surface(
-                                modifier = Modifier.size(72.dp).clip(CircleShape).clickable(enabled = service?.isPreparing != true) { service?.togglePlayback() },
-                                shape = CircleShape,
-                                color = AppPalette.Accent,
-                                contentColor = AppPalette.OnAccent,
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(if (service?.isPlaying == true) Icons.Default.Pause else Icons.Default.PlayArrow, "Play or pause", modifier = Modifier.size(38.dp))
-                                }
-                            }
-                            IconButton(onClick = { service?.skip(1) }) { Icon(Icons.Default.SkipNext, "Next track", modifier = Modifier.size(34.dp)) }
-                        }
-                    }
-                    Text("Playback stays connected to your local and Navidrome library", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = {
+                        try { youtubeKeyStore?.save(youtubeKeyInput) ?: error("Secure key storage is unavailable."); status = "YouTube API key saved securely on this phone." }
+                        catch (e: Exception) { status = e.message ?: "Could not save the YouTube API key." }
+                    }, enabled = youtubeKeyInput.isNotBlank()) { Text("Save key") }
+                    TextButton(onClick = {
+                        try { youtubeKeyStore?.remove(); youtubeKeyInput = ""; status = "YouTube API key removed from this phone." }
+                        catch (e: Exception) { status = e.message ?: "Could not remove the YouTube API key." }
+                    }, enabled = youtubeKeyInput.isNotBlank()) { Text("Clear") }
                 }
             }
-        }
-    }
+        },
+        actions = MusicDesignActions(
+            onPlayTrack = { track, queue -> playDesignQueue(queue, track) },
+            onPlayQueue = { queue, shuffle ->
+                val ordered = if (shuffle) queue.shuffled() else queue
+                ordered.firstOrNull()?.let { playDesignQueue(ordered, it) } ?: run { status = "There are no tracks to play yet." }
+            },
+            onFavorite = ::toggleDesignFavorite,
+            onConnectServer = { url, username, password -> connectNavidrome(url, username, password) },
+            onRefreshServer = ::refreshNavidromeLibrary,
+            onForgetServer = ::forgetNavidrome,
+            onSearch = ::performDesignSearch,
+            onDiscoverSourceChanged = { source ->
+                searchSource = when (source) {
+                    DiscoverSource.Deezer -> "Deezer previews"
+                    DiscoverSource.OpenLicense, DiscoverSource.DiscoveryMix -> "Open-license tracks"
+                    DiscoverSource.YouTubeMusic -> "YouTube Music"
+                    DiscoverSource.Kikusan -> "Kikusan YT Music"
+                }
+                musicSection = if (source == DiscoverSource.DiscoveryMix) "Random playlists" else "Internet songs"
+                searchResults = emptyList(); openTrackResults = emptyList(); youtubeResults = emptyList(); kikusanResults = emptyList()
+                status = ""
+            },
+            onDiscoverAction = { track, source ->
+                when (source) {
+                    DiscoverSource.Deezer -> saveDeezerDesignTrack(track)
+                    DiscoverSource.OpenLicense, DiscoverSource.DiscoveryMix -> downloadOpenLicenseTrack(track)
+                    DiscoverSource.YouTubeMusic -> try {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, youTubeMusicWatchUri(track.id.removePrefix("youtube:"))))
+                    } catch (_: Exception) { status = "Could not open YouTube Music. Check that a browser or YouTube Music app is installed." }
+                    DiscoverSource.Kikusan -> playDesignQueue(listOf(track), track)
+                }
+            },
+            onCreatePlaylist = { name ->
+                val cleaned = name.trim().take(80)
+                if (cleaned.isNotBlank() && playlists.none { it.name.equals(cleaned, true) }) {
+                    playlists = playlists + MusicPlaylist(cleaned, emptyList())
+                    saveMusicPlaylists(context, playlists)
+                    status = "Created $cleaned on this device."
+                } else if (cleaned.isNotBlank()) status = "A playlist with that name already exists."
+            },
+            onAddTracks = { playlistId, ids ->
+                val targetName = designPlaylists.firstOrNull { it.id == playlistId }?.name
+                if (targetName == null) status = "This playlist is no longer available."
+                else {
+                    val additions = ids.mapNotNull { id -> when {
+                        id.startsWith("local:") -> id.removePrefix("local:")
+                        id.startsWith("nav:") -> "navidrome:${id.removePrefix("nav:")}"
+                        else -> null
+                    } }
+                    val deezerIds = ids.filter { it.startsWith("deezer:") }
+                    if (additions.size != ids.size - deezerIds.size) status = "Save or download external tracks locally before adding them to a device playlist."
+                    val updated = playlists.map { p -> if (p.name == targetName) p.copy(trackIds = (p.trackIds + additions).distinct()) else p }
+                    playlists = updated
+                    saveMusicPlaylists(context, updated)
+                    if (additions.isNotEmpty()) status = "Added ${additions.size} track(s) to $targetName."
+                    deezerIds.forEach { id ->
+                        val designResult = designDiscoveryResults.firstOrNull { it.id == id } ?: currentDesignTrack?.takeIf { it.id == id }
+                        if (designResult != null) saveDeezerDesignTrack(designResult, targetName)
+                    }
+                }
+            },
+            onPlayPlaylist = { playlist, shuffle ->
+                val wanted = playlist.trackIds.mapNotNull { id -> designLibraryTracks.firstOrNull { it.id == id } }
+                val ordered = if (shuffle) wanted.shuffled() else wanted
+                ordered.firstOrNull()?.let { playDesignQueue(ordered, it) } ?: run { status = "Add playable tracks to this playlist first." }
+            },
+            onAddLocalAudio = { filePicker.launch(arrayOf("audio/*")) },
+            onAiDj = if (online != null) ::createAiDjPlaylist else null,
+            onPrevious = { service?.skip(-1) },
+            onPlayPause = { service?.togglePlayback() },
+            onNext = { service?.skip(1) },
+            onSeek = { fraction -> if (currentDuration > 0L) service?.seekTo((currentDuration * fraction.coerceIn(0f, 1f)).toLong()) },
+        ),
+    )
 }
 
 private suspend fun extractMusicTrack(context: Context, uri: Uri): MusicTrack {
@@ -1276,70 +795,6 @@ private suspend fun extractMusicTrack(context: Context, uri: Uri): MusicTrack {
     val key = listOf(title.take(300), artist.take(300), album.take(300), safeDuration.toString()).joinToString("\u0000").lowercase().toByteArray()
     val id = MessageDigest.getInstance("SHA-256").digest(key).joinToString("") { "%02x".format(it.toInt() and 0xff) }
     return MusicTrack(id, uri.toString(), title.take(300), artist.take(300), album.take(300), safeDuration, System.currentTimeMillis())
-}
-
-@Composable
-private fun MusicSectionPill(label: String, selected: Boolean, onClick: () -> Unit) {
-    Surface(
-        modifier = Modifier.clip(CircleShape).clickable(onClick = onClick),
-        shape = CircleShape,
-        color = if (selected) AppPalette.Accent else AppPalette.SurfaceElevated,
-        contentColor = if (selected) AppPalette.OnAccent else MaterialTheme.colorScheme.onSurfaceVariant,
-    ) {
-        Text(
-            label,
-            Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-            style = MaterialTheme.typography.labelLarge,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-        )
-    }
-}
-
-@Composable
-private fun MusicSourcePill(label: String, selected: Boolean, onClick: () -> Unit) {
-    Surface(
-        modifier = Modifier.clip(CircleShape).clickable(onClick = onClick),
-        shape = CircleShape,
-        color = if (selected) AppPalette.Accent else AppPalette.SurfaceElevated,
-        contentColor = if (selected) AppPalette.OnAccent else MaterialTheme.colorScheme.onSurfaceVariant,
-    ) {
-        Text(
-            label,
-            Modifier.padding(horizontal = 13.dp, vertical = 8.dp),
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-        )
-    }
-}
-
-@Composable
-private fun MusicArtwork(
-    id: String,
-    imageUrl: String? = null,
-    fetchYouTubeThumbnail: Boolean = false,
-    modifier: Modifier = Modifier,
-) {
-    val colors = when ((id.hashCode() and Int.MAX_VALUE) % 4) {
-        0 -> listOf(Color(0xFF276749), Color(0xFF102A20))
-        1 -> listOf(Color(0xFF6952A3), Color(0xFF2D2447))
-        2 -> listOf(Color(0xFFB76E3E), Color(0xFF492E24))
-        else -> listOf(Color(0xFF287A83), Color(0xFF17383C))
-    }
-    Box(
-        modifier.clip(RoundedCornerShape(14.dp)).background(Brush.linearGradient(colors)),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(Icons.Default.MusicNote, contentDescription = null, tint = Color.White.copy(alpha = 0.82f), modifier = Modifier.size(26.dp))
-        val resolvedImage = imageUrl ?: if (fetchYouTubeThumbnail) "https://i.ytimg.com/vi/${Uri.encode(id)}/hqdefault.jpg" else null
-        if (resolvedImage != null) {
-            AsyncImage(
-                model = resolvedImage,
-                contentDescription = null,
-                modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(14.dp)),
-                contentScale = ContentScale.Crop,
-            )
-        }
-    }
 }
 
 private fun formatMusicTime(value: Long): String {

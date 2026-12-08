@@ -119,6 +119,14 @@ class MusicPlaybackService : Service() {
         }
     }
 
+    internal fun seekTo(position: Long) {
+        val active = player ?: return
+        if (isPreparing) return
+        val maximum = runCatching { active.duration.takeIf { it > 0 }?.toLong() }.getOrNull() ?: currentItem?.durationMs ?: 0L
+        val target = position.coerceIn(0L, maximum.coerceAtLeast(0L)).toInt()
+        runCatching { active.seekTo(target) }.onSuccess { positionMs = target.toLong() }
+    }
+
     internal fun skip(direction: Int) {
         if (queue.isEmpty()) return
         if (direction < 0 && positionMs > 3_000L) {
