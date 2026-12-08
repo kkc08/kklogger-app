@@ -16,6 +16,9 @@ import java.net.URI
 import java.net.URL
 import java.net.URLEncoder
 import java.security.MessageDigest
+import java.text.SimpleDateFormat
+import java.util.Locale
+import java.util.TimeZone
 import java.security.SecureRandom
 
 internal data class NavidromeConfig(
@@ -31,6 +34,10 @@ internal data class NavidromeTrack(
     val album: String,
     val durationMs: Long,
     val coverArtId: String,
+    val genre: String,
+    val year: Int,
+    val createdAtMs: Long,
+    val isStarred: Boolean,
 )
 
 private const val NAVIDROME_PREFS = "navidrome_secure_connection"
@@ -171,6 +178,18 @@ internal suspend fun testNavidromeConnection(config: NavidromeConfig) {
     navidromeRequest(config, "ping")
 }
 
+private fun parseServerDate(value: String): Long {
+    if (value.isBlank()) return 0L
+    val patterns = listOf("yyyy-MM-dd'T'HH:mm:ss.SSSXXX", "yyyy-MM-dd'T'HH:mm:ssXXX", "yyyy-MM-dd")
+    for (pattern in patterns) {
+        val parsed = runCatching {
+            SimpleDateFormat(pattern, Locale.US).apply { isLenient = false; timeZone = TimeZone.getTimeZone("UTC") }.parse(value)
+        }.getOrNull()
+        if (parsed != null) return parsed.time
+    }
+    return 0L
+}
+
 /** Reads every album page and its songs, using a small bounded number of concurrent album requests. */
 internal suspend fun loadNavidromeLibrary(config: NavidromeConfig): List<NavidromeTrack> {
     testNavidromeConnection(config)
@@ -212,6 +231,10 @@ internal suspend fun loadNavidromeLibrary(config: NavidromeConfig): List<Navidro
                                     album = item.optString("album", details.optString("name")).take(300),
                                     durationMs = item.optLong("duration", 0L).coerceAtLeast(0L).coerceAtMost(86_400L) * 1_000L,
                                     coverArtId = item.optString("coverArt", details.optString("coverArt")),
+                                    genre = item.optString("genre", details.optString("genre")).take(100),
+                                    year = item.optInt("year", details.optInt("year", 0)).coerceIn(0, 9999),
+                                    createdAtMs = parseServerDate(item.optString("created")),
+                                    isStarred = item.has("starred"),
                                 ),
                             )
                         }
@@ -221,6 +244,11 @@ internal suspend fun loadNavidromeLibrary(config: NavidromeConfig): List<Navidro
         }.awaitAll()
     }
     return songs.flatten().distinctBy { it.id }
+}
+
+internal suspend fun setNavidromeStarred(config: NavidromeConfig, trackId: String, starred: Boolean) {
+    require(trackId.isNotBlank() && trackId.length <= 512) { "Invalid Navidrome track ID." }
+    navidromeRequest(config, if (starred) "star" else "unstar", listOf("id" to trackId))
 }
 
 internal fun navidromeStreamUrl(config: NavidromeConfig, trackId: String): String {
