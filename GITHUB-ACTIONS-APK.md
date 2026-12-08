@@ -8,7 +8,7 @@ This project builds the Android debug APK on GitHub's hosted Linux runner. You d
 2. Select the **Actions** tab.
 3. In the left workflow list, choose **Build Android APK**.
 4. Click **Run workflow**.
-5. Select the branch to build. For the current working changes choose `arena/852cfca1-kklogger-app`.
+5. Select `main` to build the merged music UI integration.
 6. Leave **Also run the JVM unit tests after the APK has been uploaded** unchecked for the simplest APK-only build. Click **Run workflow**.
 7. Open the new run and wait for **Build debug APK** to finish. The workflow runs the Flutter module preparation and then assembles `:app:assembleDebug`.
 8. In the run page's **Artifacts** section, download **Notepad-debug-apk**. GitHub downloads an artifact ZIP; extract it to get `app-debug.apk`.
@@ -16,7 +16,9 @@ This project builds the Android debug APK on GitHub's hosted Linux runner. You d
 
 ## Builds happen automatically too
 
-A push to any branch and a pull request also start this workflow automatically. To build the exact latest branch state, open the run whose commit is the latest commit on the branch. Confirm that its source is `arena/852cfca1-kklogger-app` before downloading the artifact.
+A push to any branch and a pull request also start this workflow automatically. To build the latest merged app, open the run whose source is `main` and confirm its commit includes the music UI merge before downloading the artifact.
+
+For another agent to run the build and return a verified download link, use the ready-to-copy instructions in [`docs/prompts/build-debug-apk-agent.md`](docs/prompts/build-debug-apk-agent.md).
 
 ## Optional unit tests
 
@@ -30,6 +32,6 @@ The workflow does not currently build a signed production/release APK. The produ
 
 ## What GitHub installs and caches
 
-The workflow provisions JDK 17, Flutter 3.50.1 (Dart 3.14), Gradle 9.5.1, Android SDK Platform 36, Build-Tools 36.0.0, NDK 26.1.10909125 (Twig) and 28.2.13676358 (Flutter), and CMake 3.22.1. It removes the runner's preinstalled SDK platforms, build-tools, NDK/CMake versions, and emulator images, then installs only Android platforms 34/36, Build-Tools 36.0.0, and the exact native toolchain required by Twig's NFS, SMB, Zstandard, terminal, and file-operation libraries. It runs `scripts/prepare-inklus-module.sh`, which generates the local Flutter Android wrapper, resolves the Inklus module and its bundled Kelivo package, and verifies that the JNI packages implicated in the previous embedded Draw crash are absent. GitHub Actions caches Flutter/pub and Gradle dependencies to reduce later build times. No repository secrets are needed for this debug build.
+The workflow provisions JDK 17, Flutter 3.50.1 (Dart 3.14), Gradle 9.5.1, Android SDK Platform 36, Build-Tools 36.0.0, NDK 26.1.10909125 (Twig) and 28.2.13676358 (Flutter), and CMake 3.22.1. It removes the runner's preinstalled SDK platforms, build-tools, NDK/CMake versions, and emulator images, then installs only Android platforms 34/36, Build-Tools 36.0.0, and the exact native toolchain required by Twig's NFS, SMB, Zstandard, terminal, and file-operation libraries. It runs `scripts/prepare-inklus-module.sh`, which generates the local Flutter Android wrapper, resolves the Inklus module, and verifies that the JNI packages implicated in the previous embedded Draw crash are absent. GitHub Actions caches Flutter/pub and Gradle dependencies to reduce later build times. No repository secrets are needed for this debug build.
 
 For local compilation or more details about toolchain failures, see [`BUILDING.md`](BUILDING.md) and [`BUILD-TOOLS-REPORT.md`](BUILD-TOOLS-REPORT.md).
