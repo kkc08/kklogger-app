@@ -62,6 +62,7 @@ import com.mossmusic.app.model.toAlbums
 import com.mossmusic.app.model.toArtists
 import com.mossmusic.app.ui.components.ActionButtons
 import com.mossmusic.app.ui.components.ArtworkTile
+import com.mossmusic.app.ui.components.TrackArtwork
 import com.mossmusic.app.ui.components.EmptyState
 import com.mossmusic.app.ui.components.FilterChipRow
 import com.mossmusic.app.ui.components.SearchField
@@ -245,8 +246,11 @@ private fun ServerConnectionCard(
                 )
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Button(onClick = onConnect) { Text(if (connected) "Configure" else "Connect server") }
-                if (connected) TextButton(onClick = onForget) { Text("Forget", color = MossColors.Muted) }
+                if (connected) {
+                    TextButton(onClick = onForget) { Text("Log out", color = MossColors.Muted) }
+                } else {
+                    Button(onClick = onConnect) { Text("Log in") }
+                }
             }
         }
     }
@@ -296,7 +300,8 @@ fun BrowseScreen(
             ) {
                 item(key = "detail-heading") {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                        ArtworkTile(
+                        TrackArtwork(
+                            track = detailTracks.firstOrNull(),
                             seed = detailTracks.firstOrNull()?.artworkSeed ?: 1,
                             icon = if (selectedAlbumId.isNotBlank()) Icons.Outlined.Album else Icons.Outlined.Person,
                             modifier = Modifier.size(76.dp),

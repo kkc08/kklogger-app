@@ -63,6 +63,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
 import com.mossmusic.app.model.DiscoverSource
 import com.mossmusic.app.model.Track
 import com.mossmusic.app.model.durationLabel
@@ -100,6 +101,28 @@ fun ArtworkTile(
             tint = Color.White.copy(alpha = 0.78f),
             modifier = Modifier.size(26.dp),
         )
+    }
+}
+
+@Composable
+fun TrackArtwork(
+    track: Track?,
+    seed: Int,
+    modifier: Modifier = Modifier,
+    icon: ImageVector = Icons.Outlined.MusicNote,
+    shape: Shape = RoundedCornerShape(14.dp),
+) {
+    Box(modifier = modifier.clip(shape)) {
+        ArtworkTile(seed = seed, icon = icon, modifier = Modifier.fillMaxSize(), shape = shape)
+        val artworkUrl = track?.artworkUrl.orEmpty()
+        if (artworkUrl.isNotBlank()) {
+            AsyncImage(
+                model = artworkUrl,
+                contentDescription = track?.let { "Artwork for ${it.album}" },
+                modifier = Modifier.fillMaxSize(),
+                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+            )
+        }
     }
 }
 
@@ -230,10 +253,9 @@ fun TrackRow(
             .padding(horizontal = 10.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        ArtworkTile(
+        TrackArtwork(
+            track = track,
             seed = track.artworkSeed,
-            icon = Icons.Outlined.MusicNote,
-            description = "Artwork for ${track.album}",
             modifier = Modifier.size(52.dp),
         )
         Spacer(Modifier.width(11.dp))
@@ -439,10 +461,9 @@ fun MiniPlayer(
                     .padding(vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                ArtworkTile(
+                TrackArtwork(
+                    track = track,
                     seed = track.artworkSeed,
-                    icon = Icons.Outlined.MusicNote,
-                    description = "Current track artwork",
                     modifier = Modifier.size(44.dp),
                 )
                 Spacer(Modifier.width(10.dp))

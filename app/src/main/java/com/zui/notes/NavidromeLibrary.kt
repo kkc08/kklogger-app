@@ -40,6 +40,7 @@ internal data class NavidromeTrack(
     val isStarred: Boolean,
 )
 
+internal const val NAVIDROME_SERVER_URL = "https://kk.tail86341f.ts.net:8443"
 private const val NAVIDROME_PREFS = "navidrome_secure_connection"
 private const val NAVIDROME_URL_KEY = "base_url"
 private const val NAVIDROME_USER_KEY = "username"
@@ -59,7 +60,9 @@ private fun navidromeSecurePrefs(context: Context) = EncryptedSharedPreferences.
 
 internal fun loadNavidromeConfig(context: Context): NavidromeConfig? = runCatching {
     val prefs = navidromeSecurePrefs(context)
-    val baseUrl = prefs.getString(NAVIDROME_URL_KEY, null)?.let(::validateNavidromeUrl) ?: return@runCatching null
+    val savedUrl = prefs.getString(NAVIDROME_URL_KEY, null)?.let(::validateNavidromeUrl) ?: return@runCatching null
+    if (savedUrl != NAVIDROME_SERVER_URL) return@runCatching null
+    val baseUrl = NAVIDROME_SERVER_URL
     val username = prefs.getString(NAVIDROME_USER_KEY, null)?.takeIf { it.isNotBlank() } ?: return@runCatching null
     val password = prefs.getString(NAVIDROME_PASSWORD_KEY, null)?.takeIf { it.isNotEmpty() } ?: return@runCatching null
     NavidromeConfig(baseUrl, username, password)
@@ -67,6 +70,7 @@ internal fun loadNavidromeConfig(context: Context): NavidromeConfig? = runCatchi
 
 internal fun saveNavidromeConfig(context: Context, baseUrl: String, username: String, password: String) {
     val validatedUrl = validateNavidromeUrl(baseUrl)
+    require(validatedUrl == NAVIDROME_SERVER_URL) { "This app build is configured for its bundled Navidrome server address." }
     val cleanedUser = username.trim()
     require(cleanedUser.isNotBlank() && cleanedUser.length <= 200) { "Enter your Navidrome username." }
     require(password.isNotEmpty() && password.length <= 500) { "Enter your Navidrome password." }

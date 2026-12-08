@@ -129,7 +129,7 @@ private fun MusicTrack.toDesignTrack() = com.mossmusic.app.model.Track(
     artworkSeed = (id.hashCode() and Int.MAX_VALUE),
 )
 
-private fun NavidromeTrack.toDesignTrack() = com.mossmusic.app.model.Track(
+private fun NavidromeTrack.toDesignTrack(config: NavidromeConfig? = null) = com.mossmusic.app.model.Track(
     id = "nav:$id",
     title = title,
     artist = artist,
@@ -139,6 +139,7 @@ private fun NavidromeTrack.toDesignTrack() = com.mossmusic.app.model.Track(
     genre = genre.ifBlank { "Unknown genre" },
     addedDaysAgo = ((System.currentTimeMillis() - createdAtMs).coerceAtLeast(0L) / 86_400_000L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
     artworkSeed = (id.hashCode() and Int.MAX_VALUE),
+    artworkUrl = config?.let { navidromeCoverArtUrl(it, coverArtId) }.orEmpty(),
 )
 
 private fun MusicPlaylist.toDesignPlaylist() = com.mossmusic.app.model.LocalPlaylist(
@@ -167,7 +168,7 @@ internal fun MusicPlayerTab(db: NotesDb, online: OnlineSession?, syncStatus: Str
     var searching by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("") }
     val storedNavidrome = remember(context) { loadNavidromeConfig(context) }
-    var navidromeBaseUrl by remember(context) { mutableStateOf(storedNavidrome?.baseUrl.orEmpty()) }
+    var navidromeBaseUrl by remember(context) { mutableStateOf(NAVIDROME_SERVER_URL) }
     var navidromeUsername by remember(context) { mutableStateOf(storedNavidrome?.username.orEmpty()) }
     var navidromePassword by remember { mutableStateOf("") }
     var navidromeConnected by remember(context) { mutableStateOf(storedNavidrome != null) }
@@ -263,24 +264,41 @@ internal fun MusicPlayerTab(db: NotesDb, online: OnlineSession?, syncStatus: Str
         }
     }
 
-    fun connectNavidrome(serverUrl: String = navidromeBaseUrl, username: String = navidromeUsername, enteredPassword: String = navidromePassword) {
-        try {
-            val old = loadNavidromeConfig(context)
-            val password = enteredPassword.ifBlank {
-                if (old?.baseUrl == serverUrl.trimEnd('/') && old.username == username.trim()) old.password
-                else error("Enter the Navidrome password for this server.")
+    fun connectNavidrome(serverUrl: String = NAVIDROME_SERVER_URL, username: String = navidromeUsername, enteredPassword: String = navidromePassword) {
+        if (navidromeLoading) return
+        val cleanUsername = username.trim()
+        if (cleanUsername.isBlank() || enteredPassword.isBlank()) {
+            navidromeStatus = "Enter your Navidrome username and password."
+            return
+        }
+        navidromeLoading = true
+        navidromeStatus = "Checking your Navidrome login…"
+        scope.launch {
+            try {
+                val fixedUrl = serverUrl.trimEnd('/')
+                require(fixedUrl == NAVIDROME_SERVER_URL) { "This app build is configured for its bundled Navidrome server address." }
+                val candidate = NavidromeConfig(NAVIDROME_SERVER_URL, cleanUsername, enteredPassword)
+                testNavidromeConnection(candidate)
+                saveNavidromeConfig(context, NAVIDROME_SERVER_URL, cleanUsername, enteredPassword)
+                navidromeBaseUrl = NAVIDROME_SERVER_URL
+                navidromeUsername = cleanUsername
+                navidromePassword = ""
+                navidromeConnected = true
+                navidromeConfigRevision++
+                editingNavidrome = false
+                navidromeLibraryLoaded = false
+                navidromeStatus = "Login successful. Loading your library…"
+                navidromeLoading = false
+                refreshNavidromeLibrary()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                navidromeLoading = false
+                throw e
+            } catch (e: Exception) {
+                navidromeLoading = false
+                navidromeConnected = false
+                editingNavidrome = true
+                navidromeStatus = e.message ?: "Could not log in to Navidrome. Check your username and password."
             }
-            saveNavidromeConfig(context, serverUrl, username, password)
-            navidromeBaseUrl = loadNavidromeConfig(context)?.baseUrl.orEmpty()
-            navidromeUsername = username.trim()
-            navidromePassword = ""
-            navidromeConnected = true
-            navidromeConfigRevision++
-            editingNavidrome = false
-            navidromeLibraryLoaded = false
-            refreshNavidromeLibrary()
-        } catch (e: Exception) {
-            navidromeStatus = e.message ?: "Could not connect to Navidrome."
         }
     }
 
@@ -406,6 +424,42 @@ internal fun MusicPlayerTab(db: NotesDb, online: OnlineSession?, syncStatus: Str
         }
     }
 
+    fun queueKikusanDownload(track: com.mossmusic.app.model.Track) {
+        val result = kikusanResults.firstOrNull { it.videoId == track.id.removePrefix("kikusan:") }
+        val baseUrl = savedKikusanBaseUrl(context)
+        if (result == null || baseUrl == null) {
+            status = "Search Kikusan again and verify its HTTPS connection before queueing a download."
+            return
+        }
+        if (downloadingKikusanId != null) {
+            status = "A Kikusan download is already being queued or processed."
+            return
+        }
+        downloadingKikusanId = result.videoId
+        status = "Submitting ${result.title} to the Kikusan download queue…"
+        scope.launch {
+            try {
+                val jobId = queueDownloadToKikusan(context, baseUrl, result)
+                status = "Download queued on Kikusan. Waiting for its host-side queue…"
+                waitForKikusanQueueJob(context, baseUrl, jobId) { update ->
+                    val percent = update.progress.coerceIn(0.0, 100.0).toInt()
+                    status = when (update.state) {
+                        "completed" -> "Kikusan finished downloading ${result.title} on the host."
+                        "failed" -> update.error ?: "Kikusan could not download ${result.title}."
+                        else -> "Kikusan download ${update.state}: $percent%"
+                    }
+                }
+                status = "Kikusan finished downloading ${result.title} on the host."
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                status = e.message ?: "Could not queue this download on Kikusan."
+            } finally {
+                downloadingKikusanId = null
+            }
+        }
+    }
+
     fun createAiDjPlaylist() {
         if (online == null || djBusy) return
         djBusy = true
@@ -495,16 +549,17 @@ internal fun MusicPlayerTab(db: NotesDb, online: OnlineSession?, syncStatus: Str
 
     fun forgetNavidrome() {
         try {
+            if (service?.currentItem?.id?.startsWith("navidrome-") == true) service?.stopPlayback()
             forgetNavidromeConfig(context)
             navidromeConnected = false
             navidromeConfigRevision++
             editingNavidrome = true
             navidromeTracks = emptyList()
             navidromeLibraryLoaded = false
-            navidromeBaseUrl = ""
+            navidromeBaseUrl = NAVIDROME_SERVER_URL
             navidromeUsername = ""
             navidromePassword = ""
-            navidromeStatus = "Navidrome connection removed from this device."
+            navidromeStatus = ""
         } catch (e: Exception) {
             navidromeStatus = e.message ?: "Could not remove the connection."
         }
@@ -592,7 +647,10 @@ internal fun MusicPlayerTab(db: NotesDb, online: OnlineSession?, syncStatus: Str
     }
 
     val designLocalTracks = tracks.map(MusicTrack::toDesignTrack)
-    val designServerTracks = navidromeTracks.map(NavidromeTrack::toDesignTrack)
+    val navidromeArtworkConfig = remember(context, navidromeConfigRevision) { loadNavidromeConfig(context) }
+    val designServerTracks = remember(navidromeTracks, navidromeConfigRevision) {
+        navidromeTracks.map { it.toDesignTrack(navidromeArtworkConfig) }
+    }
     val designLibraryTracks = (designServerTracks + designLocalTracks).distinctBy { it.id }
     val designPlaylists = playlists.map(MusicPlaylist::toDesignPlaylist)
     val designFavorites = localFavoriteIds + navidromeTracks.filter { it.isStarred }.map { "nav:${it.id}" }
@@ -621,7 +679,7 @@ internal fun MusicPlayerTab(db: NotesDb, online: OnlineSession?, syncStatus: Str
     }
     val currentDesignTrack = service?.currentItem?.let { item ->
         when {
-            item.id.startsWith("navidrome-") -> navidromeTracks.firstOrNull { it.id == item.id.removePrefix("navidrome-") }?.toDesignTrack()
+            item.id.startsWith("navidrome-") -> navidromeTracks.firstOrNull { it.id == item.id.removePrefix("navidrome-") }?.toDesignTrack(navidromeArtworkConfig)
             item.id.startsWith("deezer-") -> tracks.firstOrNull { it.id == item.id }?.toDesignTrack() ?: searchResults.firstOrNull { it.id == item.id.removePrefix("deezer-") }?.let { result ->
                 DesignTrack("deezer:${result.id}", result.title, result.artist, result.album.ifBlank { "Deezer" }, "deezer:${result.album}", 30, "Preview", 0, result.id.hashCode() and Int.MAX_VALUE)
             }
@@ -636,6 +694,7 @@ internal fun MusicPlayerTab(db: NotesDb, online: OnlineSession?, syncStatus: Str
         }
     }
     val serverSummary = when {
+        !navidromeConnected && navidromeStatus.isNotBlank() -> navidromeStatus
         !navidromeConnected -> "Not connected"
         navidromeStatus.isNotBlank() -> navidromeStatus
         navidromeLoading -> "Connecting and loading your library…"
@@ -717,7 +776,7 @@ internal fun MusicPlayerTab(db: NotesDb, online: OnlineSession?, syncStatus: Str
                     DiscoverSource.YouTubeMusic -> try {
                         context.startActivity(Intent(Intent.ACTION_VIEW, youTubeMusicWatchUri(track.id.removePrefix("youtube:"))))
                     } catch (_: Exception) { status = "Could not open YouTube Music. Check that a browser or YouTube Music app is installed." }
-                    DiscoverSource.Kikusan -> playDesignQueue(listOf(track), track)
+                    DiscoverSource.Kikusan -> queueKikusanDownload(track)
                 }
             },
             onCreatePlaylist = { name ->

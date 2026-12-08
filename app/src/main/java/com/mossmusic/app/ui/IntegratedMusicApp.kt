@@ -95,7 +95,7 @@ fun IntegratedMusicApp(
     var playlistId by rememberSaveable { mutableStateOf("") }
     var source by rememberSaveable { mutableStateOf(DiscoverSource.Deezer) }
     var discoverQuery by rememberSaveable { mutableStateOf("") }
-    var showConnection by rememberSaveable { mutableStateOf(false) }
+    var showConnection by rememberSaveable { mutableStateOf(!serverConnected) }
     var showCreatePlaylist by rememberSaveable { mutableStateOf(false) }
     var showAddTracks by rememberSaveable { mutableStateOf(false) }
     var showPlayer by rememberSaveable { mutableStateOf(false) }
@@ -106,6 +106,9 @@ fun IntegratedMusicApp(
     }
 
     val visiblePlaylist = playlists.firstOrNull { it.id == playlistId }
+    LaunchedEffect(serverConnected) {
+        if (serverConnected) showConnection = false
+    }
     LaunchedEffect(statusMessage) {
         if (statusMessage.isNotBlank()) snackbarHost.showSnackbar(statusMessage)
     }
@@ -182,7 +185,10 @@ fun IntegratedMusicApp(
                                 serverStatus = serverStatus,
                                 serverUrl = serverUrl,
                                 serverRefreshing = serverRefreshing,
-                                onForgetServer = actions.onForgetServer,
+                                onForgetServer = {
+                                    actions.onForgetServer()
+                                    showConnection = true
+                                },
                             )
                             MusicDestination.Browse -> BrowseScreen(
                                 modifier = pageModifier,
@@ -251,11 +257,14 @@ fun IntegratedMusicApp(
         }
 
         if (showConnection) ConnectionDialog(
-            onDismiss = { showConnection = false },
-            onSubmit = { url, user, pass -> showConnection = false; actions.onConnectServer(url, user, pass) },
-            passwordOptional = serverConnected,
+            onDismiss = { if (!serverRefreshing) showConnection = false },
+            onSubmit = { url, user, pass -> actions.onConnectServer(url, user, pass) },
+            passwordOptional = false,
             initialServerUrl = serverUrl,
             initialUsername = serverUsername,
+            serverUrlEditable = false,
+            submitting = serverRefreshing,
+            statusMessage = if (serverConnected) "" else serverStatus.takeUnless { it == "Not connected" }.orEmpty(),
         )
         if (showCreatePlaylist) CreatePlaylistDialog(
             onDismiss = { showCreatePlaylist = false },

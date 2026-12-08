@@ -8,6 +8,15 @@ Kikusan's upstream API has no built-in authentication. Do not expose its port di
 
 The Android client now sends Basic Auth on Kikusan API calls, cookie upload, queue requests/status, and preview playback. The username and password are saved in AndroidX `EncryptedSharedPreferences`; the password field is write-only in the UI (blank keeps the saved password for the same host). Use a unique proxy username/password per device so a single device can be revoked independently. Never reuse the Kikusan proxy password for another service.
 
+## Share one HTTPS domain with Navidrome
+
+Kikusan and Navidrome remain separate services; the app cannot combine their servers or credentials. You can avoid publishing two hostnames by routing them through one HTTPS reverse-proxy domain using distinct paths, for example:
+
+- Navidrome: `https://music.example.net/`
+- Kikusan: `https://music.example.net/kikusan/`
+
+Configure the proxy so `/kikusan/` is stripped before forwarding to Kikusan's root API, while `/` (or your chosen Navidrome path) goes to Navidrome. Keep Kikusan's Basic Auth gateway on its path and strip its `Authorization` header before proxying upstream; do not reuse Navidrome credentials. The app's Kikusan settings can suggest `https://<Navidrome-host>/kikusan` after Navidrome has been saved. This requires a proxy route on the host; changing the app URL alone cannot create that route.
+
 ## App behavior
 
 1. In Notepad, open **Settings → Kikusan music host**.

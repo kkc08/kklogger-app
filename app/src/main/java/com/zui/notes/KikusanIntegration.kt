@@ -82,6 +82,14 @@ private fun validateKikusanBaseUrl(raw: String): String {
 
 private fun endpoint(baseUrl: String, path: String): String = validateKikusanBaseUrl(baseUrl) + path
 
+/** Suggests a separate /kikusan reverse-proxy path on Navidrome's HTTPS origin. */
+private fun sameHostKikusanUrl(navidromeBaseUrl: String): String? = runCatching {
+    val uri = URI(navidromeBaseUrl.trim())
+    require(uri.scheme.equals("https", ignoreCase = true) && !uri.rawAuthority.isNullOrBlank())
+    require(uri.rawUserInfo == null)
+    "${uri.scheme}://${uri.rawAuthority}/kikusan"
+}.getOrNull()
+
 private fun secureKikusanPrefs(context: Context) = EncryptedSharedPreferences.create(
     context.applicationContext,
     KIKUSAN_AUTH_PREFS,
@@ -307,6 +315,9 @@ internal fun KikusanSettingsSection() {
     var status by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var trustedHost by remember(context) { mutableStateOf(preferences.getBoolean(KIKUSAN_TRUSTED_PREF, false)) }
+    val sharedHostSuggestion = remember(context) {
+        loadNavidromeConfig(context)?.baseUrl?.let(::sameHostKikusanUrl)
+    }
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null && !busy) {
             busy = true
@@ -323,7 +334,13 @@ internal fun KikusanSettingsSection() {
     }
 
     SettingsSection(Icons.Default.MusicNote, "Kikusan music host", "Connect the Music tab to your separately hosted Kikusan service") {
-        SettingsBody("Kikusan provides YouTube Music search and media operations. It runs on a separate host; Notepad does not receive audio or cookie files.")
+        SettingsBody("Kikusan provides YouTube Music search and media operations. It remains a separate service, but it can share Navidrome's HTTPS domain through a /kikusan reverse-proxy path. Notepad does not receive audio or cookie files.")
+        if (sharedHostSuggestion != null) {
+            SettingsSecondaryButton("Use Navidrome domain (/kikusan)", Icons.Default.MusicNote, enabled = !busy) {
+                baseUrl = sharedHostSuggestion
+                status = "Suggested URL filled. Your reverse proxy must route /kikusan/* to Kikusan and the Navidrome route to Navidrome. Keep Kikusan's proxy credentials separate."
+            }
+        }
         SettingsStatus("Kikusan has no built-in authentication. These credentials authenticate to your HTTPS reverse-proxy Basic Auth gateway; keep it tailnet/private and never expose the unauthenticated Kikusan port publicly.", prominent = true)
         OutlinedTextField(
             value = baseUrl,
@@ -332,7 +349,7 @@ internal fun KikusanSettingsSection() {
             singleLine = true,
             label = { Text("Kikusan HTTPS base URL") },
             placeholder = { Text("https://music.example.net") },
-            supportingText = { Text("Use the root or reverse-proxy path of your Kikusan host; do not include credentials or a trailing API path.") },
+            supportingText = { Text("A shared-domain example is https://music.example.net/kikusan. Route that path to Kikusan at the HTTPS proxy; keep its credentials separate from Navidrome.") },
         )
         OutlinedTextField(
             value = authUsername,

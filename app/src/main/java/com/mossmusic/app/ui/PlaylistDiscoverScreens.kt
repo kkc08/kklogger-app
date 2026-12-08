@@ -376,10 +376,9 @@ fun DiscoverScreen(
                     isFavorite = track.id in favoriteIds,
                     onFavorite = { onFavorite(track) },
                     onPlay = {
-                        if (source == DiscoverSource.Deezer) {
-                            onPlayTrack(track, results)
-                        } else {
-                            onResultAction(track)
+                        when (source) {
+                            DiscoverSource.Deezer, DiscoverSource.Kikusan -> onPlayTrack(track, results)
+                            else -> onResultAction(track)
                         }
                     },
                     sourceLabel = source.label,
@@ -418,7 +417,7 @@ private fun SourceInfoCard(source: DiscoverSource) {
         DiscoverSource.Deezer -> "Preview playback is limited to 30 seconds when a source connection is available."
         DiscoverSource.OpenLicense -> "Full tracks should include clear creator and license attribution before download."
         DiscoverSource.YouTubeMusic -> "Search results should open in YouTube Music or your browser; playback is not simulated here."
-        DiscoverSource.Kikusan -> "Streaming and queue actions require the existing authenticated HTTPS gateway."
+        DiscoverSource.Kikusan -> "Tap a result to stream through Kikusan; use Queue to download it on the Kikusan host."
         DiscoverSource.DiscoveryMix -> "Build a fresh queue from your search. Open-license limitations remain visible per track."
     }
     Card(

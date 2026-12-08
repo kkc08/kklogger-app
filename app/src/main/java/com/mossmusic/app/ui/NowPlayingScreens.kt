@@ -54,7 +54,7 @@ import androidx.compose.ui.window.DialogProperties
 import com.mossmusic.app.model.LocalPlaylist
 import com.mossmusic.app.model.Track
 import com.mossmusic.app.model.durationLabel
-import com.mossmusic.app.ui.components.ArtworkTile
+import com.mossmusic.app.ui.components.TrackArtwork
 import com.mossmusic.app.ui.theme.MossColors
 
 @Composable
@@ -109,10 +109,9 @@ fun NowPlayingDialog(
                 ) {
                     BoxWithConstraints(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                         val artworkSize = minOf(maxWidth, 360.dp)
-                        ArtworkTile(
+                        TrackArtwork(
+                            track = track,
                             seed = track.artworkSeed,
-                            icon = Icons.Outlined.MusicNote,
-                            description = "Artwork for ${track.album}",
                             modifier = Modifier.size(artworkSize),
                             shape = RoundedCornerShape(26.dp),
                         )

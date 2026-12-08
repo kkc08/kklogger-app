@@ -16,6 +16,9 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
+import android.support.v4.media.MediaMetadataCompat
+import android.support.v4.media.session.MediaSessionCompat
+import android.support.v4.media.session.PlaybackStateCompat
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 
@@ -36,6 +39,7 @@ class MusicPlaybackService : Service() {
     private val binder = MusicBinder()
     private val handler = Handler(Looper.getMainLooper())
     private var player: MediaPlayer? = null
+    private var mediaSession: MediaSessionCompat? = null
     private var queue: List<MusicPlaybackItem> = emptyList()
     private var currentIndex = -1
     internal val queueCount: Int get() = queue.size
@@ -57,6 +61,7 @@ class MusicPlaybackService : Service() {
             val active = player
             if (active != null && isPlaying) {
                 positionMs = runCatching { active.currentPosition.toLong() }.getOrDefault(positionMs)
+                publishMediaSessionState()
                 handler.postDelayed(this, 500L)
             }
         }
@@ -64,6 +69,17 @@ class MusicPlaybackService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        mediaSession = MediaSessionCompat(this, "NotepadMusicPlayback").apply {
+            setFlags(MediaSessionCompat.FLAG_HANDLES_MEDIA_BUTTONS or MediaSessionCompat.FLAG_HANDLES_TRANSPORT_CONTROLS)
+            setCallback(object : MediaSessionCompat.Callback() {
+                override fun onPlay() { if (!isPlaying) togglePlayback() }
+                override fun onPause() { if (isPlaying) togglePlayback() }
+                override fun onSkipToNext() { skip(1) }
+                override fun onSkipToPrevious() { skip(-1) }
+                override fun onSeekTo(pos: Long) { seekTo(pos) }
+                override fun onStop() { stopPlayback() }
+            })
+        }
         val manager = getSystemService(NotificationManager::class.java)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             manager.createNotificationChannel(
@@ -149,6 +165,13 @@ class MusicPlaybackService : Service() {
         isPlaying = false
         isPreparing = false
         positionMs = 0L
+        mediaSession?.setPlaybackState(
+            PlaybackStateCompat.Builder()
+                .setActions(PlaybackStateCompat.ACTION_PLAY)
+                .setState(PlaybackStateCompat.STATE_STOPPED, 0L, 0f)
+                .build(),
+        )
+        mediaSession?.isActive = false
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -161,6 +184,7 @@ class MusicPlaybackService : Service() {
         isPlaying = false
         positionMs = 0L
         playbackError = ""
+        mediaSession?.isActive = true
         startForegroundNow()
         val nextPlayer = MediaPlayer()
         player = nextPlayer
@@ -239,9 +263,45 @@ class MusicPlaybackService : Service() {
     }
 
     private fun refreshNotification() {
+        publishMediaSessionState()
         val notification = buildNotification()
         val manager = getSystemService(NotificationManager::class.java)
         manager.notify(NOTIFICATION_ID, notification)
+    }
+
+    private fun publishMediaSessionState() {
+        val session = mediaSession ?: return
+        val item = currentItem
+        if (item != null) {
+            session.setMetadata(
+                MediaMetadataCompat.Builder()
+                    .putString(MediaMetadataCompat.METADATA_KEY_TITLE, item.title)
+                    .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, item.artist)
+                    .putLong(MediaMetadataCompat.METADATA_KEY_DURATION, item.durationMs)
+                    .build(),
+            )
+        } else {
+            session.setMetadata(null)
+        }
+        val actions = PlaybackStateCompat.ACTION_PLAY or
+            PlaybackStateCompat.ACTION_PAUSE or
+            PlaybackStateCompat.ACTION_PLAY_PAUSE or
+            PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS or
+            PlaybackStateCompat.ACTION_SKIP_TO_NEXT or
+            PlaybackStateCompat.ACTION_SEEK_TO or
+            PlaybackStateCompat.ACTION_STOP
+        val state = when {
+            isPreparing -> PlaybackStateCompat.STATE_BUFFERING
+            isPlaying -> PlaybackStateCompat.STATE_PLAYING
+            item != null -> PlaybackStateCompat.STATE_PAUSED
+            else -> PlaybackStateCompat.STATE_STOPPED
+        }
+        session.setPlaybackState(
+            PlaybackStateCompat.Builder()
+                .setActions(actions)
+                .setState(state, positionMs, if (isPlaying) 1f else 0f)
+                .build(),
+        )
     }
 
     private fun buildNotification() = NotificationCompat.Builder(this, CHANNEL_ID)
@@ -268,6 +328,11 @@ class MusicPlaybackService : Service() {
         )
         .addAction(android.R.drawable.ic_media_next, "Next", serviceAction(ACTION_NEXT, 43))
         .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Stop", serviceAction(ACTION_STOP, 44))
+        .setStyle(
+            NotificationCompat.MediaStyle()
+                .setMediaSession(mediaSession?.sessionToken)
+                .setShowActionsInCompactView(0, 1, 2),
+        )
         .build()
 
     private fun serviceAction(action: String, requestCode: Int) = PendingIntent.getService(
@@ -280,6 +345,8 @@ class MusicPlaybackService : Service() {
     override fun onDestroy() {
         handler.removeCallbacks(ticker)
         releasePlayer()
+        mediaSession?.release()
+        mediaSession = null
         super.onDestroy()
     }
 
