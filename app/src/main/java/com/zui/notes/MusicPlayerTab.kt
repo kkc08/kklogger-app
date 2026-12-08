@@ -47,7 +47,11 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -73,6 +77,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -147,6 +153,7 @@ internal fun MusicPlayerTab(db: NotesDb, online: OnlineSession?, syncStatus: Str
     var newPlaylistName by remember { mutableStateOf("") }
     var djBusy by remember { mutableStateOf(false) }
     var pendingPlayback by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var showNowPlaying by remember { mutableStateOf(false) }
     val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         pendingPlayback?.invoke()
         pendingPlayback = null
@@ -370,6 +377,7 @@ internal fun MusicPlayerTab(db: NotesDb, online: OnlineSession?, syncStatus: Str
     val activeNavidromeConfig = remember(navidromeConnected, navidromeConfigRevision) {
         if (navidromeConnected) loadNavidromeConfig(context) else null
     }
+    val activeItem = service?.currentItem
 
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Card(
@@ -421,10 +429,9 @@ internal fun MusicPlayerTab(db: NotesDb, online: OnlineSession?, syncStatus: Str
                         }
                     }
                 }
-                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("Home", "Playlists", "Internet songs", "Random playlists").forEach { section ->
-                        MusicSectionPill(label = section, selected = musicSection == section) { musicSection = section }
-                    }
+                if (musicSection in setOf("Internet songs", "Random playlists")) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    MusicSectionPill("Discover songs", musicSection == "Internet songs") { musicSection = "Internet songs" }
+                    MusicSectionPill("Surprise me", musicSection == "Random playlists") { musicSection = "Random playlists" }
                 }
                 if (musicSection == "Playlists") {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -729,9 +736,12 @@ internal fun MusicPlayerTab(db: NotesDb, online: OnlineSession?, syncStatus: Str
             }
         }
 
-        val activeItem = service?.currentItem
         if (activeItem != null) {
-            Surface(color = AppPalette.SurfaceElevated, shape = RoundedCornerShape(18.dp)) {
+            Surface(
+                modifier = Modifier.fillMaxWidth().clickable { showNowPlaying = true },
+                color = AppPalette.SurfaceElevated,
+                shape = RoundedCornerShape(18.dp),
+            ) {
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1127,6 +1137,108 @@ internal fun MusicPlayerTab(db: NotesDb, online: OnlineSession?, syncStatus: Str
                             Icon(Icons.Default.PlayArrow, contentDescription = "Play ${track.title}")
                         }
                     }
+                }
+            }
+        }
+        NavigationBar(containerColor = AppPalette.Surface, tonalElevation = 0.dp) {
+            val activeItemForNav = service?.currentItem
+            listOf("Home", "Browse", "Playlists", "Discover", "Now Playing").forEach { destination ->
+                val selected = when (destination) {
+                    "Home" -> musicSection == "Home" && libraryView != "Albums"
+                    "Browse" -> musicSection == "Home" && libraryView == "Albums"
+                    "Playlists" -> musicSection == "Playlists"
+                    "Discover" -> musicSection == "Internet songs" || musicSection == "Random playlists"
+                    else -> showNowPlaying
+                }
+                NavigationBarItem(
+                    selected = selected,
+                    onClick = {
+                        when (destination) {
+                            "Home" -> { musicSection = "Home"; showNowPlaying = false }
+                            "Browse" -> { musicSection = "Home"; libraryView = "Albums"; showNowPlaying = false }
+                            "Playlists" -> { musicSection = "Playlists"; showNowPlaying = false }
+                            "Discover" -> { musicSection = "Internet songs"; showNowPlaying = false }
+                            else -> if (activeItemForNav != null) showNowPlaying = true else status = "Start a track to open Now Playing."
+                        }
+                    },
+                    icon = {
+                        Icon(
+                            when (destination) {
+                                "Home" -> Icons.Default.MusicNote
+                                "Browse" -> Icons.Default.Search
+                                "Playlists" -> Icons.Default.PlaylistAdd
+                                "Discover" -> Icons.Default.AutoAwesome
+                                else -> if (service?.isPlaying == true) Icons.Default.Pause else Icons.Default.PlayArrow
+                            },
+                            contentDescription = destination,
+                        )
+                    },
+                    label = { Text(destination, maxLines = 1) },
+                    alwaysShowLabel = false,
+                    colors = NavigationBarItemDefaults.colors(
+                        selectedIconColor = AppPalette.Accent,
+                        indicatorColor = AppPalette.AccentContainer,
+                    ),
+                )
+            }
+        }
+    }
+    if (showNowPlaying && activeItem != null) {
+        Dialog(onDismissRequest = { showNowPlaying = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+            Surface(
+                modifier = Modifier.fillMaxSize(),
+                color = AppPalette.Background,
+            ) {
+                Column(
+                    Modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = { showNowPlaying = false }) { Icon(Icons.Default.Close, "Close player") }
+                        Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text("NOW PLAYING", style = MaterialTheme.typography.labelSmall, color = AppPalette.Accent, fontWeight = FontWeight.Bold, letterSpacing = 1.8.sp)
+                            Text("${service?.queuePosition ?: 0} of ${service?.queueCount ?: 0}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        IconButton(onClick = { service?.skip(1) }) { Icon(Icons.Default.SkipNext, "Next track") }
+                    }
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(24.dp)) {
+                        MusicArtwork(
+                            id = activeItem.id,
+                            modifier = Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(30.dp)),
+                        )
+                        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(activeItem.title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text(activeItem.artist.ifBlank { "On-device playback" }, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            LinearProgressIndicator(
+                                progress = { if (activeItem.durationMs > 0L) (service?.positionMs ?: 0L).toFloat().div(activeItem.durationMs).coerceIn(0f, 1f) else 0f },
+                                modifier = Modifier.fillMaxWidth(),
+                                color = AppPalette.Accent,
+                                trackColor = AppPalette.SurfaceElevated,
+                            )
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text(formatMusicTime(service?.positionMs ?: 0L), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(formatMusicTime(activeItem.durationMs), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(onClick = { service?.skip(-1) }) { Icon(Icons.Default.SkipPrevious, "Previous track", modifier = Modifier.size(34.dp)) }
+                            Surface(
+                                modifier = Modifier.size(72.dp).clip(CircleShape).clickable(enabled = service?.isPreparing != true) { service?.togglePlayback() },
+                                shape = CircleShape,
+                                color = AppPalette.Accent,
+                                contentColor = AppPalette.OnAccent,
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(if (service?.isPlaying == true) Icons.Default.Pause else Icons.Default.PlayArrow, "Play or pause", modifier = Modifier.size(38.dp))
+                                }
+                            }
+                            IconButton(onClick = { service?.skip(1) }) { Icon(Icons.Default.SkipNext, "Next track", modifier = Modifier.size(34.dp)) }
+                        }
+                    }
+                    Text("Playback stays connected to your local and Navidrome library", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }
