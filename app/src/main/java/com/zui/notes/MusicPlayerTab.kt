@@ -15,12 +15,14 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
@@ -38,7 +40,6 @@ import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -54,17 +55,24 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.security.MessageDigest
 import org.json.JSONArray
 import org.json.JSONObject
+import coil.compose.AsyncImage
 
 private data class MusicPlaylist(val name: String, val trackIds: List<String>)
 private fun loadMusicPlaylists(context: Context): List<MusicPlaylist> = runCatching {
@@ -200,19 +208,51 @@ internal fun MusicPlayerTab(db: NotesDb, online: OnlineSession?, syncStatus: Str
     }
 
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Card(shape = RoundedCornerShape(20.dp)) {
-            Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Icon(Icons.Default.MusicNote, contentDescription = null)
-                    Column(Modifier.weight(1f)) {
-                        Text("Your music", style = MaterialTheme.typography.titleLarge)
-                        Text("Playlists and playback stay on this device.", style = MaterialTheme.typography.bodySmall)
+        Card(
+            shape = RoundedCornerShape(28.dp),
+            colors = androidx.compose.material3.CardDefaults.cardColors(containerColor = AppPalette.Surface),
+        ) {
+            Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                Box(
+                    Modifier.fillMaxWidth()
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(Brush.linearGradient(listOf(Color(0xFF225641), Color(0xFF15372E), Color(0xFF17231E))))
+                        .padding(horizontal = 18.dp, vertical = 20.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Text("YOUR SOUND", style = MaterialTheme.typography.labelMedium, color = Color(0xFFB8F2CF), fontWeight = FontWeight.Bold, letterSpacing = 1.6.sp)
+                            Text(
+                                when (musicSection) { "Playlists" -> "Your library"; "Internet songs" -> "Discover music"; else -> "Find your mix" },
+                                style = MaterialTheme.typography.headlineMedium,
+                                color = Color.White,
+                                fontWeight = FontWeight.ExtraBold,
+                                letterSpacing = (-0.6).sp,
+                            )
+                            Text(
+                                when (musicSection) {
+                                    "Playlists" -> "${tracks.count { !it.localUri.isNullOrBlank() }} tracks · yours to play"
+                                    "Internet songs" -> "Search, stream, and save your next favorite"
+                                    else -> "Build a mood and let the music flow"
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = Color(0xFFD5E9DD),
+                            )
+                        }
+                        Surface(
+                            modifier = Modifier.size(58.dp),
+                            shape = CircleShape,
+                            color = Color.White.copy(alpha = 0.12f),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(Icons.Default.MusicNote, contentDescription = null, tint = Color(0xFFC5F5D6), modifier = Modifier.size(30.dp))
+                            }
+                        }
                     }
-                    if (online != null) Icon(Icons.Default.CloudSync, contentDescription = "Metadata syncs online")
                 }
                 Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("Playlists", "Internet songs", "Random playlists").forEach { section ->
-                        FilterChip(selected = musicSection == section, onClick = { musicSection = section }, label = { Text(section) })
+                        MusicSectionPill(label = section, selected = musicSection == section) { musicSection = section }
                     }
                 }
                 if (musicSection == "Playlists") {
@@ -262,11 +302,22 @@ internal fun MusicPlayerTab(db: NotesDb, online: OnlineSession?, syncStatus: Str
                         }
                     }
                 } else {
-                    if (musicSection == "Internet songs") Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(selected = searchSource == "Deezer previews", onClick = { searchSource = "Deezer previews" }, label = { Text("30-sec previews") })
-                        FilterChip(selected = searchSource == "Open-license tracks", onClick = { searchSource = "Open-license tracks" }, label = { Text("Open-license full tracks") })
-                        FilterChip(selected = searchSource == "YouTube Music", onClick = { searchSource = "YouTube Music" }, label = { Text("YouTube Music") })
-                        FilterChip(selected = searchSource == "Kikusan YT Music", onClick = { searchSource = "Kikusan YT Music" }, label = { Text("Kikusan · YouTube Music") })
+                    if (musicSection == "Internet songs") Row(
+                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        listOf("Deezer previews", "Open-license tracks", "YouTube Music", "Kikusan YT Music").forEach { source ->
+                            MusicSourcePill(
+                                label = when (source) {
+                                    "Deezer previews" -> "Deezer"
+                                    "Open-license tracks" -> "Open license"
+                                    "Kikusan YT Music" -> "Kikusan"
+                                    else -> source
+                                },
+                                selected = searchSource == source,
+                                onClick = { searchSource = source },
+                            )
+                        }
                     }
                     if (musicSection == "Internet songs" && searchSource == "YouTube Music") {
                         OutlinedTextField(
@@ -292,7 +343,15 @@ internal fun MusicPlayerTab(db: NotesDb, online: OnlineSession?, syncStatus: Str
                             }, enabled = youtubeKeyInput.isNotBlank()) { Icon(Icons.Default.Close, contentDescription = null); Spacer(Modifier.width(6.dp)); Text("Clear") }
                         }
                     }
-                    OutlinedTextField(value = query, onValueChange = { query = it }, modifier = Modifier.fillMaxWidth(), label = { Text(if (musicSection == "Random playlists") "Playlist mood or genre" else "Search songs or artists") }, singleLine = true, shape = RoundedCornerShape(14.dp))
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text(if (musicSection == "Random playlists") "What mood are you in?" else "Search songs, artists, or albums") },
+                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                        singleLine = true,
+                        shape = RoundedCornerShape(18.dp),
+                    )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Button(onClick = {
                             searching = true
@@ -354,12 +413,13 @@ internal fun MusicPlayerTab(db: NotesDb, online: OnlineSession?, syncStatus: Str
 
         val activeItem = service?.currentItem
         if (activeItem != null) {
-            Surface(color = MaterialTheme.colorScheme.secondaryContainer, shape = RoundedCornerShape(16.dp)) {
+            Surface(color = AppPalette.SurfaceElevated, shape = RoundedCornerShape(18.dp)) {
                 Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+                    Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    MusicArtwork(id = activeItem.id, modifier = Modifier.size(46.dp))
                     Column(Modifier.weight(1f)) {
                         Text(activeItem.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
                         Text(
@@ -383,7 +443,11 @@ internal fun MusicPlayerTab(db: NotesDb, online: OnlineSession?, syncStatus: Str
             }
         }
 
-        if (status.isNotBlank()) Text(status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (status.isNotBlank()) {
+            Surface(color = AppPalette.SurfaceElevated, shape = RoundedCornerShape(14.dp)) {
+                Text(status, Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
         if (online != null && (syncStatus?.startsWith("Sync failed") == true || syncStatus?.contains("Music metadata stays on this device") == true)) {
             Text(syncStatus.orEmpty(), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
         }
@@ -400,9 +464,9 @@ internal fun MusicPlayerTab(db: NotesDb, online: OnlineSession?, syncStatus: Str
                     val isSelected = selectedPlaylist == playlist.name
                     Card(onClick = { selectedPlaylist = if (isSelected) null else playlist.name }) {
                         Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Icon(Icons.Default.MusicNote, contentDescription = null)
+                            MusicArtwork(id = playlist.name, modifier = Modifier.size(52.dp))
                             Column(Modifier.weight(1f)) {
-                                Text(playlist.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(playlist.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text("${playlist.trackIds.size} tracks · stored only on this device", style = MaterialTheme.typography.bodySmall)
                             }
                             IconButton(onClick = {
@@ -426,9 +490,9 @@ internal fun MusicPlayerTab(db: NotesDb, online: OnlineSession?, syncStatus: Str
                 items(kikusanResults, key = { "kikusan-${it.videoId}" }) { track ->
                     Card {
                         Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Icon(Icons.Default.MusicNote, contentDescription = null)
+                            MusicArtwork(id = track.videoId, fetchYouTubeThumbnail = true, modifier = Modifier.size(54.dp))
                             Column(Modifier.weight(1f)) {
-                                Text(track.title, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Text(track.title, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                                 Text(listOf(track.artist, track.album, track.duration).filter { it.isNotBlank() }.joinToString(" · "), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
                             }
                             IconButton(onClick = {
@@ -476,9 +540,9 @@ internal fun MusicPlayerTab(db: NotesDb, online: OnlineSession?, syncStatus: Str
                             .onFailure { status = "Could not open YouTube Music. Check that a browser or YouTube Music app is installed." }
                     }) {
                         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Icon(Icons.Default.MusicNote, contentDescription = null)
+                            MusicArtwork(id = result.videoId, fetchYouTubeThumbnail = true, modifier = Modifier.size(54.dp))
                             Column(Modifier.weight(1f)) {
-                                Text(result.title, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
+                                Text(result.title, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                                 Text(result.channel, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
                             }
                             Icon(Icons.Default.PlayArrow, contentDescription = "Open in YouTube Music")
@@ -496,9 +560,9 @@ internal fun MusicPlayerTab(db: NotesDb, online: OnlineSession?, syncStatus: Str
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Icon(Icons.Default.MusicNote, contentDescription = null)
+                            MusicArtwork(id = result.id, imageUrl = result.coverUrl, modifier = Modifier.size(54.dp))
                             Column(Modifier.weight(1f)) {
-                                Text(result.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(result.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                                 Text(listOf(result.artist, result.album).filter { it.isNotBlank() }.joinToString(" · "), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
                             }
                             IconButton(onClick = { playSearchResults(searchResults.indexOf(result)) }) {
@@ -579,9 +643,9 @@ internal fun MusicPlayerTab(db: NotesDb, online: OnlineSession?, syncStatus: Str
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Icon(Icons.Default.MusicNote, contentDescription = null)
+                        MusicArtwork(id = track.id, modifier = Modifier.size(52.dp))
                         Column(Modifier.weight(1f)) {
-                            Text(track.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(track.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                             Text(
                                 listOf(track.artist, track.album).filter { it.isNotBlank() }.joinToString(" · ").ifBlank { if (available) "On this device" else "Metadata only · add audio to play" },
                                 maxLines = 1,
@@ -646,6 +710,70 @@ private suspend fun extractMusicTrack(context: Context, uri: Uri): MusicTrack {
     val key = listOf(title.take(300), artist.take(300), album.take(300), safeDuration.toString()).joinToString("\u0000").lowercase().toByteArray()
     val id = MessageDigest.getInstance("SHA-256").digest(key).joinToString("") { "%02x".format(it.toInt() and 0xff) }
     return MusicTrack(id, uri.toString(), title.take(300), artist.take(300), album.take(300), safeDuration, System.currentTimeMillis())
+}
+
+@Composable
+private fun MusicSectionPill(label: String, selected: Boolean, onClick: () -> Unit) {
+    Surface(
+        modifier = Modifier.clip(CircleShape).clickable(onClick = onClick),
+        shape = CircleShape,
+        color = if (selected) Color(0xFFC8F2D7) else AppPalette.SurfaceElevated,
+        contentColor = if (selected) Color(0xFF143B2A) else MaterialTheme.colorScheme.onSurfaceVariant,
+    ) {
+        Text(
+            label,
+            Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+        )
+    }
+}
+
+@Composable
+private fun MusicSourcePill(label: String, selected: Boolean, onClick: () -> Unit) {
+    Surface(
+        modifier = Modifier.clip(CircleShape).clickable(onClick = onClick),
+        shape = CircleShape,
+        color = if (selected) AppPalette.Accent else AppPalette.SurfaceElevated,
+        contentColor = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+    ) {
+        Text(
+            label,
+            Modifier.padding(horizontal = 13.dp, vertical = 8.dp),
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+        )
+    }
+}
+
+@Composable
+private fun MusicArtwork(
+    id: String,
+    imageUrl: String? = null,
+    fetchYouTubeThumbnail: Boolean = false,
+    modifier: Modifier = Modifier,
+) {
+    val colors = when ((id.hashCode() and Int.MAX_VALUE) % 4) {
+        0 -> listOf(Color(0xFF276749), Color(0xFF102A20))
+        1 -> listOf(Color(0xFF6952A3), Color(0xFF2D2447))
+        2 -> listOf(Color(0xFFB76E3E), Color(0xFF492E24))
+        else -> listOf(Color(0xFF287A83), Color(0xFF17383C))
+    }
+    Box(
+        modifier.clip(RoundedCornerShape(14.dp)).background(Brush.linearGradient(colors)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(Icons.Default.MusicNote, contentDescription = null, tint = Color.White.copy(alpha = 0.82f), modifier = Modifier.size(26.dp))
+        val resolvedImage = imageUrl ?: if (fetchYouTubeThumbnail) "https://i.ytimg.com/vi/${Uri.encode(id)}/hqdefault.jpg" else null
+        if (resolvedImage != null) {
+            AsyncImage(
+                model = resolvedImage,
+                contentDescription = null,
+                modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(14.dp)),
+                contentScale = ContentScale.Crop,
+            )
+        }
+    }
 }
 
 private fun formatMusicTime(value: Long): String {
