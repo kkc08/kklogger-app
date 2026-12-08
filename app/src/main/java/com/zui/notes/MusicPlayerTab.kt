@@ -31,10 +31,13 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material3.Button
@@ -46,8 +49,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -109,7 +114,19 @@ internal fun MusicPlayerTab(db: NotesDb, online: OnlineSession?, syncStatus: Str
     var youtubeKeyInput by remember(context) { mutableStateOf(runCatching { youtubeKeyStore?.get().orEmpty() }.getOrDefault("")) }
     var searching by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("") }
-    var musicSection by remember { mutableStateOf("Playlists") }
+    val storedNavidrome = remember(context) { loadNavidromeConfig(context) }
+    var navidromeBaseUrl by remember(context) { mutableStateOf(storedNavidrome?.baseUrl.orEmpty()) }
+    var navidromeUsername by remember(context) { mutableStateOf(storedNavidrome?.username.orEmpty()) }
+    var navidromePassword by remember { mutableStateOf("") }
+    var navidromeConnected by remember(context) { mutableStateOf(storedNavidrome != null) }
+    var navidromeConfigRevision by remember { mutableStateOf(0) }
+    var editingNavidrome by remember(context) { mutableStateOf(storedNavidrome == null) }
+    var navidromeTracks by remember { mutableStateOf<List<NavidromeTrack>>(emptyList()) }
+    var navidromeLoading by remember { mutableStateOf(false) }
+    var navidromeLibraryLoaded by remember { mutableStateOf(false) }
+    var navidromeStatus by remember { mutableStateOf("") }
+    var libraryFilter by remember { mutableStateOf("") }
+    var musicSection by remember { mutableStateOf("Home") }
     var playlists by remember(context) { mutableStateOf(loadMusicPlaylists(context)) }
     var selectedPlaylist by remember { mutableStateOf<String?>(null) }
     var randomPlaylistName by remember { mutableStateOf("") }
@@ -165,6 +182,78 @@ internal fun MusicPlayerTab(db: NotesDb, online: OnlineSession?, syncStatus: Str
             } ?: run { status = "Player is still starting; try again in a moment." }
         }
     }
+    fun refreshNavidromeLibrary() {
+        if (navidromeLoading) return
+        val config = loadNavidromeConfig(context)
+        if (config == null) {
+            navidromeConnected = false
+            editingNavidrome = true
+            navidromeStatus = "Connect your Navidrome server to browse its music library here."
+            return
+        }
+        navidromeLoading = true
+        navidromeStatus = "Loading every album and track from Navidrome…"
+        scope.launch {
+            try {
+                navidromeTracks = loadNavidromeLibrary(config)
+                navidromeLibraryLoaded = true
+                navidromeStatus = if (navidromeTracks.isEmpty()) "Connected, but no tracks were found in the Navidrome library." else "${navidromeTracks.size} tracks loaded from your server."
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                navidromeLibraryLoaded = true
+                navidromeStatus = e.message ?: "Could not load the Navidrome library."
+            } finally {
+                navidromeLoading = false
+            }
+        }
+    }
+
+    fun connectNavidrome() {
+        try {
+            val old = loadNavidromeConfig(context)
+            val password = navidromePassword.ifBlank {
+                if (old?.baseUrl == navidromeBaseUrl.trimEnd('/') && old.username == navidromeUsername.trim()) old.password
+                else error("Enter the Navidrome password for this server.")
+            }
+            saveNavidromeConfig(context, navidromeBaseUrl, navidromeUsername, password)
+            navidromeBaseUrl = loadNavidromeConfig(context)?.baseUrl.orEmpty()
+            navidromeUsername = navidromeUsername.trim()
+            navidromePassword = ""
+            navidromeConnected = true
+            navidromeConfigRevision++
+            editingNavidrome = false
+            navidromeLibraryLoaded = false
+            refreshNavidromeLibrary()
+        } catch (e: Exception) {
+            navidromeStatus = e.message ?: "Could not connect to Navidrome."
+        }
+    }
+
+    fun playNavidromeTrack(track: NavidromeTrack, queueTracks: List<NavidromeTrack> = navidromeTracks) {
+        val config = loadNavidromeConfig(context) ?: run {
+            navidromeStatus = "Reconnect to Navidrome to play this track."
+            return
+        }
+        val index = queueTracks.indexOfFirst { it.id == track.id }
+        if (index < 0) return
+        val queue = queueTracks.map { item ->
+            MusicPlaybackItem(
+                id = "navidrome-${item.id}",
+                title = item.title,
+                artist = item.artist,
+                uri = navidromeStreamUrl(config, item.id),
+                durationMs = item.durationMs,
+            )
+        }
+        runWithNotificationPermission {
+            service?.let {
+                startServiceIfNeeded()
+                it.playQueue(queue, index)
+            } ?: run { status = "Player is still starting; try again in a moment." }
+        }
+    }
+
     fun playSearchResults(index: Int) {
         val results = searchResults.filter { it.previewUrl.isNotBlank() }
         if (index !in results.indices) return
@@ -207,6 +296,24 @@ internal fun MusicPlayerTab(db: NotesDb, online: OnlineSession?, syncStatus: Str
         }
     }
 
+    LaunchedEffect(musicSection, navidromeConnected, navidromeLibraryLoaded) {
+        if (musicSection == "Home" && navidromeConnected && !navidromeLibraryLoaded && !navidromeLoading) {
+            refreshNavidromeLibrary()
+        }
+    }
+
+    val filteredNavidromeTracks = remember(navidromeTracks, libraryFilter) {
+        val filter = libraryFilter.trim()
+        if (filter.isBlank()) navidromeTracks else navidromeTracks.filter { track ->
+            track.title.contains(filter, ignoreCase = true) ||
+                track.artist.contains(filter, ignoreCase = true) ||
+                track.album.contains(filter, ignoreCase = true)
+        }
+    }
+    val activeNavidromeConfig = remember(navidromeConnected, navidromeConfigRevision) {
+        if (navidromeConnected) loadNavidromeConfig(context) else null
+    }
+
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Card(
             shape = RoundedCornerShape(28.dp),
@@ -223,7 +330,7 @@ internal fun MusicPlayerTab(db: NotesDb, online: OnlineSession?, syncStatus: Str
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                             Text("YOUR SOUND", style = MaterialTheme.typography.labelMedium, color = Color(0xFFB8F2CF), fontWeight = FontWeight.Bold, letterSpacing = 1.6.sp)
                             Text(
-                                when (musicSection) { "Playlists" -> "Your library"; "Internet songs" -> "Discover music"; else -> "Find your mix" },
+                                when (musicSection) { "Home" -> "Listen now"; "Playlists" -> "Your library"; "Internet songs" -> "Discover music"; else -> "Find your mix" },
                                 style = MaterialTheme.typography.headlineMedium,
                                 color = Color.White,
                                 fontWeight = FontWeight.ExtraBold,
@@ -231,6 +338,7 @@ internal fun MusicPlayerTab(db: NotesDb, online: OnlineSession?, syncStatus: Str
                             )
                             Text(
                                 when (musicSection) {
+                                    "Home" -> if (navidromeConnected) "${navidromeTracks.size} tracks on your server" else "Connect Navidrome to browse your server library"
                                     "Playlists" -> "${tracks.count { !it.localUri.isNullOrBlank() }} tracks · yours to play"
                                     "Internet songs" -> "Search, stream, and save your next favorite"
                                     else -> "Build a mood and let the music flow"
@@ -251,7 +359,7 @@ internal fun MusicPlayerTab(db: NotesDb, online: OnlineSession?, syncStatus: Str
                     }
                 }
                 Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("Playlists", "Internet songs", "Random playlists").forEach { section ->
+                    listOf("Home", "Playlists", "Internet songs", "Random playlists").forEach { section ->
                         MusicSectionPill(label = section, selected = musicSection == section) { musicSection = section }
                     }
                 }
@@ -301,6 +409,117 @@ internal fun MusicPlayerTab(db: NotesDb, online: OnlineSession?, syncStatus: Str
                             if (djBusy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp) else Icon(Icons.Default.AutoAwesome, contentDescription = "AI DJ")
                         }
                     }
+                } else if (musicSection == "Home") {
+                    if (navidromeConnected && !editingNavidrome) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Column(Modifier.weight(1f)) {
+                                Text("NAVIDROME SERVER", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                                Text(navidromeBaseUrl, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            IconButton(onClick = { refreshNavidromeLibrary() }, enabled = !navidromeLoading) {
+                                if (navidromeLoading) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                                else Icon(Icons.Default.Refresh, contentDescription = "Refresh server library")
+                            }
+                            IconButton(onClick = { editingNavidrome = true }) {
+                                Icon(Icons.Default.Edit, contentDescription = "Edit Navidrome connection")
+                            }
+                        }
+                        OutlinedTextField(
+                            value = libraryFilter,
+                            onValueChange = { libraryFilter = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text("Filter your server music") },
+                            placeholder = { Text("Song, artist, or album") },
+                            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                            singleLine = true,
+                            shape = RoundedCornerShape(18.dp),
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = { filteredNavidromeTracks.firstOrNull()?.let { playNavidromeTrack(it, filteredNavidromeTracks) } },
+                                enabled = filteredNavidromeTracks.isNotEmpty(),
+                            ) {
+                                Icon(Icons.Default.PlayArrow, contentDescription = null)
+                                Spacer(Modifier.width(6.dp))
+                                Text("Play all")
+                            }
+                            Button(
+                                onClick = {
+                                    val shuffled = filteredNavidromeTracks.shuffled()
+                                    shuffled.firstOrNull()?.let { playNavidromeTrack(it, shuffled) }
+                                },
+                                enabled = filteredNavidromeTracks.isNotEmpty(),
+                            ) {
+                                Icon(Icons.Default.Shuffle, contentDescription = null)
+                                Spacer(Modifier.width(6.dp))
+                                Text("Shuffle")
+                            }
+                        }
+                    } else {
+                        Text("Connect to your Navidrome library", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        OutlinedTextField(
+                            value = navidromeBaseUrl,
+                            onValueChange = { navidromeBaseUrl = it.take(500) },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            label = { Text("Navidrome HTTPS address") },
+                            placeholder = { Text("https://music.example.net") },
+                        )
+                        OutlinedTextField(
+                            value = navidromeUsername,
+                            onValueChange = { navidromeUsername = it.take(200) },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            label = { Text("Username") },
+                        )
+                        OutlinedTextField(
+                            value = navidromePassword,
+                            onValueChange = { navidromePassword = it.take(500) },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            label = { Text("Password") },
+                            placeholder = { Text(if (navidromeConnected) "Saved securely · blank keeps current password" else "Required") },
+                            visualTransformation = PasswordVisualTransformation(),
+                        )
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(onClick = { connectNavidrome() }, enabled = !navidromeLoading && navidromeBaseUrl.isNotBlank() && navidromeUsername.isNotBlank()) {
+                                if (navidromeLoading) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                                else Icon(Icons.Default.CloudSync, contentDescription = null)
+                                Spacer(Modifier.width(6.dp))
+                                Text(if (navidromeConnected) "Save & reload" else "Connect & load music")
+                            }
+                            if (navidromeConnected) TextButton(onClick = {
+                                navidromeBaseUrl = loadNavidromeConfig(context)?.baseUrl.orEmpty()
+                                navidromeUsername = loadNavidromeConfig(context)?.username.orEmpty()
+                                navidromePassword = ""
+                                editingNavidrome = false
+                            }) { Text("Cancel") }
+                            if (navidromeConnected) TextButton(onClick = {
+                                try {
+                                    forgetNavidromeConfig(context)
+                                    navidromeConnected = false
+                                    navidromeConfigRevision++
+                                    editingNavidrome = true
+                                    navidromeTracks = emptyList()
+                                    navidromeLibraryLoaded = false
+                                    navidromeBaseUrl = ""
+                                    navidromeUsername = ""
+                                    navidromePassword = ""
+                                    navidromeStatus = "Navidrome connection removed from this device."
+                                } catch (e: Exception) { navidromeStatus = e.message ?: "Could not remove the connection." }
+                            }) { Text("Forget") }
+                        }
+                    }
+                    if (navidromeStatus.isNotBlank()) {
+                        Surface(color = AppPalette.SurfaceElevated, shape = RoundedCornerShape(14.dp)) {
+                            Text(navidromeStatus, Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    Text(
+                        "The library and streams load directly from your Navidrome server. Your password is encrypted on this device; Notepad sync does not receive it or your server audio. HTTPS is required.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 } else {
                     if (musicSection == "Internet songs") Row(
                         Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -453,6 +672,63 @@ internal fun MusicPlayerTab(db: NotesDb, online: OnlineSession?, syncStatus: Str
         }
 
         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 20.dp)) {
+            if (musicSection == "Home") {
+                item {
+                    Text(
+                        if (libraryFilter.isBlank()) "YOUR SERVER LIBRARY · ${navidromeTracks.size} TRACKS" else "${filteredNavidromeTracks.size} MATCHING TRACKS · ${navidromeTracks.size} TOTAL",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (!navidromeConnected) item {
+                    Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(18.dp)) {
+                        Text("Connect your Navidrome server above to see and play its complete music collection here.", Modifier.fillMaxWidth().padding(16.dp))
+                    }
+                }
+                if (navidromeConnected && navidromeLoading && navidromeTracks.isEmpty()) item {
+                    Row(Modifier.fillMaxWidth().padding(18.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+                        Text("Reading your server library…", style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+                if (navidromeConnected && !navidromeLoading && filteredNavidromeTracks.isEmpty()) item {
+                    Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(18.dp)) {
+                        Text(
+                            if (navidromeTracks.isEmpty()) "No tracks are available yet. Refresh the library or check your Navidrome music folders."
+                            else "No songs match this filter. Try another title, artist, or album.",
+                            Modifier.fillMaxWidth().padding(16.dp),
+                        )
+                    }
+                }
+                items(filteredNavidromeTracks, key = { "navidrome-${it.id}" }) { track ->
+                    Card(modifier = Modifier.fillMaxWidth().clickable { playNavidromeTrack(track) }) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            MusicArtwork(
+                                id = track.id,
+                                imageUrl = activeNavidromeConfig?.let { config -> navidromeCoverArtUrl(config, track.coverArtId) },
+                                modifier = Modifier.size(54.dp),
+                            )
+                            Column(Modifier.weight(1f)) {
+                                Text(track.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    listOf(track.artist, track.album).filter { it.isNotBlank() }.joinToString(" · ").ifBlank { "Navidrome server" },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
+                            Text(formatMusicTime(track.durationMs), style = MaterialTheme.typography.labelSmall)
+                            IconButton(onClick = { playNavidromeTrack(track) }) {
+                                Icon(Icons.Default.PlayArrow, contentDescription = "Play ${track.title}")
+                            }
+                        }
+                    }
+                }
+            }
             if (musicSection == "Playlists") {
                 item { Text("YOUR PLAYLISTS · ${playlists.size}", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                 if (playlists.isEmpty()) item {
@@ -532,7 +808,7 @@ internal fun MusicPlayerTab(db: NotesDb, online: OnlineSession?, syncStatus: Str
                     }
                 }
             }
-            if (musicSection != "Playlists" && youtubeResults.isNotEmpty()) {
+            if (musicSection == "Internet songs" && youtubeResults.isNotEmpty()) {
                 item { Text("YOUTUBE MUSIC SEARCH · ${youtubeResults.size}", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                 items(youtubeResults, key = { "youtube-${it.videoId}" }) { result ->
                     Card(onClick = {
@@ -550,7 +826,7 @@ internal fun MusicPlayerTab(db: NotesDb, online: OnlineSession?, syncStatus: Str
                     }
                 }
             }
-            if (musicSection != "Playlists" && searchResults.isNotEmpty()) {
+            if (musicSection == "Internet songs" && searchResults.isNotEmpty()) {
                 item { Text("DEEZER PREVIEWS · ${searchResults.size}", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                 items(searchResults, key = { "deezer-${it.id}" }) { result ->
                     val alreadySaved = tracks.any { it.id == "deezer-${result.id}" && !it.localUri.isNullOrBlank() }
@@ -589,7 +865,7 @@ internal fun MusicPlayerTab(db: NotesDb, online: OnlineSession?, syncStatus: Str
                     }
                 }
             }
-            if (musicSection != "Playlists" && openTrackResults.isNotEmpty()) {
+            if (musicSection != "Home" && musicSection != "Playlists" && openTrackResults.isNotEmpty()) {
                 item { Text("OPEN-LICENSE FULL TRACKS · ${openTrackResults.size}", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                 items(openTrackResults, key = { "commons-${it.pageId}" }) { result ->
                     val alreadySaved = tracks.any { it.id == "commons-${result.pageId}" && !it.localUri.isNullOrBlank() }
