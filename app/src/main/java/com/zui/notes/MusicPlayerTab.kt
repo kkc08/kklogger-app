@@ -652,3 +652,14 @@ private fun formatMusicTime(value: Long): String {
     val seconds = (value / 1000).coerceAtLeast(0)
     return "%d:%02d".format(seconds / 60, seconds % 60)
 }
+
+private fun parseKikusanDurationMs(value: String): Long {
+    val parts = value.split(':').map { it.toLongOrNull() ?: return 0L }
+    if (parts.size !in 2..3 || parts.any { it !in 0..86_400 }) return 0L
+    val seconds = when (parts.size) {
+        2 -> parts[0] * 60 + parts[1]
+        3 -> parts[0] * 3_600 + parts[1] * 60 + parts[2]
+        else -> return 0L
+    }
+    return seconds.coerceIn(0, 86_400) * 1_000
+}
