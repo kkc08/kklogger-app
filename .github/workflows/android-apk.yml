@@ -11,6 +11,11 @@ on:
         required: false
         default: false
         type: boolean
+      publish_draft_release:
+        description: "Also attach the APK directly to an unpublished draft release"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -102,10 +107,10 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-      # Artifact storage can be exhausted by repeated large APKs. Keep the APK
-      # accessible to repository collaborators as an unpublished draft release.
-      - name: Keep APK in an unpublished draft if artifact upload fails
-        if: ${{ steps.upload-debug-apk.outcome == 'failure' }}
+      # Artifact storage can be exhausted by repeated large APKs. Optionally publish
+      # a direct .apk asset for downloads that should not require extracting the ZIP.
+      - name: Keep APK in an unpublished draft release
+        if: ${{ steps.upload-debug-apk.outcome == 'failure' || (github.event_name == 'workflow_dispatch' && inputs.publish_draft_release) }}
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
