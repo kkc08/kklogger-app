@@ -2,37 +2,23 @@
 
 Notepad's Kikusan client connects directly from each Android device to a separately operated Kikusan host. The Notepad account server is not used as a proxy and does not receive Kikusan cookies, audio bytes, or downloaded tracks.
 
-## Security requirements
+## Shared Navidrome/Kikusan login
 
-Kikusan's upstream API has no built-in authentication. Do not expose its port directly to the public internet. Put it behind an HTTPS reverse proxy with Basic Authentication and restrict network access (for example, to an approved private tailnet). The proxy must remove the `Authorization` header before forwarding requests to Kikusan. Do not enable any remote route until the HTTPS gateway is configured and the Android client has been built and tested.
+The Android app uses one saved Navidrome login for both services. Its Navidrome base URL is built into this APK as `https://kk.tail86341f.ts.net:8443`; Kikusan is reached at `https://kk.tail86341f.ts.net:8443/kikusan`. The reverse proxy routes `/` to Navidrome and strips `/kikusan/` before forwarding to Kikusan's authenticated Nginx gateway.
 
-The Android client now sends Basic Auth on Kikusan API calls, cookie upload, queue requests/status, and preview playback. The username and password are saved in AndroidX `EncryptedSharedPreferences`; the password field is write-only in the UI (blank keeps the saved password for the same host). Use a unique proxy username/password per device so a single device can be revoked independently. Never reuse the Kikusan proxy password for another service.
+For this to work, the Kikusan Basic Auth gateway must accept the same username and password as the Navidrome account. The app sends the Navidrome credentials to the HTTPS gateway on Kikusan requests. Nginx must validate them and strip the `Authorization` header before forwarding to Kikusan; Kikusan itself should never receive the credentials. If the gateway credentials do not match, Kikusan calls will return 401/403 even when Navidrome login succeeds.
 
-## Share one HTTPS domain with Navidrome
+Sharing a password across services increases the impact if either credential store is compromised. Prefer a dedicated Navidrome account with only the access needed for the app, and use that account for both logins. Keep the Kikusan backend private and its public route protected by HTTPS Basic Auth. Do not expose Kikusan's unauthenticated port directly to the internet.
 
-Kikusan and Navidrome remain separate services; the app cannot combine their servers or credentials. You can avoid publishing two hostnames by routing them through one HTTPS reverse-proxy domain using distinct paths, for example:
+## App setup
 
-- Navidrome: `https://music.example.net/`
-- Kikusan: `https://music.example.net/kikusan/`
-
-Configure the proxy so `/kikusan/` is stripped before forwarding to Kikusan's root API, while `/` (or your chosen Navidrome path) goes to Navidrome. Keep Kikusan's Basic Auth gateway on its path and strip its `Authorization` header before proxying upstream; do not reuse Navidrome credentials. The app's Kikusan settings can suggest `https://<Navidrome-host>/kikusan` after Navidrome has been saved. This requires a proxy route on the host; changing the app URL alone cannot create that route.
-
-## App behavior
-
-1. In Notepad, open **Settings → Kikusan music host**.
-2. Enter the HTTPS URL, reverse-proxy username, and password. Confirm that you control and trust the gateway, then save. The app requires HTTPS and does not accept credentials embedded in the URL.
-3. In that settings section choose **Upload cookies.txt** and select a Netscape-format cookie export. Notepad checks the extension, text format, and 1 MiB maximum, then uploads it directly to Kikusan over HTTPS. Notepad does not persist the cookie contents.
+1. Log in once to Navidrome in the app using the built-in server address. The username and password are stored encrypted on the device. After a successful login, the login dialog closes; use **Log out** to clear the saved credentials.
+2. Open **Settings → Kikusan music host**. Choose **Use Navidrome address (/kikusan)**, confirm that you control and trust this HTTPS gateway, then save the Kikusan address. No second Kikusan username/password entry is needed.
+3. The app uses the saved Navidrome login for Kikusan API requests, preview streaming, cookie upload, and queue operations. In Kikusan settings you can choose **Upload cookies.txt** to send a Netscape-format cookie export directly to Kikusan over HTTPS. Cookie data is read into memory only for upload and is not persisted by Notepad.
 4. Use **Check cookie status** or **Delete uploaded cookies** to manage the host-side cookie file. An environment-configured cookie file on Kikusan is separate and is not removed by the delete endpoint.
-5. In **Music → Internet songs → Kikusan · YouTube Music**, search and stream through Kikusan's full-audio preview endpoint. The preview request carries the reverse-proxy credentials; it is not a short preview clip.
-6. Downloads are submitted through Kikusan's single-worker queue (`POST /api/queue/add`) and the app polls `GET /api/queue/jobs` for completion. The app does not call the direct, unqueued `/api/download` endpoint. The queue is serialized by the Kikusan service, including requests from other clients that also use its queue API.
+5. In **Music → Internet songs → Kikusan · YouTube Music**, search and stream through Kikusan's audio preview endpoint. Downloads are submitted through Kikusan's single-worker queue (`POST /api/queue/add`) and the app polls `GET /api/queue/jobs` for completion. The app does not call the direct, unqueued `/api/download` endpoint.
 
 Cookie exports are Google account session credentials. Treat them like passwords: export them only on a trusted device, do not share or commit them, restrict who can reach Kikusan, and revoke the relevant Google session if a cookie may have been exposed. Kikusan uses third-party `ytmusicapi`/`yt-dlp` behavior that can change and may be subject to YouTube terms and copyright restrictions. Use only for activity you are authorized to perform and comply with applicable terms and law.
-
-## Scope not yet implemented
-
-- The app does not yet browse a Navidrome library or stream downloaded tracks through a Navidrome/Subsonic API.
-- The Android integration has not yet been built and tested in this workspace. Do not expose a Kikusan gateway until a successful build and device-level authentication/playback/queue verification.
-- The Hermes deployment plan (including Tailscale Serve, Nginx, directories, permissions, container deployment, and Navidrome changes) remains a proposal. No server deployment or configuration is approved by this document.
 
 ## Upstream project and licensing
 

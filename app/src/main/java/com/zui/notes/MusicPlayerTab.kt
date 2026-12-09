@@ -395,7 +395,7 @@ internal fun MusicPlayerTab(db: NotesDb, online: OnlineSession?, syncStatus: Str
                 kikusanResults = emptyList()
                 when (source) {
                     com.mossmusic.app.model.DiscoverSource.Kikusan -> {
-                        val baseUrl = savedKikusanBaseUrl(context) ?: error("Set your HTTPS Kikusan URL and reverse-proxy credentials in Settings first.")
+                        val baseUrl = savedKikusanBaseUrl(context) ?: error("Save the Kikusan HTTPS path in Settings first; Kikusan uses your Navidrome login.")
                         kikusanResults = searchKikusan(context, baseUrl, requestQuery)
                         status = if (kikusanResults.isEmpty()) "No Kikusan YouTube Music results found." else "${kikusanResults.size} results. Playback streams from Kikusan; queued downloads stay on that host."
                     }
@@ -549,7 +549,7 @@ internal fun MusicPlayerTab(db: NotesDb, online: OnlineSession?, syncStatus: Str
 
     fun forgetNavidrome() {
         try {
-            if (service?.currentItem?.id?.startsWith("navidrome-") == true) service?.stopPlayback()
+            if (service?.currentItem?.id?.let { it.startsWith("navidrome-") || it.startsWith("kikusan-") } == true) service?.stopPlayback()
             forgetNavidromeConfig(context)
             navidromeConnected = false
             navidromeConfigRevision++

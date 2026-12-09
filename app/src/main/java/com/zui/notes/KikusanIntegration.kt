@@ -18,8 +18,8 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -49,9 +49,7 @@ import java.util.UUID
 private const val KIKUSAN_PREFS = "kikusan_connection"
 private const val KIKUSAN_URL_PREF = "base_url"
 private const val KIKUSAN_TRUSTED_PREF = "trusted_host_acknowledged"
-private const val KIKUSAN_AUTH_PREFS = "kikusan_auth_secure"
-private const val KIKUSAN_USER_PREF = "username"
-private const val KIKUSAN_PASSWORD_PREF = "password"
+private const val KIKUSAN_LEGACY_AUTH_PREFS = "kikusan_auth_secure"
 private const val KIKUSAN_COOKIE_LIMIT = 1024 * 1024
 
 internal data class KikusanTrack(
@@ -90,28 +88,22 @@ private fun sameHostKikusanUrl(navidromeBaseUrl: String): String? = runCatching 
     "${uri.scheme}://${uri.rawAuthority}/kikusan"
 }.getOrNull()
 
-private fun secureKikusanPrefs(context: Context) = EncryptedSharedPreferences.create(
-    context.applicationContext,
-    KIKUSAN_AUTH_PREFS,
-    MasterKey.Builder(context.applicationContext).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build(),
-    EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-    EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
-)
-
-private data class KikusanCredentials(val username: String, val password: String)
-
-private fun savedKikusanCredentials(context: Context): KikusanCredentials? {
-    return runCatching {
-        val prefs = secureKikusanPrefs(context)
-        val username = prefs.getString(KIKUSAN_USER_PREF, null)?.takeIf { it.isNotBlank() } ?: return@runCatching null
-        val password = prefs.getString(KIKUSAN_PASSWORD_PREF, null)?.takeIf { it.isNotEmpty() } ?: return@runCatching null
-        KikusanCredentials(username, password)
-    }.getOrNull()
+private fun clearLegacyKikusanCredentials(context: Context) {
+    runCatching {
+        EncryptedSharedPreferences.create(
+            context.applicationContext,
+            KIKUSAN_LEGACY_AUTH_PREFS,
+            MasterKey.Builder(context.applicationContext).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build(),
+            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
+        ).edit().clear().apply()
+    }
 }
 
+/** Kikusan's gateway deliberately uses the same login saved for the configured Navidrome server. */
 private fun kikusanAuthHeader(context: Context): String {
-    val credentials = savedKikusanCredentials(context)
-        ?: error("Save the Kikusan reverse-proxy username and password in Settings first.")
+    val credentials = loadNavidromeConfig(context)
+        ?: error("Log in to Navidrome first. Kikusan uses the same username and password.")
     val bytes = "${credentials.username}:${credentials.password}".toByteArray(Charsets.UTF_8)
     return "Basic ${Base64.encodeToString(bytes, Base64.NO_WRAP)}"
 }
@@ -154,7 +146,7 @@ private suspend fun kikusanRequest(
         val result = runCatching { JSONObject(text) }.getOrDefault(JSONObject())
         check(code in 200..299) {
             when (code) {
-                401, 403 -> "Kikusan rejected the request. Its reverse-proxy access policy may block this app."
+                401, 403 -> "Kikusan's gateway rejected your shared Navidrome login. Configure the gateway to accept the same username and password."
                 404 -> "Kikusan endpoint not found. Check the server URL and update Kikusan."
                 else -> result.optString("detail").takeIf { it.isNotBlank() }
                     ?: "Kikusan request failed (HTTP $code). Check that your separate music host is online."
@@ -306,18 +298,19 @@ private suspend fun deleteKikusanCookies(context: Context, baseUrl: String) {
 @Composable
 internal fun KikusanSettingsSection() {
     val context = LocalContext.current
+    LaunchedEffect(context) { withContext(Dispatchers.IO) { clearLegacyKikusanCredentials(context) } }
     val scope = rememberCoroutineScope()
     val preferences = remember(context) { context.getSharedPreferences(KIKUSAN_PREFS, Context.MODE_PRIVATE) }
-    var baseUrl by remember(context) { mutableStateOf(preferences.getString(KIKUSAN_URL_PREF, "") ?: "") }
-    var authUsername by remember(context) { mutableStateOf(savedKikusanCredentials(context)?.username.orEmpty()) }
-    var authPassword by remember { mutableStateOf("") }
-    var hasSavedPassword by remember(context) { mutableStateOf(savedKikusanCredentials(context) != null) }
+    val sharedHostSuggestion = remember(context) {
+        sameHostKikusanUrl(NAVIDROME_SERVER_URL)
+    }
+    var baseUrl by remember(context) {
+        mutableStateOf(preferences.getString(KIKUSAN_URL_PREF, null) ?: sharedHostSuggestion.orEmpty())
+    }
+    val hasNavidromeLogin = loadNavidromeConfig(context) != null
     var status by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var trustedHost by remember(context) { mutableStateOf(preferences.getBoolean(KIKUSAN_TRUSTED_PREF, false)) }
-    val sharedHostSuggestion = remember(context) {
-        loadNavidromeConfig(context)?.baseUrl?.let(::sameHostKikusanUrl)
-    }
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null && !busy) {
             busy = true
@@ -333,75 +326,47 @@ internal fun KikusanSettingsSection() {
         }
     }
 
-    SettingsSection(Icons.Default.MusicNote, "Kikusan music host", "Connect the Music tab to your separately hosted Kikusan service") {
-        SettingsBody("Kikusan provides YouTube Music search and media operations. It remains a separate service, but it can share Navidrome's HTTPS domain through a /kikusan reverse-proxy path. Notepad does not receive audio or cookie files.")
+    SettingsSection(Icons.Default.MusicNote, "Kikusan music host", "Connect Kikusan through the shared Navidrome login") {
+        SettingsBody("Kikusan remains a separate music service, but this app now reuses the username and password you saved for Navidrome. The reverse proxy must accept that same account on /kikusan; Notepad does not store a second Kikusan password.")
         if (sharedHostSuggestion != null) {
-            SettingsSecondaryButton("Use Navidrome domain (/kikusan)", Icons.Default.MusicNote, enabled = !busy) {
+            SettingsSecondaryButton("Use Navidrome address (/kikusan)", Icons.Default.MusicNote, enabled = !busy) {
                 baseUrl = sharedHostSuggestion
-                status = "Suggested URL filled. Your reverse proxy must route /kikusan/* to Kikusan and the Navidrome route to Navidrome. Keep Kikusan's proxy credentials separate."
+                status = "Using one login requires the Kikusan Basic Auth gateway to accept your Navidrome username and password."
             }
         }
-        SettingsStatus("Kikusan has no built-in authentication. These credentials authenticate to your HTTPS reverse-proxy Basic Auth gateway; keep it tailnet/private and never expose the unauthenticated Kikusan port publicly.", prominent = true)
+        SettingsStatus("Create or use a dedicated Navidrome account with only the access you need, and configure the Kikusan gateway to match it. The app sends that login to this HTTPS gateway; keep Kikusan's backend private and continue stripping Authorization before forwarding upstream.", prominent = true)
         OutlinedTextField(
             value = baseUrl,
             onValueChange = { baseUrl = it.take(500) },
             modifier = Modifier.fillMaxWidth(),
             singleLine = true,
-            label = { Text("Kikusan HTTPS base URL") },
-            placeholder = { Text("https://music.example.net") },
-            supportingText = { Text("A shared-domain example is https://music.example.net/kikusan. Route that path to Kikusan at the HTTPS proxy; keep its credentials separate from Navidrome.") },
+            label = { Text("Kikusan path on shared HTTPS host") },
+            placeholder = { Text("https://kk.tail86341f.ts.net:8443/kikusan") },
+            supportingText = { Text("No second hostname is needed. The reverse proxy routes this path to Kikusan and the root path to Navidrome.") },
         )
-        OutlinedTextField(
-            value = authUsername,
-            onValueChange = { authUsername = it.take(200) },
-            modifier = Modifier.fillMaxWidth(),
-            singleLine = true,
-            label = { Text("Reverse-proxy username") },
-        )
-        OutlinedTextField(
-            value = authPassword,
-            onValueChange = { authPassword = it.take(500) },
-            modifier = Modifier.fillMaxWidth(),
-            singleLine = true,
-            label = { Text("Reverse-proxy password") },
-            placeholder = { Text(if (hasSavedPassword) "Saved securely; blank keeps current password" else "Required") },
-            visualTransformation = PasswordVisualTransformation(),
-        )
-        SettingsPrimaryButton("Save Kikusan connection", Icons.Default.Check, enabled = !busy && trustedHost && baseUrl.isNotBlank() && authUsername.isNotBlank()) {
+        SettingsPrimaryButton("Save Kikusan address", Icons.Default.Check, enabled = !busy && trustedHost && baseUrl.isNotBlank()) {
             try {
                 val validated = validateKikusanBaseUrl(baseUrl)
-                val oldUrl = preferences.getString(KIKUSAN_URL_PREF, null)
-                val existing = savedKikusanCredentials(context)
-                val passwordToSave = authPassword.takeIf { it.isNotEmpty() }
-                    ?: existing?.password?.takeIf { oldUrl == validated }
-                    ?: error("Enter a password for this server.")
-                check(secureKikusanPrefs(context).edit().putString(KIKUSAN_USER_PREF, authUsername.trim()).putString(KIKUSAN_PASSWORD_PREF, passwordToSave).commit()) { "Could not securely save the Kikusan credentials." }
                 check(preferences.edit().putString(KIKUSAN_URL_PREF, validated).putBoolean(KIKUSAN_TRUSTED_PREF, true).commit()) { "Could not save the Kikusan URL." }
                 baseUrl = validated
-                authUsername = authUsername.trim()
-                authPassword = ""
-                hasSavedPassword = true
-                status = "HTTPS URL and reverse-proxy credentials saved on this device. The password is encrypted at rest."
-            } catch (e: Exception) { status = e.message ?: "Enter a valid HTTPS URL and credentials." }
-        }
-        SettingsSecondaryButton("Forget saved credentials", Icons.Default.DeleteOutline, enabled = !busy && hasSavedPassword) {
-            secureKikusanPrefs(context).edit().remove(KIKUSAN_USER_PREF).remove(KIKUSAN_PASSWORD_PREF).commit()
-            authUsername = ""
-            authPassword = ""
-            hasSavedPassword = false
-            status = "Kikusan credentials removed from this device."
+                status = if (hasNavidromeLogin) {
+                    "Kikusan address saved. Requests will use your saved Navidrome login."
+                } else {
+                    "Kikusan address saved. Log in to Navidrome first; Kikusan will use that same login."
+                }
+            } catch (e: Exception) { status = e.message ?: "Enter a valid HTTPS address." }
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Checkbox(checked = trustedHost, onCheckedChange = { checked ->
                 trustedHost = checked
                 preferences.edit().putBoolean(KIKUSAN_TRUSTED_PREF, checked).apply()
             })
-            Text("I control this HTTPS Kikusan host and trust its reverse-proxy Basic Auth gateway.", style = MaterialTheme.typography.bodySmall)
+            Text("I control this HTTPS host and trust the Kikusan gateway to receive my shared Navidrome login.", style = MaterialTheme.typography.bodySmall)
         }
-        SettingsPrimaryButton("Choose and upload cookies.txt", Icons.Default.UploadFile, enabled = !busy && trustedHost && savedKikusanBaseUrl(context) != null && savedKikusanCredentials(context) != null) {
+        SettingsPrimaryButton("Choose and upload cookies.txt", Icons.Default.UploadFile, enabled = !busy && trustedHost && hasNavidromeLogin && savedKikusanBaseUrl(context) != null) {
             filePicker.launch(arrayOf("text/plain", "application/octet-stream", "*/*"))
         }
-        SettingsSecondaryButton("Check cookie status", Icons.Default.Refresh, enabled = !busy && savedKikusanBaseUrl(context) != null) {
+        SettingsSecondaryButton("Check cookie status", Icons.Default.Refresh, enabled = !busy && hasNavidromeLogin && savedKikusanBaseUrl(context) != null) {
             busy = true
             scope.launch {
                 try { status = kikusanCookieStatus(context, savedKikusanBaseUrl(context) ?: error("Save a valid HTTPS URL first.")) }
@@ -410,7 +375,7 @@ internal fun KikusanSettingsSection() {
                 finally { busy = false }
             }
         }
-        SettingsDangerButton("Delete uploaded cookies from Kikusan", Icons.Default.DeleteOutline, enabled = !busy && trustedHost && savedKikusanBaseUrl(context) != null && savedKikusanCredentials(context) != null) {
+        SettingsDangerButton("Delete uploaded cookies from Kikusan", Icons.Default.DeleteOutline, enabled = !busy && trustedHost && hasNavidromeLogin && savedKikusanBaseUrl(context) != null) {
             busy = true
             scope.launch {
                 try {
