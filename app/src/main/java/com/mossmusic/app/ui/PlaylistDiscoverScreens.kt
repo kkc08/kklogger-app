@@ -386,14 +386,14 @@ fun DiscoverScreen(
                         DiscoverSource.Deezer -> "Save preview"
                         DiscoverSource.OpenLicense -> "Attribution"
                         DiscoverSource.YouTubeMusic -> "Open"
-                        DiscoverSource.Kikusan -> "Queue"
+                        DiscoverSource.Kikusan -> "Save to server"
                         DiscoverSource.DiscoveryMix -> "Download"
                     },
                     trailingActionIcon = when (source) {
                         DiscoverSource.Deezer -> Icons.Outlined.Download
                         DiscoverSource.OpenLicense -> Icons.Outlined.Download
                         DiscoverSource.YouTubeMusic -> Icons.Outlined.OpenInNew
-                        DiscoverSource.Kikusan -> Icons.Outlined.Headphones
+                        DiscoverSource.Kikusan -> Icons.Outlined.Download
                         DiscoverSource.DiscoveryMix -> Icons.Outlined.Download
                     },
                     onTrailingAction = { onResultAction(track) },
@@ -417,7 +417,7 @@ private fun SourceInfoCard(source: DiscoverSource) {
         DiscoverSource.Deezer -> "Preview playback is limited to 30 seconds when a source connection is available."
         DiscoverSource.OpenLicense -> "Full tracks should include clear creator and license attribution before download."
         DiscoverSource.YouTubeMusic -> "Search results should open in YouTube Music or your browser; playback is not simulated here."
-        DiscoverSource.Kikusan -> "Tap a result to stream through Kikusan; use Queue to download it on the Kikusan host."
+        DiscoverSource.Kikusan -> "Tap a result to stream. Save to server downloads it to the Kikusan host, not the Navidrome library."
         DiscoverSource.DiscoveryMix -> "Build a fresh queue from your search. Open-license limitations remain visible per track."
     }
     Card(

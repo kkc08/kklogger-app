@@ -12,6 +12,7 @@ import android.net.Uri
 import android.os.Binder
 import android.os.Build
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
@@ -38,7 +39,12 @@ class MusicPlaybackService : Service() {
 
     private val binder = MusicBinder()
     private val handler = Handler(Looper.getMainLooper())
+    private val playbackThread = HandlerThread("NotepadMusicPlayback").apply { start() }
+    private val playbackHandler = Handler(playbackThread.looper)
+    // MediaPlayer is created, used, and released only on playbackThread.
     private var player: MediaPlayer? = null
+    private var playerReady = false
+    @Volatile private var playbackGeneration = 0
     private var mediaSession: MediaSessionCompat? = null
     private var queue: List<MusicPlaybackItem> = emptyList()
     private var currentIndex = -1
@@ -58,11 +64,17 @@ class MusicPlaybackService : Service() {
 
     private val ticker = object : Runnable {
         override fun run() {
-            val active = player
-            if (active != null && isPlaying) {
-                positionMs = runCatching { active.currentPosition.toLong() }.getOrDefault(positionMs)
-                publishMediaSessionState()
-                handler.postDelayed(this, 500L)
+            if (!isPlaying) return
+            val generation = playbackGeneration
+            playbackHandler.post {
+                val currentPosition = runCatching { player?.currentPosition?.toLong() }.getOrNull()
+                handler.post {
+                    if (generation == playbackGeneration && isPlaying) {
+                        if (currentPosition != null) positionMs = currentPosition
+                        publishMediaSessionState()
+                        handler.postDelayed(this, 500L)
+                    }
+                }
             }
         }
     }
@@ -112,42 +124,55 @@ class MusicPlaybackService : Service() {
     }
 
     internal fun togglePlayback() {
-        val active = player
-        if (active == null) {
+        if (isPreparing) return
+        if (!playerReady) {
             if (queue.isNotEmpty() && currentIndex in queue.indices) startCurrent()
             return
         }
-        if (isPreparing) return
+        val generation = playbackGeneration
         if (isPlaying) {
-            runCatching { active.pause() }
             isPlaying = false
             handler.removeCallbacks(ticker)
+            playbackHandler.post {
+                if (generation == playbackGeneration) runCatching { player?.pause() }
+            }
             refreshNotification()
         } else {
-            runCatching { active.start() }.onSuccess {
-                isPlaying = true
-                handler.removeCallbacks(ticker)
-                handler.post(ticker)
-                refreshNotification()
-            }.onFailure {
-                playbackError = "Could not resume playback."
+            playbackHandler.post {
+                if (generation == playbackGeneration) {
+                    val result = runCatching { player?.start() ?: error("Player is no longer available.") }
+                    handler.post {
+                        if (generation == playbackGeneration) {
+                            if (result.isSuccess) {
+                                isPlaying = true
+                                handler.removeCallbacks(ticker)
+                                handler.post(ticker)
+                                refreshNotification()
+                            } else {
+                                playbackError = "Could not resume playback."
+                                playerReady = false
+                            }
+                        }
+                    }
+                }
             }
         }
     }
 
     internal fun seekTo(position: Long) {
-        val active = player ?: return
-        if (isPreparing) return
-        val maximum = runCatching { active.duration.takeIf { it > 0 }?.toLong() }.getOrNull() ?: currentItem?.durationMs ?: 0L
-        val target = position.coerceIn(0L, maximum.coerceAtLeast(0L)).toInt()
-        runCatching { active.seekTo(target) }.onSuccess { positionMs = target.toLong() }
+        if (isPreparing || !playerReady) return
+        val target = position.coerceAtLeast(0L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        val generation = playbackGeneration
+        playbackHandler.post {
+            if (generation == playbackGeneration) runCatching { player?.seekTo(target) }
+        }
+        positionMs = target.toLong()
     }
 
     internal fun skip(direction: Int) {
         if (queue.isEmpty()) return
         if (direction < 0 && positionMs > 3_000L) {
-            runCatching { player?.seekTo(0) }
-            positionMs = 0L
+            seekTo(0L)
             return
         }
         val nextIndex = currentIndex + direction
@@ -158,7 +183,9 @@ class MusicPlaybackService : Service() {
 
     fun stopPlayback() {
         handler.removeCallbacks(ticker)
-        releasePlayer()
+        playbackGeneration++
+        playerReady = false
+        playbackHandler.post { releasePlayerOnPlaybackThread() }
         queue = emptyList()
         currentIndex = -1
         currentItem = null
@@ -178,7 +205,10 @@ class MusicPlaybackService : Service() {
 
     private fun startCurrent() {
         val item = queue.getOrNull(currentIndex) ?: return
-        releasePlayer()
+        val generation = playbackGeneration + 1
+        playbackGeneration = generation
+        playerReady = false
+        handler.removeCallbacks(ticker)
         currentItem = item
         isPreparing = true
         isPlaying = false
@@ -186,71 +216,108 @@ class MusicPlaybackService : Service() {
         playbackError = ""
         mediaSession?.isActive = true
         startForegroundNow()
-        val nextPlayer = MediaPlayer()
-        player = nextPlayer
-        try {
-            nextPlayer.setWakeMode(applicationContext, PowerManager.PARTIAL_WAKE_LOCK)
-            nextPlayer.setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                    .build(),
-            )
-            nextPlayer.setOnPreparedListener { prepared ->
-                if (player !== prepared) return@setOnPreparedListener
-                isPreparing = false
-                runCatching { prepared.start() }.onSuccess {
-                    isPlaying = true
-                    handler.removeCallbacks(ticker)
-                    handler.post(ticker)
-                }.onFailure {
-                    playbackError = "Could not start this audio."
+
+        // Opening an HTTP data source can block. Keep all MediaPlayer setup on its
+        // own thread so a slow Kikusan response cannot freeze the UI process.
+        playbackHandler.post {
+            releasePlayerOnPlaybackThread()
+            if (generation == playbackGeneration) {
+                val nextPlayer = MediaPlayer()
+                player = nextPlayer
+                try {
+                    nextPlayer.setWakeMode(applicationContext, PowerManager.PARTIAL_WAKE_LOCK)
+                    nextPlayer.setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                            .build(),
+                    )
+                    nextPlayer.setOnPreparedListener { prepared ->
+                        if (player === prepared && generation == playbackGeneration) {
+                            val started = runCatching { prepared.start() }
+                            handler.post {
+                                if (generation == playbackGeneration) {
+                                    isPreparing = false
+                                    if (started.isSuccess) {
+                                        playerReady = true
+                                        isPlaying = true
+                                        handler.removeCallbacks(ticker)
+                                        handler.post(ticker)
+                                    } else {
+                                        playerReady = false
+                                        playbackError = "Could not start this audio."
+                                    }
+                                    refreshNotification()
+                                }
+                            }
+                        }
+                    }
+                    nextPlayer.setOnCompletionListener { completed ->
+                        if (player === completed && generation == playbackGeneration) {
+                            handler.post {
+                                if (generation == playbackGeneration) {
+                                    playerReady = false
+                                    isPlaying = false
+                                    isPreparing = false
+                                    positionMs = item.durationMs
+                                    if (currentIndex < queue.lastIndex) {
+                                        currentIndex++
+                                        startCurrent()
+                                    } else {
+                                        refreshNotification()
+                                        handler.removeCallbacks(ticker)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    nextPlayer.setOnErrorListener { failed, _, _ ->
+                        if (player === failed && generation == playbackGeneration) {
+                            handler.post {
+                                if (generation == playbackGeneration) {
+                                    playerReady = false
+                                    isPlaying = false
+                                    isPreparing = false
+                                    playbackError = "Could not play this audio file or preview."
+                                    refreshNotification()
+                                }
+                            }
+                        }
+                        true
+                    }
+                    if (item.uri.startsWith("https://", ignoreCase = true)) {
+                        if (item.headers.isEmpty()) nextPlayer.setDataSource(item.uri)
+                        else nextPlayer.setDataSource(this, Uri.parse(item.uri), item.headers)
+                    } else {
+                        nextPlayer.setDataSource(this, Uri.parse(item.uri))
+                    }
+                    if (generation == playbackGeneration) nextPlayer.prepareAsync()
+                    else releasePlayerOnPlaybackThread()
+                } catch (_: Exception) {
+                    if (player === nextPlayer) {
+                        runCatching { nextPlayer.reset() }
+                        runCatching { nextPlayer.release() }
+                        player = null
+                    }
+                    handler.post {
+                        if (generation == playbackGeneration) {
+                            playerReady = false
+                            isPreparing = false
+                            isPlaying = false
+                            playbackError = "Could not open this audio file or preview."
+                            refreshNotification()
+                        }
+                    }
                 }
-                refreshNotification()
             }
-            nextPlayer.setOnCompletionListener { completed ->
-                if (player !== completed) return@setOnCompletionListener
-                isPlaying = false
-                isPreparing = false
-                positionMs = item.durationMs
-                if (currentIndex < queue.lastIndex) {
-                    currentIndex++
-                    startCurrent()
-                } else {
-                    refreshNotification()
-                    handler.removeCallbacks(ticker)
-                }
-            }
-            nextPlayer.setOnErrorListener { failed, _, _ ->
-                if (player === failed) {
-                    isPlaying = false
-                    isPreparing = false
-                    playbackError = "Could not play this audio file or preview."
-                    refreshNotification()
-                }
-                true
-            }
-            if (item.uri.startsWith("https://", ignoreCase = true)) {
-                if (item.headers.isEmpty()) nextPlayer.setDataSource(item.uri)
-                else nextPlayer.setDataSource(this, Uri.parse(item.uri), item.headers)
-            } else {
-                nextPlayer.setDataSource(this, Uri.parse(item.uri))
-            }
-            nextPlayer.prepareAsync()
-        } catch (_: Exception) {
-            releasePlayer()
-            isPreparing = false
-            isPlaying = false
-            playbackError = "Could not open this audio file or preview."
-            refreshNotification()
         }
     }
 
-    private fun releasePlayer() {
-        handler.removeCallbacks(ticker)
-        runCatching { player?.reset() }
-        runCatching { player?.release() }
+    private fun releasePlayerOnPlaybackThread() {
+        val active = player
         player = null
+        runCatching { active?.reset() }
+        runCatching { active?.release() }
     }
 
     private fun startForegroundNow() {
@@ -344,7 +411,12 @@ class MusicPlaybackService : Service() {
 
     override fun onDestroy() {
         handler.removeCallbacks(ticker)
-        releasePlayer()
+        playbackGeneration++
+        playerReady = false
+        playbackHandler.post {
+            releasePlayerOnPlaybackThread()
+            playbackThread.quitSafely()
+        }
         mediaSession?.release()
         mediaSession = null
         super.onDestroy()
