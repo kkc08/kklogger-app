@@ -162,9 +162,7 @@ fun IntegratedMusicApp(
             },
         ) { padding ->
             BoxWithConstraints(Modifier.fillMaxSize().padding(padding)) {
-                val inset = if (maxWidth < 360.dp) 14.dp else 20.dp
                 Column(Modifier.fillMaxSize()) {
-                    AppHeader(destination = destination, horizontalInset = inset)
                     Box(Modifier.weight(1f).fillMaxWidth()) {
                         val pageModifier = Modifier.align(Alignment.TopCenter).widthIn(max = 860.dp).fillMaxSize()
                         when (destination) {
