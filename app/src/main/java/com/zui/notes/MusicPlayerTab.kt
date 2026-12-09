@@ -649,6 +649,10 @@ internal fun MusicPlayerTab(db: NotesDb, online: OnlineSession?, syncStatus: Str
             refreshNavidromeLibrary()
         }
     }
+    LaunchedEffect(service?.playbackError) {
+        val error = service?.playbackError.orEmpty()
+        if (error.isNotBlank()) status = error
+    }
 
     val designLocalTracks = tracks.map(MusicTrack::toDesignTrack)
     val navidromeArtworkConfig = remember(context, navidromeConfigRevision) { loadNavidromeConfig(context) }
