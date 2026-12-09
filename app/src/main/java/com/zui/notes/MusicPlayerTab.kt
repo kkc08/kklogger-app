@@ -194,6 +194,10 @@ internal fun MusicPlayerTab(db: NotesDb, online: OnlineSession?, syncStatus: Str
         if (!granted) status = "Playback started, but allow notifications for lock-screen controls."
     }
 
+    LaunchedEffect(context) {
+        withContext(Dispatchers.IO) { clearLegacyKikusanCredentials(context) }
+    }
+
     val connection = remember(context) {
         object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
@@ -395,7 +399,7 @@ internal fun MusicPlayerTab(db: NotesDb, online: OnlineSession?, syncStatus: Str
                 kikusanResults = emptyList()
                 when (source) {
                     com.mossmusic.app.model.DiscoverSource.Kikusan -> {
-                        val baseUrl = savedKikusanBaseUrl(context) ?: error("Save the Kikusan HTTPS path in Settings first; Kikusan uses your Navidrome login.")
+                        val baseUrl = savedKikusanBaseUrl(context) ?: error("Log in to Navidrome first. Kikusan uses the same login.")
                         kikusanResults = searchKikusan(context, baseUrl, requestQuery)
                         status = if (kikusanResults.isEmpty()) "No Kikusan YouTube Music results found." else "${kikusanResults.size} results. Playback streams from Kikusan; queued downloads stay on that host."
                     }
@@ -428,7 +432,7 @@ internal fun MusicPlayerTab(db: NotesDb, online: OnlineSession?, syncStatus: Str
         val result = kikusanResults.firstOrNull { it.videoId == track.id.removePrefix("kikusan:") }
         val baseUrl = savedKikusanBaseUrl(context)
         if (result == null || baseUrl == null) {
-            status = "Search Kikusan again and verify its HTTPS connection before queueing a download."
+            status = "Log in to Navidrome and search Kikusan again before queueing a download."
             return
         }
         if (downloadingKikusanId != null) {

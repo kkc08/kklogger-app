@@ -30,14 +30,12 @@ import androidx.compose.material.icons.outlined.Favorite
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.Person
-import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -79,16 +77,12 @@ fun HomeScreen(
     onQueryChange: (String) -> Unit,
     onSearchAll: () -> Unit,
     onConnect: () -> Unit,
-    onRefresh: () -> Unit,
     onPlayAll: () -> Unit,
     onShuffle: () -> Unit,
     onPlayTrack: (Track) -> Unit,
     onFavorite: (Track) -> Unit,
     serverConnected: Boolean = false,
     serverStatus: String = "Not connected",
-    serverUrl: String = "",
-    serverRefreshing: Boolean = false,
-    onForgetServer: () -> Unit = {},
 ) {
     val visibleTracks = if (query.isBlank()) tracks else tracks.filter { it.matchesLibraryQuery(query) }
     LazyColumn(
@@ -97,15 +91,10 @@ fun HomeScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         item(key = "home-hero") { HomeHero(trackCount = tracks.size, albumCount = tracks.toAlbums().size) }
-        item(key = "home-server") {
+        if (!serverConnected) item(key = "home-server") {
             ServerConnectionCard(
-                connected = serverConnected,
                 status = serverStatus,
-                serverUrl = serverUrl,
-                refreshing = serverRefreshing,
                 onConnect = onConnect,
-                onRefresh = onRefresh,
-                onForget = onForgetServer,
             )
         }
         item(key = "home-search") {
@@ -195,13 +184,8 @@ private fun HomeHero(trackCount: Int, albumCount: Int) {
 
 @Composable
 private fun ServerConnectionCard(
-    connected: Boolean,
     status: String,
-    serverUrl: String,
-    refreshing: Boolean,
     onConnect: () -> Unit,
-    onRefresh: () -> Unit,
-    onForget: () -> Unit,
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -216,9 +200,9 @@ private fun ServerConnectionCard(
                 Surface(shape = CircleShape, color = MossColors.SurfaceSoft, modifier = Modifier.size(40.dp)) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
-                            if (connected) Icons.Outlined.GraphicEq else Icons.Outlined.CloudOff,
+                            Icons.Outlined.CloudOff,
                             contentDescription = null,
-                            tint = if (connected) MossColors.Mint else MossColors.Muted,
+                            tint = MossColors.Muted,
                             modifier = Modifier.size(20.dp),
                         )
                     }
@@ -228,29 +212,14 @@ private fun ServerConnectionCard(
                     Text("Navidrome server", color = MossColors.OnSurface, style = MaterialTheme.typography.titleMedium)
                     Text(status, color = MossColors.Muted, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
-                IconButton(onClick = onRefresh, enabled = connected && !refreshing) {
-                    if (refreshing) {
-                        androidx.compose.material3.CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                    } else {
-                        Icon(Icons.Outlined.Refresh, contentDescription = "Refresh server library", tint = MossColors.Muted)
-                    }
-                }
             }
-            if (connected && serverUrl.isNotBlank()) {
-                Text(serverUrl, color = MossColors.MutedDark, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            } else if (!connected) {
-                Text(
-                    "Connect securely to browse and play your server library.",
-                    color = MossColors.Muted,
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-            }
+            Text(
+                "Connect securely to browse and play your server library.",
+                color = MossColors.Muted,
+                style = MaterialTheme.typography.bodyMedium,
+            )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (connected) {
-                    TextButton(onClick = onForget) { Text("Log out", color = MossColors.Muted) }
-                } else {
-                    Button(onClick = onConnect) { Text("Log in") }
-                }
+                Button(onClick = onConnect) { Text("Log in") }
             }
         }
     }

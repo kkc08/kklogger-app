@@ -62,19 +62,17 @@ fun ConnectionDialog(
         shape = RoundedCornerShape(26.dp),
         containerColor = MossColors.Surface,
         title = {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("Log in to Navidrome", color = MossColors.OnSurface, style = MaterialTheme.typography.titleLarge)
-                Text("Your server address is built into this app", color = MossColors.Muted, style = MaterialTheme.typography.bodyMedium)
-            }
+            Text("Log in to Navidrome", color = MossColors.OnSurface, style = MaterialTheme.typography.titleLarge)
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    if (serverUrlEditable) "Use your Navidrome HTTPS address. Credentials are stored encrypted on this device."
-                    else "Sign in to the configured Navidrome server. Credentials are stored encrypted on this device.",
-                    color = MossColors.Muted,
-                    style = MaterialTheme.typography.bodyMedium,
-                )
+                if (serverUrlEditable) {
+                    Text(
+                        "Use your Navidrome HTTPS address. Credentials are stored encrypted on this device.",
+                        color = MossColors.Muted,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
                 if (serverUrlEditable) {
                     OutlinedTextField(
                         value = serverUrl,

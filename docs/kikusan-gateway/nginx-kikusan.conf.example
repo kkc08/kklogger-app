@@ -1,0 +1,37 @@
+# Merge these locations into the existing HTTPS server block for
+# kk.tail86341f.ts.net:8443. Change the two upstream names/ports and the htpasswd
+# path to match the existing deployment. Keep the existing htpasswd file intact.
+
+location ^~ /kikusan/ {
+    # Either a currently valid Navidrome login OR a legacy htpasswd account may
+    # authorize access. Existing Kikusan users therefore remain usable.
+    satisfy any;
+    auth_basic "Kikusan";
+    auth_basic_user_file /etc/nginx/kikusan.htpasswd;
+    auth_request /_kikusan_navidrome_auth;
+
+    # The trailing slash strips /kikusan/ before forwarding to the backend.
+    proxy_pass http://kikusan:8000/;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+
+    # Critical: Kikusan must never receive the user's Basic credentials.
+    proxy_set_header Authorization "";
+}
+
+location = /_kikusan_navidrome_auth {
+    internal;
+    auth_basic off;
+
+    # This service calls Navidrome's Subsonic ping endpoint to validate the
+    # supplied credentials. It returns 204 for valid credentials and 401 for
+    # invalid ones. The original request body is not needed for auth_request.
+    proxy_pass http://kikusan-auth:8081/verify;
+    proxy_pass_request_body off;
+    proxy_set_header Content-Length "";
+    proxy_set_header Authorization $http_authorization;
+    proxy_set_header Host $host;
+}

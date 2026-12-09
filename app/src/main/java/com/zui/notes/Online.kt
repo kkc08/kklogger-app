@@ -252,7 +252,6 @@ class ModeViewModel : ViewModel() {
 @Composable fun OfflineSettings() {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 32.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         SettingsHeader("OFFLINE", "Your preferences and data on this device.")
-        KikusanSettingsSection()
         SettingsSection(Icons.Default.PhoneAndroid, "On this device", "Private to this installation") {
             SettingsStatus("Offline mode is active.")
             SettingsBody("Your notes and calendar stay on this device. This mode does not back up or sync. Losing your device or uninstalling the app may lose your data.")
@@ -660,7 +659,6 @@ internal class SyncCoordinator(context: android.content.Context, private val db:
     Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 32.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         SettingsHeader("ONLINE", "Manage your account, connected services and this phone.")
-        KikusanSettingsSection()
         if (status.isNotBlank()) SettingsStatus(status, prominent = true)
 
         SettingsSection(Icons.Default.Sync, "Sync & backup", "Keep your account in step across devices") {
