@@ -300,6 +300,11 @@ private val accent = AppPalette.Accent
     val notes by dao.observe().collectAsState(initial = emptyList())
     val libraryItems by libraryDao.observe().collectAsState(initial = emptyList())
     val scope = rememberCoroutineScope()
+    val openKelivoAi: () -> Unit = {
+        tab = "AI Chat"
+        classicAppOpen = true
+        online?.let { context.startActivity(KelivoActivity.createIntent(context, it)) }
+    }
     val draft: NoteDraftViewModel = viewModel(key = "note-draft-${online?.id ?: "offline"}")
     var deleteNote by remember { mutableStateOf<Note?>(null) }
     var deleteError by remember { mutableStateOf("") }
@@ -336,11 +341,7 @@ private val accent = AppPalette.Accent
                 onBrandTap = revealClassicApp,
                 onOpenMusic = { tab = "Music"; classicAppOpen = true },
                 onOpenBookView = { tab = "Notes"; bookView = true; classicAppOpen = true },
-                onOpenAiChat = {
-                    tab = "AI Chat"
-                    classicAppOpen = true
-                    online?.let { context.startActivity(KelivoActivity.createIntent(context, it)) }
-                },
+                onOpenAiChat = openKelivoAi,
             )
         } else {
         Scaffold(containerColor = AppPalette.Background, topBar = {
@@ -357,7 +358,7 @@ private val accent = AppPalette.Accent
                     onTabClick = { name ->
                         tab = name
                         if (name == "Files") context.startActivity(Intent(context, com.twig.app.MainActivity::class.java))
-                        if (name == "AI Chat") online?.let { context.startActivity(KelivoActivity.createIntent(context, it)) }
+                        if (name == "AI Chat") openKelivoAi()
                     },
                 )
             }
@@ -412,12 +413,9 @@ private val accent = AppPalette.Accent
                     )
                     "Notes" -> {
                         val filtered = notes.filter { (it.title + it.body + it.tags).contains(query, true) }
-                        Column(
-                            Modifier.fillMaxSize().padding(top = 8.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
+                        Column(Modifier.fillMaxSize()) {
                             var searchFocused by remember { mutableStateOf(false) }
-                            Column(Modifier.fillMaxWidth()) {
+                            Column(Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 6.dp)) {
                                 BasicTextField(
                                     value = query,
                                     onValueChange = { query = it },
@@ -428,7 +426,7 @@ private val accent = AppPalette.Accent
                                         fontSize = 14.sp,
                                     ),
                                     cursorBrush = SolidColor(AppPalette.Accent),
-                                    modifier = Modifier.fillMaxWidth().padding(bottom = 7.dp)
+                                    modifier = Modifier.fillMaxWidth().padding(bottom = 5.dp)
                                         .onFocusChanged { searchFocused = it.isFocused },
                                     decorationBox = { inner ->
                                         if (query.isEmpty()) Text(
@@ -447,19 +445,11 @@ private val accent = AppPalette.Accent
                                 )
                             }
                             Row(
-                                Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 2.dp),
+                                Modifier.fillMaxWidth().heightIn(min = 36.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                Text(
-                                    if (bookView) "Your library" else "Your space",
-                                    Modifier.weight(1f),
-                                    color = AppPalette.TextPrimary,
-                                    fontFamily = androidx.compose.ui.text.font.FontFamily.Serif,
-                                    fontSize = 20.sp,
-                                    lineHeight = 24.sp,
-                                    letterSpacing = (-0.25).sp,
-                                )
+                                Spacer(Modifier.weight(1f))
                                 Text(
                                     "${notes.size} NOTES",
                                     color = AppPalette.TextFaint,
@@ -482,33 +472,35 @@ private val accent = AppPalette.Accent
                                 }
                             }
                             Box(Modifier.fillMaxWidth().height(1.dp).background(AppPalette.BorderSoft))
-                            if (bookView) {
-                                BooksScreen(
-                                    libraryDao, libraryItems, notes, filtered,
-                                    onOpen = { draft.open(it) },
-                                    onNew = { draft.open(null, it) },
-                                    onMove = { moveError = ""; moveNote = it },
-                                    onDelete = { deleteError = ""; deleteNote = it },
-                                    modifier = Modifier.weight(1f),
-                                )
-                            } else {
-                                LazyColumn(
-                                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                                    verticalArrangement = Arrangement.spacedBy(0.dp),
-                                    contentPadding = PaddingValues(bottom = 88.dp),
-                                ) {
-                                    items(filtered, key = { it.id }) { note ->
-                                        NoteCard(
-                                            note,
-                                            onOpen = { draft.open(note) },
-                                            onMove = { moveError = ""; moveNote = note },
-                                            onDelete = { deleteError = ""; deleteNote = note },
-                                        )
-                                    }
-                                    if (notes.isEmpty()) item {
-                                        EmptyCard("Nothing filed yet.", "The first page is the hardest. Begin with a single line — the rest tends to follow.")
-                                    } else if (filtered.isEmpty()) item {
-                                        EmptyCard("No matching notes.", "Try another search.")
+                            Box(Modifier.weight(1f).fillMaxWidth()) {
+                                if (bookView) {
+                                    BooksScreen(
+                                        libraryDao, libraryItems, notes, filtered,
+                                        onOpen = { draft.open(it) },
+                                        onNew = { draft.open(null, it) },
+                                        onMove = { moveError = ""; moveNote = it },
+                                        onDelete = { deleteError = ""; deleteNote = it },
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                } else {
+                                    LazyColumn(
+                                        modifier = Modifier.fillMaxSize(),
+                                        verticalArrangement = Arrangement.spacedBy(0.dp),
+                                        contentPadding = PaddingValues(bottom = 88.dp),
+                                    ) {
+                                        items(filtered, key = { it.id }) { note ->
+                                            NoteCard(
+                                                note,
+                                                onOpen = { draft.open(note) },
+                                                onMove = { moveError = ""; moveNote = it },
+                                                onDelete = { deleteError = ""; deleteNote = it },
+                                            )
+                                        }
+                                        if (notes.isEmpty()) item {
+                                            EmptyCard("Nothing filed yet.", "The first page is the hardest. Begin with a single line — the rest tends to follow.")
+                                        } else if (filtered.isEmpty()) item {
+                                            EmptyCard("No matching notes.", "Try another search.")
+                                        }
                                     }
                                 }
                             }
