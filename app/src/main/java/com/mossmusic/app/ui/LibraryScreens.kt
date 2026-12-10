@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -30,14 +31,12 @@ import androidx.compose.material.icons.outlined.Favorite
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.Person
-import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -50,18 +49,24 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mossmusic.app.model.AlbumSummary
 import com.mossmusic.app.model.ArtistSummary
 import com.mossmusic.app.model.BrowseFilter
+import com.mossmusic.app.model.LocalPlaylist
 import com.mossmusic.app.model.Track
 import com.mossmusic.app.model.toAlbums
 import com.mossmusic.app.model.toArtists
 import com.mossmusic.app.ui.components.ActionButtons
 import com.mossmusic.app.ui.components.ArtworkTile
+import com.mossmusic.app.ui.components.TrackArtwork
 import com.mossmusic.app.ui.components.EmptyState
 import com.mossmusic.app.ui.components.FilterChipRow
 import com.mossmusic.app.ui.components.SearchField
@@ -74,38 +79,39 @@ fun HomeScreen(
     modifier: Modifier,
     tracks: List<Track>,
     favoriteIds: Set<String>,
+    playlists: List<LocalPlaylist>,
     query: String,
     onQueryChange: (String) -> Unit,
     onSearchAll: () -> Unit,
     onConnect: () -> Unit,
-    onRefresh: () -> Unit,
     onPlayAll: () -> Unit,
     onShuffle: () -> Unit,
     onPlayTrack: (Track) -> Unit,
+    onPlayAlbum: (Track, List<Track>) -> Unit,
+    onPlayPlaylist: (LocalPlaylist) -> Unit,
     onFavorite: (Track) -> Unit,
     serverConnected: Boolean = false,
     serverStatus: String = "Not connected",
-    serverUrl: String = "",
-    serverRefreshing: Boolean = false,
-    onForgetServer: () -> Unit = {},
 ) {
     val visibleTracks = if (query.isBlank()) tracks else tracks.filter { it.matchesLibraryQuery(query) }
     LazyColumn(
         modifier = modifier.testTag("home-screen"),
-        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 8.dp, bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        contentPadding = PaddingValues(start = 22.dp, end = 22.dp, top = 10.dp, bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(22.dp),
     ) {
         item(key = "home-hero") { HomeHero(trackCount = tracks.size, albumCount = tracks.toAlbums().size) }
-        item(key = "home-server") {
-            ServerConnectionCard(
-                connected = serverConnected,
-                status = serverStatus,
-                serverUrl = serverUrl,
-                refreshing = serverRefreshing,
-                onConnect = onConnect,
-                onRefresh = onRefresh,
-                onForget = onForgetServer,
-            )
+        if (playlists.isNotEmpty()) {
+            item(key = "home-playlists") {
+                HomePlaylistShelf(playlists = playlists, onPlayPlaylist = onPlayPlaylist)
+            }
+        }
+        if (tracks.isNotEmpty()) {
+            item(key = "home-albums") {
+                HomeAlbumShelf(tracks = tracks, onPlayAlbum = { album ->
+                    val albumTracks = tracks.filter { it.albumId == album.id }
+                    albumTracks.firstOrNull()?.let { onPlayAlbum(it, albumTracks) }
+                })
+            }
         }
         item(key = "home-search") {
             SearchField(
@@ -121,7 +127,7 @@ fun HomeScreen(
         }
         item(key = "home-library-heading") {
             SectionHeading(
-                title = if (query.isBlank()) "A little listening" else "Matching tracks",
+                title = if (query.isBlank()) "The collection" else "Matching tracks",
                 subtitle = if (query.isBlank()) {
                     "${tracks.size} tracks in your library"
                 } else {
@@ -146,47 +152,80 @@ fun HomeScreen(
                 )
             }
         }
+        if (!serverConnected) {
+            item(key = "home-server") {
+                ServerConnectionCard(status = serverStatus, onConnect = onConnect)
+            }
+        }
     }
 }
 
 @Composable
 private fun HomeHero(trackCount: Int, albumCount: Int) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(26.dp))
-            .background(
-                Brush.linearGradient(
-                    listOf(Color(0xFF174936), Color(0xFF102D23), Color(0xFF192A22)),
-                ),
-            )
-            .padding(horizontal = 18.dp, vertical = 18.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(7.dp),
     ) {
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(
-                "A quieter way\nto listen.",
-                style = MaterialTheme.typography.headlineSmall,
-                color = MossColors.OnBackground,
-                lineHeight = 30.sp,
-            )
-            Text(
-                "$trackCount tracks · $albumCount albums in your library",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MossColors.Muted,
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("CURATED FOR YOUR MOMENT", color = MossColors.Mint, fontSize = 11.sp, letterSpacing = 0.8.sp, fontWeight = FontWeight.SemiBold)
+        Text(
+            buildAnnotatedString {
+                append("Good ")
+                withStyle(SpanStyle(color = MossColors.Mint, fontStyle = FontStyle.Italic)) { append("evening.") }
+            },
+            style = MaterialTheme.typography.displaySmall,
+            color = MossColors.OnBackground,
+        )
+        Text("A quiet rotation, chosen for the hour.", style = MaterialTheme.typography.bodyMedium, color = MossColors.MutedDark)
+        Text("$trackCount tracks · $albumCount albums", style = MaterialTheme.typography.labelSmall, color = MossColors.MutedDark, letterSpacing = 0.6.sp)
+    }
+}
+
+@Composable
+private fun HomePlaylistShelf(playlists: List<LocalPlaylist>, onPlayPlaylist: (LocalPlaylist) -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        SectionHeading("Your playlists", "${playlists.size} on device")
+        Column(modifier = Modifier.fillMaxWidth().background(MossColors.Outline), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            playlists.take(4).chunked(2).forEachIndexed { rowIndex, row ->
+                Row(horizontalArrangement = Arrangement.spacedBy(1.dp)) {
+                    row.forEachIndexed { columnIndex, playlist ->
+                        Column(
+                            modifier = Modifier.weight(1f).background(MossColors.Background)
+                                .clickable(onClick = { onPlayPlaylist(playlist) }).padding(13.dp),
+                            verticalArrangement = Arrangement.spacedBy(9.dp),
+                        ) {
+                            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.SpaceBetween) {
+                                ArtworkTile(seed = playlist.artworkSeed, modifier = Modifier.size(40.dp))
+                                Text("%02d".format(rowIndex * 2 + columnIndex + 1), color = MossColors.MutedDark, style = MaterialTheme.typography.labelSmall)
+                            }
+                            Text(playlist.name, color = MossColors.OnSurface, style = MaterialTheme.typography.titleMedium.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Serif), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("${playlist.trackIds.size} TRACKS", color = MossColors.MutedDark, style = MaterialTheme.typography.labelSmall, letterSpacing = 0.8.sp)
+                        }
+                    }
+                    if (row.size == 1) Spacer(Modifier.weight(1f))
+                }
             }
         }
-        Spacer(Modifier.width(12.dp))
-        Surface(
-            modifier = Modifier.size(66.dp),
-            shape = CircleShape,
-            color = Color.White.copy(alpha = 0.08f),
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(Icons.Outlined.GraphicEq, contentDescription = null, tint = MossColors.Mint, modifier = Modifier.size(35.dp))
+    }
+}
+
+@Composable
+private fun HomeAlbumShelf(tracks: List<Track>, onPlayAlbum: (com.mossmusic.app.model.AlbumSummary) -> Unit) {
+    val albums = tracks.toAlbums()
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        SectionHeading("From the shelves", "${albums.size} albums")
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp), contentPadding = PaddingValues(end = 2.dp)) {
+            items(albums.take(8), key = { "home-album-${it.id}" }) { album ->
+                Column(
+                    modifier = Modifier.width(148.dp).clickable(onClick = { onPlayAlbum(album) }),
+                    verticalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    TrackArtwork(
+                        track = tracks.firstOrNull { it.albumId == album.id },
+                        seed = album.artworkSeed,
+                        modifier = Modifier.fillMaxWidth().aspectRatio(1f),
+                    )
+                    Text(album.title, color = MossColors.OnSurface, style = MaterialTheme.typography.titleMedium.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Serif), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(album.artist.uppercase(), color = MossColors.MutedDark, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis, letterSpacing = 0.6.sp)
+                }
             }
         }
     }
@@ -194,17 +233,12 @@ private fun HomeHero(trackCount: Int, albumCount: Int) {
 
 @Composable
 private fun ServerConnectionCard(
-    connected: Boolean,
     status: String,
-    serverUrl: String,
-    refreshing: Boolean,
     onConnect: () -> Unit,
-    onRefresh: () -> Unit,
-    onForget: () -> Unit,
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(22.dp),
+        shape = RoundedCornerShape(2.dp),
         colors = CardDefaults.cardColors(containerColor = MossColors.Surface),
     ) {
         Column(
@@ -212,12 +246,12 @@ private fun ServerConnectionCard(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Surface(shape = CircleShape, color = MossColors.SurfaceSoft, modifier = Modifier.size(40.dp)) {
+                Surface(shape = RoundedCornerShape(2.dp), color = MossColors.SurfaceSoft, modifier = Modifier.size(36.dp)) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
-                            if (connected) Icons.Outlined.GraphicEq else Icons.Outlined.CloudOff,
+                            Icons.Outlined.CloudOff,
                             contentDescription = null,
-                            tint = if (connected) MossColors.Mint else MossColors.Muted,
+                            tint = MossColors.Muted,
                             modifier = Modifier.size(20.dp),
                         )
                     }
@@ -227,26 +261,14 @@ private fun ServerConnectionCard(
                     Text("Navidrome server", color = MossColors.OnSurface, style = MaterialTheme.typography.titleMedium)
                     Text(status, color = MossColors.Muted, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
-                IconButton(onClick = onRefresh, enabled = connected && !refreshing) {
-                    if (refreshing) {
-                        androidx.compose.material3.CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                    } else {
-                        Icon(Icons.Outlined.Refresh, contentDescription = "Refresh server library", tint = MossColors.Muted)
-                    }
-                }
             }
-            if (connected && serverUrl.isNotBlank()) {
-                Text(serverUrl, color = MossColors.MutedDark, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            } else if (!connected) {
-                Text(
-                    "Connect securely to browse and play your server library.",
-                    color = MossColors.Muted,
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-            }
+            Text(
+                "Connect securely to browse and play your server library.",
+                color = MossColors.Muted,
+                style = MaterialTheme.typography.bodyMedium,
+            )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Button(onClick = onConnect) { Text(if (connected) "Configure" else "Connect server") }
-                if (connected) TextButton(onClick = onForget) { Text("Forget", color = MossColors.Muted) }
+                Button(onClick = onConnect) { Text("Log in") }
             }
         }
     }
@@ -296,7 +318,8 @@ fun BrowseScreen(
             ) {
                 item(key = "detail-heading") {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                        ArtworkTile(
+                        TrackArtwork(
+                            track = detailTracks.firstOrNull(),
                             seed = detailTracks.firstOrNull()?.artworkSeed ?: 1,
                             icon = if (selectedAlbumId.isNotBlank()) Icons.Outlined.Album else Icons.Outlined.Person,
                             modifier = Modifier.size(76.dp),
@@ -531,7 +554,7 @@ private fun BrowseHeader(
 private fun AlbumCard(album: AlbumSummary, onClick: () -> Unit) {
     Card(
         onClick = onClick,
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(2.dp),
         colors = CardDefaults.cardColors(containerColor = MossColors.Surface),
     ) {
         Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
@@ -540,7 +563,7 @@ private fun AlbumCard(album: AlbumSummary, onClick: () -> Unit) {
                 icon = Icons.Outlined.Album,
                 description = "Cover art for ${album.title}",
                 modifier = Modifier.fillMaxWidth().aspectRatio(1f),
-                shape = RoundedCornerShape(15.dp),
+                shape = RoundedCornerShape(2.dp),
             )
             Text(album.title, color = MossColors.OnSurface, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text("${album.artist} · ${album.trackCount} tracks", color = MossColors.Muted, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -553,7 +576,7 @@ private fun ArtistRow(artist: ArtistSummary, onClick: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(19.dp))
+            .clip(RoundedCornerShape(2.dp))
             .background(MossColors.Surface)
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 11.dp),
@@ -563,8 +586,8 @@ private fun ArtistRow(artist: ArtistSummary, onClick: () -> Unit) {
             seed = artist.artworkSeed,
             icon = Icons.Outlined.Person,
             description = "Artwork for ${artist.name}",
-            modifier = Modifier.size(58.dp),
-            shape = CircleShape,
+            modifier = Modifier.size(48.dp),
+            shape = RoundedCornerShape(2.dp),
         )
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {

@@ -4,10 +4,16 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
@@ -16,6 +22,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -28,6 +35,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.mossmusic.app.model.BrowseFilter
 import com.mossmusic.app.model.DiscoverSource
 import com.mossmusic.app.model.LocalPlaylist
@@ -95,7 +103,7 @@ fun IntegratedMusicApp(
     var playlistId by rememberSaveable { mutableStateOf("") }
     var source by rememberSaveable { mutableStateOf(DiscoverSource.Deezer) }
     var discoverQuery by rememberSaveable { mutableStateOf("") }
-    var showConnection by rememberSaveable { mutableStateOf(false) }
+    var showConnection by rememberSaveable { mutableStateOf(!serverConnected) }
     var showCreatePlaylist by rememberSaveable { mutableStateOf(false) }
     var showAddTracks by rememberSaveable { mutableStateOf(false) }
     var showPlayer by rememberSaveable { mutableStateOf(false) }
@@ -106,6 +114,9 @@ fun IntegratedMusicApp(
     }
 
     val visiblePlaylist = playlists.firstOrNull { it.id == playlistId }
+    LaunchedEffect(serverConnected) {
+        if (serverConnected) showConnection = false
+    }
     LaunchedEffect(statusMessage) {
         if (statusMessage.isNotBlank()) snackbarHost.showSnackbar(statusMessage)
     }
@@ -144,11 +155,11 @@ fun IntegratedMusicApp(
                                 },
                                 modifier = Modifier.testTag("destination-${item.key}"),
                                 icon = { androidx.compose.material3.Icon(item.navigationIcon(), contentDescription = null) },
-                                label = { Text(item.label, maxLines = 1, softWrap = false) },
+                                label = { Text(item.label.uppercase(), maxLines = 1, softWrap = false, style = androidx.compose.material3.MaterialTheme.typography.labelSmall, letterSpacing = 0.6.sp) },
                                 colors = NavigationBarItemDefaults.colors(
                                     selectedIconColor = MossColors.Mint,
                                     selectedTextColor = MossColors.Mint,
-                                    indicatorColor = MossColors.SurfaceSoft,
+                                    indicatorColor = androidx.compose.ui.graphics.Color.Transparent,
                                     unselectedIconColor = MossColors.Muted,
                                     unselectedTextColor = MossColors.Muted,
                                 ),
@@ -159,9 +170,31 @@ fun IntegratedMusicApp(
             },
         ) { padding ->
             BoxWithConstraints(Modifier.fillMaxSize().padding(padding)) {
-                val inset = if (maxWidth < 360.dp) 14.dp else 20.dp
                 Column(Modifier.fillMaxSize()) {
-                    AppHeader(destination = destination, horizontalInset = inset)
+                    if (serverConnected) {
+                        androidx.compose.foundation.layout.Row(
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp).padding(horizontal = 10.dp),
+                            horizontalArrangement = Arrangement.End,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            IconButton(onClick = actions.onRefreshServer, enabled = !serverRefreshing) {
+                                if (serverRefreshing) {
+                                    androidx.compose.material3.CircularProgressIndicator(modifier = Modifier.fillMaxSize().padding(14.dp), strokeWidth = 2.dp)
+                                } else {
+                                    Icon(Icons.Outlined.Refresh, contentDescription = "Refresh music library", tint = MossColors.Muted)
+                                }
+                            }
+                            TextButton(
+                                onClick = {
+                                    actions.onForgetServer()
+                                    showConnection = true
+                                },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            ) {
+                                Text("Log out", color = MossColors.Muted, style = androidx.compose.material3.MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                    }
                     Box(Modifier.weight(1f).fillMaxWidth()) {
                         val pageModifier = Modifier.align(Alignment.TopCenter).widthIn(max = 860.dp).fillMaxSize()
                         when (destination) {
@@ -169,20 +202,19 @@ fun IntegratedMusicApp(
                                 modifier = pageModifier,
                                 tracks = tracks,
                                 favoriteIds = favoriteIds,
+                                playlists = playlists,
                                 query = homeQuery,
                                 onQueryChange = { homeQuery = it },
                                 onSearchAll = { browseQuery = homeQuery; destination = MusicDestination.Browse },
                                 onConnect = { showConnection = true },
-                                onRefresh = actions.onRefreshServer,
                                 onPlayAll = { actions.onPlayQueue(homeQueryTracks(tracks, homeQuery), false) },
                                 onShuffle = { actions.onPlayQueue(homeQueryTracks(tracks, homeQuery), true) },
                                 onPlayTrack = { track -> actions.onPlayTrack(track, homeQueryTracks(tracks, homeQuery)) },
+                                onPlayAlbum = actions.onPlayTrack,
+                                onPlayPlaylist = { actions.onPlayPlaylist(it, false) },
                                 onFavorite = actions.onFavorite,
                                 serverConnected = serverConnected,
                                 serverStatus = serverStatus,
-                                serverUrl = serverUrl,
-                                serverRefreshing = serverRefreshing,
-                                onForgetServer = actions.onForgetServer,
                             )
                             MusicDestination.Browse -> BrowseScreen(
                                 modifier = pageModifier,
@@ -251,11 +283,14 @@ fun IntegratedMusicApp(
         }
 
         if (showConnection) ConnectionDialog(
-            onDismiss = { showConnection = false },
-            onSubmit = { url, user, pass -> showConnection = false; actions.onConnectServer(url, user, pass) },
-            passwordOptional = serverConnected,
+            onDismiss = { if (!serverRefreshing) showConnection = false },
+            onSubmit = { url, user, pass -> actions.onConnectServer(url, user, pass) },
+            passwordOptional = false,
             initialServerUrl = serverUrl,
             initialUsername = serverUsername,
+            serverUrlEditable = false,
+            submitting = serverRefreshing,
+            statusMessage = if (serverConnected) "" else serverStatus.takeUnless { it == "Not connected" }.orEmpty(),
         )
         if (showCreatePlaylist) CreatePlaylistDialog(
             onDismiss = { showCreatePlaylist = false },

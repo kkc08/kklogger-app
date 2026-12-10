@@ -101,7 +101,7 @@ fun PlaylistsScreen(
                 Button(
                     onClick = onCreatePlaylist,
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(17.dp),
+                    shape = RoundedCornerShape(2.dp),
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
                 ) {
                     Icon(Icons.Outlined.Add, contentDescription = null)
@@ -126,7 +126,7 @@ fun PlaylistsScreen(
             item(key = "playlist-local-note") {
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(19.dp),
+                    shape = RoundedCornerShape(2.dp),
                     color = MossColors.Surface,
                 ) {
                     Row(
@@ -217,7 +217,7 @@ fun PlaylistsScreen(
                     OutlinedButton(
                         onClick = onAddTracks,
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(16.dp),
+                        shape = RoundedCornerShape(2.dp),
                         contentPadding = PaddingValues(vertical = 13.dp),
                     ) {
                         Icon(Icons.Outlined.Add, contentDescription = null)
@@ -262,7 +262,7 @@ private fun PlaylistCard(
     Card(
         onClick = onClick,
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(21.dp),
+        shape = RoundedCornerShape(2.dp),
         border = BorderStroke(1.dp, if (selected) MossColors.MintStrong else MossColors.Outline.copy(alpha = 0.7f)),
         colors = CardDefaults.cardColors(containerColor = if (selected) MossColors.SurfaceSoft else MossColors.Surface),
     ) {
@@ -343,7 +343,7 @@ fun DiscoverScreen(
                 onClick = onSearch,
                 enabled = !isSearching,
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(2.dp),
                 contentPadding = PaddingValues(vertical = 14.dp),
             ) {
                 Icon(Icons.Outlined.Explore, contentDescription = null)
@@ -376,10 +376,9 @@ fun DiscoverScreen(
                     isFavorite = track.id in favoriteIds,
                     onFavorite = { onFavorite(track) },
                     onPlay = {
-                        if (source == DiscoverSource.Deezer) {
-                            onPlayTrack(track, results)
-                        } else {
-                            onResultAction(track)
+                        when (source) {
+                            DiscoverSource.Deezer, DiscoverSource.Kikusan -> onPlayTrack(track, results)
+                            else -> onResultAction(track)
                         }
                     },
                     sourceLabel = source.label,
@@ -387,14 +386,14 @@ fun DiscoverScreen(
                         DiscoverSource.Deezer -> "Save preview"
                         DiscoverSource.OpenLicense -> "Attribution"
                         DiscoverSource.YouTubeMusic -> "Open"
-                        DiscoverSource.Kikusan -> "Queue"
+                        DiscoverSource.Kikusan -> "Save to server"
                         DiscoverSource.DiscoveryMix -> "Download"
                     },
                     trailingActionIcon = when (source) {
                         DiscoverSource.Deezer -> Icons.Outlined.Download
                         DiscoverSource.OpenLicense -> Icons.Outlined.Download
                         DiscoverSource.YouTubeMusic -> Icons.Outlined.OpenInNew
-                        DiscoverSource.Kikusan -> Icons.Outlined.Headphones
+                        DiscoverSource.Kikusan -> Icons.Outlined.Download
                         DiscoverSource.DiscoveryMix -> Icons.Outlined.Download
                     },
                     onTrailingAction = { onResultAction(track) },
@@ -418,12 +417,12 @@ private fun SourceInfoCard(source: DiscoverSource) {
         DiscoverSource.Deezer -> "Preview playback is limited to 30 seconds when a source connection is available."
         DiscoverSource.OpenLicense -> "Full tracks should include clear creator and license attribution before download."
         DiscoverSource.YouTubeMusic -> "Search results should open in YouTube Music or your browser; playback is not simulated here."
-        DiscoverSource.Kikusan -> "Streaming and queue actions require the existing authenticated HTTPS gateway."
+        DiscoverSource.Kikusan -> "Tap a result to stream. Save to server downloads it to the Kikusan host, not the Navidrome library."
         DiscoverSource.DiscoveryMix -> "Build a fresh queue from your search. Open-license limitations remain visible per track."
     }
     Card(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(19.dp),
+        shape = RoundedCornerShape(2.dp),
         colors = CardDefaults.cardColors(containerColor = MossColors.Surface),
     ) {
         Row(
@@ -431,7 +430,7 @@ private fun SourceInfoCard(source: DiscoverSource) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(11.dp),
         ) {
-            Surface(shape = RoundedCornerShape(13.dp), color = MossColors.SurfaceSoft, modifier = Modifier.size(40.dp)) {
+            Surface(shape = RoundedCornerShape(2.dp), color = MossColors.SurfaceSoft, modifier = Modifier.size(40.dp)) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
                         imageVector = when (source) {

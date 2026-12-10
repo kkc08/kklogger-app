@@ -17,6 +17,7 @@ data class Track(
     val licenseUrl: String = "",
     val attribution: String = "",
     val sourceUrl: String = "",
+    val artworkUrl: String = "",
 )
 
 data class LocalPlaylist(

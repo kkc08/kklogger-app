@@ -33,7 +33,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.mossmusic.app.model.Track
-import com.mossmusic.app.ui.components.ArtworkTile
+import com.mossmusic.app.ui.components.TrackArtwork
 import com.mossmusic.app.ui.theme.MossColors
 
 @Composable
@@ -43,6 +43,9 @@ fun ConnectionDialog(
     passwordOptional: Boolean = false,
     initialServerUrl: String = "",
     initialUsername: String = "",
+    serverUrlEditable: Boolean = true,
+    submitting: Boolean = false,
+    statusMessage: String = "",
 ) {
     var serverUrl by remember(initialServerUrl) { mutableStateOf(initialServerUrl) }
     var username by remember(initialUsername) { mutableStateOf(initialUsername) }
@@ -56,30 +59,31 @@ fun ConnectionDialog(
 
     AlertDialog(
         onDismissRequest = ::dismissAndClear,
-        shape = RoundedCornerShape(26.dp),
+        shape = RoundedCornerShape(2.dp),
         containerColor = MossColors.Surface,
         title = {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("Connect Navidrome", color = MossColors.OnSurface, style = MaterialTheme.typography.titleLarge)
-                Text("Secure server setup", color = MossColors.Muted, style = MaterialTheme.typography.bodyMedium)
-            }
+            Text("Log in to Navidrome", color = MossColors.OnSurface, style = MaterialTheme.typography.titleLarge)
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    "Use your Navidrome HTTPS address. Credentials are stored encrypted on this device.",
-                    color = MossColors.Muted,
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                OutlinedTextField(
-                    value = serverUrl,
-                    onValueChange = { serverUrl = it; validationMessage = "" },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    label = { Text("Server URL") },
-                    placeholder = { Text("https://music.example.com") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                )
+                if (serverUrlEditable) {
+                    Text(
+                        "Use your Navidrome HTTPS address. Credentials are stored encrypted on this device.",
+                        color = MossColors.Muted,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+                if (serverUrlEditable) {
+                    OutlinedTextField(
+                        value = serverUrl,
+                        onValueChange = { serverUrl = it; validationMessage = "" },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        label = { Text("Server URL") },
+                        placeholder = { Text("https://music.example.com") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                    )
+                }
                 OutlinedTextField(
                     value = username,
                     onValueChange = { username = it; validationMessage = "" },
@@ -100,10 +104,18 @@ fun ConnectionDialog(
                 if (validationMessage.isNotBlank()) {
                     Text(validationMessage, color = MossColors.Error, style = MaterialTheme.typography.bodyMedium)
                 }
+                if (statusMessage.isNotBlank()) {
+                    Text(
+                        statusMessage,
+                        color = if (submitting) MossColors.Muted else MossColors.Error,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
             }
         },
         confirmButton = {
             TextButton(
+                enabled = !submitting,
                 onClick = {
                     when {
                         !serverUrl.trim().startsWith("https://", ignoreCase = true) -> {
@@ -119,10 +131,10 @@ fun ConnectionDialog(
                         }
                     }
                 },
-            ) { Text("Continue", color = MossColors.Mint) }
+            ) { Text(if (submitting) "Signing in…" else "Log in", color = MossColors.Mint) }
         },
         dismissButton = {
-            TextButton(onClick = ::dismissAndClear) { Text("Cancel", color = MossColors.Muted) }
+            TextButton(onClick = ::dismissAndClear, enabled = !submitting) { Text("Cancel", color = MossColors.Muted) }
         },
     )
 }
@@ -135,7 +147,7 @@ fun CreatePlaylistDialog(
     var name by remember { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(26.dp),
+        shape = RoundedCornerShape(2.dp),
         containerColor = MossColors.Surface,
         title = { Text("Create playlist", color = MossColors.OnSurface, style = MaterialTheme.typography.titleLarge) },
         text = {
@@ -170,7 +182,7 @@ fun AddTracksDialog(
     val candidates = tracks.filterNot { it.id in alreadyAdded }
     AlertDialog(
         onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(26.dp),
+        shape = RoundedCornerShape(2.dp),
         containerColor = MossColors.Surface,
         title = { Text("Add local tracks", color = MossColors.OnSurface, style = MaterialTheme.typography.titleLarge) },
         text = {
@@ -193,7 +205,7 @@ fun AddTracksDialog(
                                     .padding(vertical = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                ArtworkTile(seed = track.artworkSeed, modifier = Modifier.size(42.dp))
+                                TrackArtwork(track = track, seed = track.artworkSeed, modifier = Modifier.size(42.dp))
                                 Spacer(Modifier.width(9.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(track.title, color = MossColors.OnSurface, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
