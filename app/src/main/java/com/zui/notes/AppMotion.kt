@@ -126,8 +126,8 @@ internal fun AppBrandMark(modifier: Modifier = Modifier, diameter: Dp = 72.dp) {
                 fontFamily = androidx.compose.ui.text.font.FontFamily.Serif,
                 fontStyle = androidx.compose.ui.text.font.FontStyle.Italic,
                 fontWeight = FontWeight.Normal,
-                fontSize = (diameter.value * 0.52f).sp,
-                lineHeight = (diameter.value * 0.58f).sp,
+                fontSize = (diameter.value * 0.52).sp,
+                lineHeight = (diameter.value * 0.58).sp,
             )
         }
     }
