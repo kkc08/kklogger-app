@@ -35,6 +35,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.mossmusic.app.model.BrowseFilter
 import com.mossmusic.app.model.DiscoverSource
 import com.mossmusic.app.model.LocalPlaylist
@@ -154,11 +155,11 @@ fun IntegratedMusicApp(
                                 },
                                 modifier = Modifier.testTag("destination-${item.key}"),
                                 icon = { androidx.compose.material3.Icon(item.navigationIcon(), contentDescription = null) },
-                                label = { Text(item.label, maxLines = 1, softWrap = false) },
+                                label = { Text(item.label.uppercase(), maxLines = 1, softWrap = false, style = androidx.compose.material3.MaterialTheme.typography.labelSmall, letterSpacing = 0.6.sp) },
                                 colors = NavigationBarItemDefaults.colors(
                                     selectedIconColor = MossColors.Mint,
                                     selectedTextColor = MossColors.Mint,
-                                    indicatorColor = MossColors.SurfaceSoft,
+                                    indicatorColor = androidx.compose.ui.graphics.Color.Transparent,
                                     unselectedIconColor = MossColors.Muted,
                                     unselectedTextColor = MossColors.Muted,
                                 ),
@@ -201,6 +202,7 @@ fun IntegratedMusicApp(
                                 modifier = pageModifier,
                                 tracks = tracks,
                                 favoriteIds = favoriteIds,
+                                playlists = playlists,
                                 query = homeQuery,
                                 onQueryChange = { homeQuery = it },
                                 onSearchAll = { browseQuery = homeQuery; destination = MusicDestination.Browse },
@@ -208,6 +210,8 @@ fun IntegratedMusicApp(
                                 onPlayAll = { actions.onPlayQueue(homeQueryTracks(tracks, homeQuery), false) },
                                 onShuffle = { actions.onPlayQueue(homeQueryTracks(tracks, homeQuery), true) },
                                 onPlayTrack = { track -> actions.onPlayTrack(track, homeQueryTracks(tracks, homeQuery)) },
+                                onPlayAlbum = actions.onPlayTrack,
+                                onPlayPlaylist = { actions.onPlayPlaylist(it, false) },
                                 onFavorite = actions.onFavorite,
                                 serverConnected = serverConnected,
                                 serverStatus = serverStatus,

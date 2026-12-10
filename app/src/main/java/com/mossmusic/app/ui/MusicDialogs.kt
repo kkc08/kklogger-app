@@ -59,7 +59,7 @@ fun ConnectionDialog(
 
     AlertDialog(
         onDismissRequest = ::dismissAndClear,
-        shape = RoundedCornerShape(26.dp),
+        shape = RoundedCornerShape(2.dp),
         containerColor = MossColors.Surface,
         title = {
             Text("Log in to Navidrome", color = MossColors.OnSurface, style = MaterialTheme.typography.titleLarge)
@@ -147,7 +147,7 @@ fun CreatePlaylistDialog(
     var name by remember { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(26.dp),
+        shape = RoundedCornerShape(2.dp),
         containerColor = MossColors.Surface,
         title = { Text("Create playlist", color = MossColors.OnSurface, style = MaterialTheme.typography.titleLarge) },
         text = {
@@ -182,7 +182,7 @@ fun AddTracksDialog(
     val candidates = tracks.filterNot { it.id in alreadyAdded }
     AlertDialog(
         onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(26.dp),
+        shape = RoundedCornerShape(2.dp),
         containerColor = MossColors.Surface,
         title = { Text("Add local tracks", color = MossColors.OnSurface, style = MaterialTheme.typography.titleLarge) },
         text = {

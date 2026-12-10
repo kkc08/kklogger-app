@@ -113,7 +113,7 @@ fun NowPlayingDialog(
                             track = track,
                             seed = track.artworkSeed,
                             modifier = Modifier.size(artworkSize),
-                            shape = RoundedCornerShape(26.dp),
+                            shape = RoundedCornerShape(2.dp),
                         )
                     }
 
@@ -195,7 +195,7 @@ fun NowPlayingDialog(
                         OutlinedButton(
                             onClick = onToggleFavorite,
                             modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(16.dp),
+                            shape = RoundedCornerShape(2.dp),
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = if (isFavorite) MossColors.Mint else MossColors.OnSurface),
                         ) {
@@ -210,7 +210,7 @@ fun NowPlayingDialog(
                         OutlinedButton(
                             onClick = onAddToPlaylist,
                             modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(16.dp),
+                            shape = RoundedCornerShape(2.dp),
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
                         ) {
                             Icon(Icons.Outlined.PlaylistAdd, contentDescription = null, modifier = Modifier.size(19.dp))
@@ -221,7 +221,7 @@ fun NowPlayingDialog(
 
                     Card(
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(17.dp),
+                        shape = RoundedCornerShape(2.dp),
                         colors = CardDefaults.cardColors(containerColor = MossColors.Surface),
                     ) {
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -245,7 +245,7 @@ fun AddCurrentTrackToPlaylistDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(26.dp),
+        shape = RoundedCornerShape(2.dp),
         containerColor = MossColors.Surface,
         title = { Text("Add to a playlist", color = MossColors.OnSurface, style = MaterialTheme.typography.titleLarge) },
         text = {
@@ -267,7 +267,7 @@ fun AddCurrentTrackToPlaylistDialog(
                             Surface(
                                 modifier = Modifier.fillMaxWidth(),
                                 onClick = { onSelectPlaylist(playlist) },
-                                shape = RoundedCornerShape(14.dp),
+                                shape = RoundedCornerShape(2.dp),
                                 color = MossColors.SurfaceRaised,
                             ) {
                                 Row(

@@ -7,36 +7,39 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
+/** Colors and type inspired by the Music Notes editorial reference UI. */
 object MossColors {
-    val Background = Color(0xFF0A1712)
-    val Surface = Color(0xFF10221A)
-    val SurfaceRaised = Color(0xFF172D23)
-    val SurfaceSoft = Color(0xFF1D382B)
-    val Mint = Color(0xFFA7EBC1)
-    val MintStrong = Color(0xFF61D092)
-    val OnBackground = Color(0xFFF2F7F3)
-    val OnSurface = Color(0xFFE7F0E9)
-    val Muted = Color(0xFFAAC0B2)
-    val MutedDark = Color(0xFF789182)
-    val Outline = Color(0xFF2B4638)
-    val Error = Color(0xFFFFB4AB)
+    val Background = Color(0xFF0E1512)
+    val BackgroundDeep = Color(0xFF080D0B)
+    val Surface = Color(0xFF16211C)
+    val SurfaceRaised = Color(0xFF1E2C25)
+    val SurfaceSoft = Color(0xFF26372E)
+    val Mint = Color(0xFFC9A862)
+    val MintStrong = Color(0xFFA88948)
+    val OnBackground = Color(0xFFEBE6D5)
+    val OnSurface = Color(0xFFEBE6D5)
+    val Muted = Color(0xFFC5C0A8)
+    val MutedDark = Color(0xFF8A927F)
+    val Outline = Color(0xFF2B3D33)
+    val Error = Color(0xFFB8764A)
 }
 
 private val MossColorScheme = darkColorScheme(
     primary = MossColors.Mint,
-    onPrimary = Color(0xFF07301C),
-    primaryContainer = Color(0xFF245D3E),
-    onPrimaryContainer = Color(0xFFD4F7DE),
-    secondary = Color(0xFFB7D5C3),
-    onSecondary = Color(0xFF20372A),
-    secondaryContainer = Color(0xFF294537),
-    onSecondaryContainer = Color(0xFFD7EBDD),
-    tertiary = Color(0xFFD6C99A),
-    onTertiary = Color(0xFF373016),
+    onPrimary = MossColors.Background,
+    primaryContainer = Color(0xFF3B3424),
+    onPrimaryContainer = MossColors.OnBackground,
+    secondary = MossColors.Muted,
+    onSecondary = MossColors.Background,
+    secondaryContainer = MossColors.SurfaceSoft,
+    onSecondaryContainer = MossColors.OnBackground,
+    tertiary = Color(0xFF6B8B5C),
+    onTertiary = MossColors.Background,
     background = MossColors.Background,
     onBackground = MossColors.OnBackground,
     surface = MossColors.Surface,
@@ -44,33 +47,38 @@ private val MossColorScheme = darkColorScheme(
     surfaceVariant = MossColors.SurfaceRaised,
     onSurfaceVariant = MossColors.Muted,
     outline = MossColors.Outline,
-    outlineVariant = Color(0xFF20362A),
+    outlineVariant = Color(0xFF1E2B24),
     error = MossColors.Error,
-    onError = Color(0xFF601410),
+    onError = MossColors.Background,
 )
 
 private val MossTypography = androidx.compose.material3.Typography(
     displaySmall = TextStyle(
-        fontSize = 34.sp,
+        fontFamily = FontFamily.Serif,
+        fontSize = 38.sp,
         lineHeight = 40.sp,
-        fontWeight = FontWeight.SemiBold,
-        letterSpacing = (-0.6).sp,
+        fontWeight = FontWeight.Normal,
+        letterSpacing = (-1.05).sp,
     ),
     headlineSmall = TextStyle(
-        fontSize = 27.sp,
-        lineHeight = 33.sp,
-        fontWeight = FontWeight.SemiBold,
-        letterSpacing = (-0.3).sp,
+        fontFamily = FontFamily.Serif,
+        fontSize = 28.sp,
+        lineHeight = 31.sp,
+        fontWeight = FontWeight.Normal,
+        letterSpacing = (-0.6).sp,
     ),
     titleLarge = TextStyle(
-        fontSize = 21.sp,
-        lineHeight = 27.sp,
-        fontWeight = FontWeight.SemiBold,
+        fontFamily = FontFamily.Serif,
+        fontSize = 22.sp,
+        lineHeight = 26.sp,
+        fontWeight = FontWeight.Normal,
+        letterSpacing = (-0.25).sp,
     ),
     titleMedium = TextStyle(
-        fontSize = 16.sp,
-        lineHeight = 22.sp,
-        fontWeight = FontWeight.SemiBold,
+        fontSize = 14.sp,
+        lineHeight = 19.sp,
+        fontWeight = FontWeight.Medium,
+        letterSpacing = (-0.05).sp,
     ),
     bodyLarge = TextStyle(
         fontSize = 16.sp,
@@ -78,23 +86,38 @@ private val MossTypography = androidx.compose.material3.Typography(
         fontWeight = FontWeight.Normal,
     ),
     bodyMedium = TextStyle(
-        fontSize = 14.sp,
-        lineHeight = 20.sp,
+        fontSize = 13.sp,
+        lineHeight = 19.sp,
         fontWeight = FontWeight.Normal,
     ),
     labelLarge = TextStyle(
-        fontSize = 14.sp,
-        lineHeight = 19.sp,
-        fontWeight = FontWeight.SemiBold,
+        fontSize = 12.sp,
+        lineHeight = 16.sp,
+        fontWeight = FontWeight.Medium,
+        letterSpacing = 0.4.sp,
+    ),
+    labelMedium = TextStyle(
+        fontFamily = FontFamily.Monospace,
+        fontSize = 10.sp,
+        lineHeight = 14.sp,
+        fontWeight = FontWeight.Normal,
+        letterSpacing = 0.5.sp,
+    ),
+    labelSmall = TextStyle(
+        fontFamily = FontFamily.Monospace,
+        fontSize = 9.sp,
+        lineHeight = 12.sp,
+        fontWeight = FontWeight.Normal,
+        letterSpacing = 0.5.sp,
     ),
 )
 
 private val MossShapes = Shapes(
-    extraSmall = RoundedCornerShape(8.dp),
-    small = RoundedCornerShape(12.dp),
-    medium = RoundedCornerShape(18.dp),
-    large = RoundedCornerShape(24.dp),
-    extraLarge = RoundedCornerShape(30.dp),
+    extraSmall = RoundedCornerShape(2.dp),
+    small = RoundedCornerShape(2.dp),
+    medium = RoundedCornerShape(3.dp),
+    large = RoundedCornerShape(4.dp),
+    extraLarge = RoundedCornerShape(4.dp),
 )
 
 @Composable
