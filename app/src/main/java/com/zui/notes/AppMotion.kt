@@ -44,6 +44,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import kotlin.math.PI
 import kotlin.math.sin
@@ -126,8 +127,8 @@ internal fun AppBrandMark(modifier: Modifier = Modifier, diameter: Dp = 72.dp) {
                 fontFamily = androidx.compose.ui.text.font.FontFamily.Serif,
                 fontStyle = androidx.compose.ui.text.font.FontStyle.Italic,
                 fontWeight = FontWeight.Normal,
-                fontSize = (diameter.value * 0.52).sp,
-                lineHeight = (diameter.value * 0.58).sp,
+                fontSize = (diameter.value * 0.52f).sp,
+                lineHeight = (diameter.value * 0.58f).sp,
             )
         }
     }
