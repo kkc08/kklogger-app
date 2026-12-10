@@ -1,6 +1,7 @@
 package com.zui.notes
 
 import android.os.Bundle
+import android.os.SystemClock
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
@@ -40,6 +41,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -281,7 +283,20 @@ private val accent = AppPalette.Accent
             ?.dataString?.takeIf(::isHttpOrHttpsUrl)
     }
     var tab by remember { mutableStateOf(if (openMusic) "Music" else if (requestedBrowserUrl != null) "PW" else if (openZenithRevision) "Zenith" else "Notes") }
+    var classicAppOpen by rememberSaveable { mutableStateOf(openZenithRevision || requestedBrowserUrl != null || openMusic) }
+    var brandTapCount by remember { mutableIntStateOf(0) }
+    var lastBrandTapAt by remember { mutableLongStateOf(0L) }
     var pwFullscreen by remember { mutableStateOf(false) }
+    val revealClassicApp = {
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastBrandTapAt > 1_500L) brandTapCount = 0
+        brandTapCount += 1
+        lastBrandTapAt = now
+        if (brandTapCount >= 3) {
+            classicAppOpen = true
+            brandTapCount = 0
+        }
+    }
     val notes by dao.observe().collectAsState(initial = emptyList())
     val libraryItems by libraryDao.observe().collectAsState(initial = emptyList())
     val scope = rememberCoroutineScope()
@@ -317,6 +332,14 @@ private val accent = AppPalette.Accent
         }
     }
     NotepadTheme {
+        if (!classicAppOpen) {
+            ReplicaNotesHome(
+                onBrandTap = revealClassicApp,
+                onOpenMusic = { tab = "Music"; classicAppOpen = true },
+                onOpenBookView = { tab = "Notes"; bookView = true; classicAppOpen = true },
+                onOpenAiChat = { tab = "AI Chat"; classicAppOpen = true },
+            )
+        } else {
         Scaffold(containerColor = AppPalette.Background, topBar = {
             if (tab != "PW" || !pwFullscreen) {
                 val syncLabel = if (sync != null && tab !in setOf("AI Chat", "Chat", "Zenith", "Files", "Music", "PW")) {
@@ -326,6 +349,7 @@ private val accent = AppPalette.Accent
                     tab = tab,
                     syncLabel = syncLabel,
                     exitLabel = if (online == null) "Offline · Exit" else "${online.username} · Exit",
+                    onLock = { classicAppOpen = false },
                     onExit = onExit,
                     onTabClick = { name ->
                         tab = name
@@ -424,7 +448,7 @@ private val accent = AppPalette.Accent
                                     Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(20.dp),
                                 ) {
-                                    EditorialFilterTab("All notes", selected = !bookView) { bookView = false }
+                                    EditorialFilterTab("Notes", selected = !bookView) { bookView = false }
                                     EditorialFilterTab("Book view", selected = bookView) { bookView = true }
                                 }
                                 Box(Modifier.fillMaxWidth().height(1.dp).background(AppPalette.BorderSoft))
@@ -482,6 +506,7 @@ private val accent = AppPalette.Accent
                 }
                 }
             }
+        }
         }
     }
     if (draft.visible) NoteEditor(draft, close = { if (!draft.saving) draft.visible = false }, save = { note ->
@@ -564,6 +589,7 @@ private fun EditorialAppHeader(
     tab: String,
     syncLabel: String?,
     exitLabel: String,
+    onLock: () -> Unit,
     onExit: () -> Unit,
     onTabClick: (String) -> Unit,
 ) {
@@ -616,6 +642,14 @@ private fun EditorialAppHeader(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+            Text(
+                "LOCK",
+                modifier = Modifier.clickable(onClick = onLock).padding(vertical = 6.dp),
+                color = AppPalette.TextMuted,
+                fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                fontSize = 9.sp,
+                letterSpacing = 1.6.sp,
+            )
             Text(
                 exitLabel.uppercase(),
                 modifier = Modifier.clickable(onClick = onExit).padding(vertical = 6.dp),

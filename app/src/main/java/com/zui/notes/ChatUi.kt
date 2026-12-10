@@ -21,7 +21,7 @@ internal val chatBorder = AppPalette.Border
 
 /** The examples are not a live catalog; users can enter any compatible model ID. */
 internal fun suggestedChatModels(provider: String): List<String> = when (provider) {
-    "openrouter" -> listOf("openrouter/auto", "meta-llama/llama-3.3-70b-instruct:free")
+    "openrouter" -> listOf("openrouter/free", "openrouter/auto")
     "nvidia" -> listOf("meta/llama-3.3-70b-instruct", "meta/llama-3.1-8b-instruct")
     else -> emptyList()
 }

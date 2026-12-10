@@ -288,6 +288,8 @@ private fun decodeFakeDrawing(raw: String?): List<FakeStroke> {
 internal fun ReplicaNotesHome(
     onBrandTap: () -> Unit,
     onOpenMusic: () -> Unit,
+    onOpenBookView: () -> Unit,
+    onOpenAiChat: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -397,6 +399,8 @@ internal fun ReplicaNotesHome(
                             FakeNotesSidebar(
                                 modifier = Modifier.fillMaxHeight().fillMaxWidth(0.35f),
                                 onOpenMusic = onOpenMusic,
+                                onOpenBookView = onOpenBookView,
+                                onOpenAiChat = onOpenAiChat,
                                 title = listTitle,
                                 body = listBody,
                                 query = searchQuery,
@@ -443,6 +447,8 @@ internal fun ReplicaNotesHome(
                             FakeNotesSidebar(
                                 modifier = Modifier.fillMaxWidth().height(phoneSidebarHeight),
                                 onOpenMusic = onOpenMusic,
+                                onOpenBookView = onOpenBookView,
+                                onOpenAiChat = onOpenAiChat,
                                 title = listTitle,
                                 body = listBody,
                                 query = searchQuery,
@@ -532,6 +538,8 @@ internal fun ReplicaNotesHome(
 private fun FakeNotesSidebar(
     modifier: Modifier,
     onOpenMusic: () -> Unit,
+    onOpenBookView: () -> Unit,
+    onOpenAiChat: () -> Unit,
     title: String,
     body: String,
     query: String,
@@ -591,7 +599,7 @@ private fun FakeNotesSidebar(
                             Icon(Icons.Default.Apps, contentDescription = "Categories", tint = FakeFaint, modifier = Modifier.size(18.dp))
                         }
                         DropdownMenu(expanded = categoryMenuOpen, onDismissRequest = onToggleCategories) {
-                            listOf("All notes", "JEE").forEach { category ->
+                            listOf("JEE", "Book view", "AI Chat").forEach { category ->
                                 DropdownMenuItem(
                                     text = {
                                         Text(
@@ -602,7 +610,13 @@ private fun FakeNotesSidebar(
                                             letterSpacing = 1.6.sp,
                                         )
                                     },
-                                    onClick = { onSelectCategory(category) },
+                                    onClick = {
+                                        when (category) {
+                                            "Book view" -> onOpenBookView()
+                                            "AI Chat" -> onOpenAiChat()
+                                            else -> onSelectCategory(category)
+                                        }
+                                    },
                                 )
                             }
                         }

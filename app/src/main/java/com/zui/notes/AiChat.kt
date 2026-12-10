@@ -147,7 +147,7 @@ internal class ChatState {
     }
 }
 
-private fun defaultModel(provider: String) = if (provider == "nvidia") "meta/llama-3.3-70b-instruct" else "openrouter/auto"
+private fun defaultModel(provider: String) = if (provider == "nvidia") "meta/llama-3.3-70b-instruct" else "openrouter/free"
 
 private fun messagesForRequest(lines: List<ChatLine>, question: String): JSONArray {
     // Keep the most recent context under the server's limits without truncating the current question.
