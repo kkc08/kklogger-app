@@ -1,7 +1,6 @@
 package com.zui.notes
 
 import android.os.Bundle
-import android.os.SystemClock
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
@@ -32,6 +31,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -40,12 +40,16 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.room.*
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.Lifecycle
@@ -59,6 +63,7 @@ import kotlinx.coroutines.launch
 import java.util.UUID
 import coil.compose.AsyncImage
 import androidx.activity.result.PickVisualMediaRequest
+import com.mossmusic.app.ui.theme.MusicNotesTheme
 
 @Entity(tableName = "notes")
 data class Note(@PrimaryKey val id: String = UUID.randomUUID().toString(), val title: String, val body: String, val tags: String = "", val updated: Long = System.currentTimeMillis(), val imageUri: String? = null, val drawingData: String? = null, val libraryId: String? = null)
@@ -276,20 +281,7 @@ private val accent = AppPalette.Accent
             ?.dataString?.takeIf(::isHttpOrHttpsUrl)
     }
     var tab by remember { mutableStateOf(if (openMusic) "Music" else if (requestedBrowserUrl != null) "PW" else if (openZenithRevision) "Zenith" else "Notes") }
-    var classicAppOpen by rememberSaveable { mutableStateOf(openZenithRevision || requestedBrowserUrl != null || openMusic) }
-    var brandTapCount by remember { mutableIntStateOf(0) }
-    var lastBrandTapAt by remember { mutableLongStateOf(0L) }
     var pwFullscreen by remember { mutableStateOf(false) }
-    val revealClassicApp = {
-        val now = SystemClock.elapsedRealtime()
-        if (now - lastBrandTapAt > 1_500L) brandTapCount = 0
-        brandTapCount += 1
-        lastBrandTapAt = now
-        if (brandTapCount >= 3) {
-            classicAppOpen = true
-            brandTapCount = 0
-        }
-    }
     val notes by dao.observe().collectAsState(initial = emptyList())
     val libraryItems by libraryDao.observe().collectAsState(initial = emptyList())
     val scope = rememberCoroutineScope()
@@ -325,61 +317,51 @@ private val accent = AppPalette.Accent
         }
     }
     NotepadTheme {
-        if (!classicAppOpen) {
-            ReplicaNotesHome(
-                onBrandTap = revealClassicApp,
-                onOpenMusic = { tab = "Music"; classicAppOpen = true },
-            )
-        } else {
         Scaffold(containerColor = AppPalette.Background, topBar = {
-            if (tab != "PW" || !pwFullscreen) Column(Modifier.fillMaxWidth().background(AppPalette.Background).padding(horizontal = 22.dp, vertical = if (tab == "AI Chat") 8.dp else 18.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    AppBrandMark(diameter = 42.dp)
-                    Column(Modifier.weight(1f)) {
-                        Text("ZUI  /  YOUR NOTEBOOK", color = muted, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
-                        AnimatedContent(targetState = tab, label = "active-section-title") { activeSection ->
-                            Text(if (activeSection == "Zenith") "Zenith" else if (activeSection == "Files") "Files" else if (activeSection == "Music") "Music" else if (activeSection == "Chat") "Chat" else if (activeSection == "PW") "PW" else "Notepad", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = ink)
-                        }
-                        if (sync != null && tab !in setOf("AI Chat", "Chat", "Zenith", "Files", "Music", "PW")) Text(if (sync.busy) "Syncing…" else if (sync.conflicts.isNotEmpty()) "Sync needs review in Settings" else sync.status, maxLines = 1, color = muted, style = MaterialTheme.typography.labelSmall)
-                    }
-                    TextButton(onClick = { classicAppOpen = false }) {
-                        Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Lock")
-                    }
-                    TextButton(onClick = onExit) { Text(if (online == null) "Offline · Exit" else "${online.username} · Exit") }
-                }
-                Spacer(Modifier.height(if (tab == "AI Chat") 4.dp else 16.dp))
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("Notes", "Files", "Music", "Chat", "PW", "Calendar", "Study", "Zenith", "AI Chat", "Settings").forEach { name ->
-                        FilterChip(
-                            selected = tab == name,
-                            onClick = {
-                                tab = name
-                                if (name == "Files") context.startActivity(Intent(context, com.twig.app.MainActivity::class.java))
-                            },
-                            label = { Text(name) },
-                            leadingIcon = when (name) {
-                                "Notes" -> ({ Icon(Icons.Default.EditNote, null, Modifier.size(18.dp)) })
-                                "Files" -> ({ Icon(Icons.Default.FolderOpen, null, Modifier.size(18.dp)) })
-                                "Music" -> ({ Icon(Icons.Default.MusicNote, null, Modifier.size(18.dp)) })
-                                "Chat" -> ({ Icon(Icons.Default.Chat, null, Modifier.size(18.dp)) })
-                                "PW" -> ({ Icon(Icons.Default.Language, null, Modifier.size(18.dp)) })
-                                "Zenith" -> ({ Icon(Icons.Default.School, null, Modifier.size(18.dp)) })
-                                else -> null
-                            },
+            if (tab != "PW" || !pwFullscreen) {
+                val syncLabel = if (sync != null && tab !in setOf("AI Chat", "Chat", "Zenith", "Files", "Music", "PW")) {
+                    if (sync.busy) "SYNCING…" else if (sync.conflicts.isNotEmpty()) "SYNC NEEDS REVIEW IN SETTINGS" else sync.status.uppercase()
+                } else null
+                EditorialAppHeader(
+                    tab = tab,
+                    syncLabel = syncLabel,
+                    exitLabel = if (online == null) "Offline · Exit" else "${online.username} · Exit",
+                    onExit = onExit,
+                    onTabClick = { name ->
+                        tab = name
+                        if (name == "Files") context.startActivity(Intent(context, com.twig.app.MainActivity::class.java))
+                    },
+                )
+            }
+        }, floatingActionButton = {
+            if (tab == "Notes") {
+                Surface(
+                    modifier = Modifier.padding(end = 6.dp, bottom = 6.dp).height(44.dp)
+                        .clickable { draft.open(null) },
+                    shape = RoundedCornerShape(2.dp),
+                    color = accent,
+                    contentColor = AppPalette.OnAccent,
+                    tonalElevation = 0.dp,
+                    shadowElevation = 0.dp,
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 18.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(9.dp),
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(13.dp))
+                        Text(
+                            "NEW NOTE",
+                            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Medium,
+                            letterSpacing = 1.6.sp,
                         )
                     }
                 }
             }
-        }, floatingActionButton = { if (tab == "Notes") ExtendedFloatingActionButton(
-            onClick = { draft.open(null) },
-            containerColor = accent,
-            contentColor = AppPalette.OnAccent,
-            icon = { Icon(Icons.Default.Add, contentDescription = null) },
-            text = { Text("New note", fontWeight = FontWeight.Bold) },
-        ) }) { pad ->
-            Column(Modifier.padding(pad).fillMaxSize().padding(horizontal = if (tab == "PW" && pwFullscreen) 0.dp else 20.dp)) {
+        }) { pad ->
+            Column(Modifier.padding(pad).fillMaxSize().padding(horizontal = when { tab == "PW" && pwFullscreen -> 0.dp; tab == "Music" -> 20.dp; else -> 22.dp })) {
                 AnimatedContent(
                     targetState = tab,
                     modifier = Modifier.fillMaxSize(),
@@ -393,7 +375,7 @@ private val accent = AppPalette.Accent
                     "Files" -> FilesTabScreen {
                         context.startActivity(Intent(context, com.twig.app.MainActivity::class.java))
                     }
-                    "Music" -> MusicPlayerTab(db, online, sync?.status)
+                    "Music" -> MusicNotesTheme { MusicPlayerTab(db, online, sync?.status) }
                     "Chat" -> UserChatTab(online) { onExit() }
                     "PW" -> PwTabScreen(
                         isFullscreen = pwFullscreen,
@@ -403,19 +385,49 @@ private val accent = AppPalette.Accent
                     "Notes" -> {
                         // AnimatedContent hosts a single layout root. Keep the search controls and
                         // note list in a Column so they cannot overlap or drift in portrait layouts.
-                        Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedTextField(
-                                value = query,
-                                onValueChange = { query = it },
-                                modifier = Modifier.fillMaxWidth(),
-                                placeholder = { Text("Search notes or tags") },
-                                leadingIcon = { Icon(Icons.Default.Search, null) },
-                                shape = RoundedCornerShape(18.dp),
-                                singleLine = true,
-                            )
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                FilterChip(selected = !bookView, onClick = { bookView = false }, label = { Text("All notes") })
-                                FilterChip(selected = bookView, onClick = { bookView = true }, label = { Text("Book view") })
+                        var searchFocused by remember { mutableStateOf(false) }
+                        Column(
+                            Modifier.fillMaxSize().padding(top = 22.dp),
+                            verticalArrangement = Arrangement.spacedBy(18.dp),
+                        ) {
+                            Column(Modifier.fillMaxWidth()) {
+                                BasicTextField(
+                                    value = query,
+                                    onValueChange = { query = it },
+                                    singleLine = true,
+                                    textStyle = TextStyle(
+                                        color = AppPalette.TextPrimary,
+                                        fontFamily = androidx.compose.ui.text.font.FontFamily.SansSerif,
+                                        fontSize = 14.sp,
+                                    ),
+                                    cursorBrush = SolidColor(AppPalette.Accent),
+                                    modifier = Modifier.fillMaxWidth().padding(bottom = 9.dp)
+                                        .onFocusChanged { searchFocused = it.isFocused },
+                                    decorationBox = { inner ->
+                                        if (query.isEmpty()) Text(
+                                            "SEARCH THE NOTEBOOK",
+                                            color = AppPalette.TextFaint,
+                                            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                                            fontSize = 9.sp,
+                                            letterSpacing = 1.8.sp,
+                                        )
+                                        inner()
+                                    },
+                                )
+                                Box(
+                                    Modifier.fillMaxWidth().height(1.dp)
+                                        .background(if (searchFocused) AppPalette.Accent else AppPalette.Border),
+                                )
+                            }
+                            Column(Modifier.fillMaxWidth()) {
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(20.dp),
+                                ) {
+                                    EditorialFilterTab("All notes", selected = !bookView) { bookView = false }
+                                    EditorialFilterTab("Book view", selected = bookView) { bookView = true }
+                                }
+                                Box(Modifier.fillMaxWidth().height(1.dp).background(AppPalette.BorderSoft))
                             }
                             val filtered = notes.filter { (it.title + it.body + it.tags).contains(query, true) }
                             if (bookView) {
@@ -424,16 +436,39 @@ private val accent = AppPalette.Accent
                                     onMove = { moveError = ""; moveNote = it }, onDelete = { deleteError = ""; deleteNote = it },
                                     modifier = Modifier.weight(1f))
                             } else {
-                                Text("YOUR SPACE     ·     ${notes.size} NOTES", style = MaterialTheme.typography.labelSmall, color = muted, fontWeight = FontWeight.Bold)
+                                Column(Modifier.fillMaxWidth()) {
+                                    Row(
+                                        Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            "Your space",
+                                            Modifier.weight(1f),
+                                            color = AppPalette.TextPrimary,
+                                            fontFamily = androidx.compose.ui.text.font.FontFamily.Serif,
+                                            fontSize = 20.sp,
+                                            lineHeight = 24.sp,
+                                            letterSpacing = (-0.25).sp,
+                                        )
+                                        Text(
+                                            "${notes.size} NOTES",
+                                            color = AppPalette.TextFaint,
+                                            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                                            fontSize = 9.sp,
+                                            letterSpacing = 1.8.sp,
+                                        )
+                                    }
+                                    Box(Modifier.fillMaxWidth().height(1.dp).background(AppPalette.BorderSoft))
+                                }
                                 LazyColumn(
                                     modifier = Modifier.weight(1f).fillMaxWidth(),
-                                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                                    contentPadding = PaddingValues(vertical = 12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(0.dp),
+                                    contentPadding = PaddingValues(bottom = 34.dp),
                                 ) {
                                     items(filtered, key = { it.id }) { note ->
                                         NoteCard(note, onOpen = { draft.open(note) }, onMove = { moveError = ""; moveNote = note }, onDelete = { deleteError = ""; deleteNote = note })
                                     }
-                                    if (notes.isEmpty()) item { EmptyCard("A quiet place for your thoughts.", "Tap + to create your first note.") }
+                                    if (notes.isEmpty()) item { EmptyCard("Nothing filed yet.", "The first page is the hardest. Begin with a single line — the rest tends to follow.") }
                                     else if (filtered.isEmpty()) item { EmptyCard("No matching notes.", "Try another search.") }
                                 }
                             }
@@ -442,12 +477,11 @@ private val accent = AppPalette.Accent
                     "Calendar" -> CalendarScreen(db) { calendarEditing = it }
                     "Study" -> StudyScreen(db, online?.id, viewModel(key = "study-${online?.id ?: "offline"}"))
                     "Zenith" -> ZenithScreen(db.zenith(), scope)
-                    "AI Chat" -> if (online == null) EmptyCard("AI Chat is online only", "Choose online mode and sign in to use your saved API keys.") else KelivoLaunchScreen(online, onOpenSettings = { tab = "Settings" })
+                    "AI Chat" -> if (online == null) EmptyCard("AI Chat is online only", "Choose online mode and sign in to use your AI keys and web search.") else AiChatScreen(online, chat, scope, secretRestore?.revision ?: 0, onOpenSettings = { tab = "Settings" })
                     else -> if (online == null || sync == null || secretRestore == null) OfflineSettings() else OnlineSettings(online, sync, secretRestore, db, onExit)
                 }
                 }
             }
-        }
         }
     }
     if (draft.visible) NoteEditor(draft, close = { if (!draft.saving) draft.visible = false }, save = { note ->
@@ -505,6 +539,124 @@ private val accent = AppPalette.Accent
                 finally { moving = false }
             }
         })
+    }
+}
+
+@Composable
+private fun EditorialFilterTab(label: String, selected: Boolean, onClick: () -> Unit) {
+    Column(
+        Modifier.clickable(onClick = onClick).padding(top = 2.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text(
+            label.uppercase(),
+            color = if (selected) AppPalette.TextPrimary else AppPalette.TextFaint,
+            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+            fontSize = 9.sp,
+            letterSpacing = 1.5.sp,
+        )
+        Box(Modifier.fillMaxWidth().height(1.dp).background(if (selected) AppPalette.Accent else Color.Transparent))
+    }
+}
+
+@Composable
+private fun EditorialAppHeader(
+    tab: String,
+    syncLabel: String?,
+    exitLabel: String,
+    onExit: () -> Unit,
+    onTabClick: (String) -> Unit,
+) {
+    val title = when (tab) {
+        "Zenith", "Files", "Music", "Chat", "Calendar", "Study", "Settings" -> tab
+        "PW" -> "Browser"
+        "AI Chat" -> "AI Chat"
+        else -> "Notepad"
+    }
+    Column(
+        Modifier.fillMaxWidth()
+            .background(AppPalette.Background)
+            .padding(horizontal = 22.dp)
+            .padding(top = if (tab == "AI Chat") 10.dp else 16.dp),
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(bottom = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            AppBrandMark(diameter = 38.dp)
+            Column(Modifier.weight(1f)) {
+                Text(
+                    "THE NOTEBOOK · PRIVATE SPACE",
+                    color = AppPalette.TextFaint,
+                    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                    fontSize = 9.sp,
+                    letterSpacing = 1.9.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    title,
+                    color = AppPalette.TextPrimary,
+                    fontFamily = androidx.compose.ui.text.font.FontFamily.Serif,
+                    fontSize = 23.sp,
+                    lineHeight = 27.sp,
+                    letterSpacing = (-0.45).sp,
+                    fontWeight = FontWeight.Normal,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (!syncLabel.isNullOrBlank()) Text(
+                    syncLabel,
+                    color = AppPalette.TextFaint,
+                    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                    fontSize = 8.sp,
+                    letterSpacing = 1.1.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Text(
+                exitLabel.uppercase(),
+                modifier = Modifier.clickable(onClick = onExit).padding(vertical = 6.dp),
+                color = AppPalette.TextMuted,
+                fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                fontSize = 9.sp,
+                letterSpacing = 1.6.sp,
+                maxLines = 1,
+            )
+        }
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(22.dp),
+        ) {
+            listOf("Notes", "Files", "Music", "Chat", "PW", "Calendar", "Study", "Zenith", "AI Chat", "Settings").forEach { name ->
+                EditorialShellTab(name = name, selected = tab == name, onClick = { onTabClick(name) })
+            }
+        }
+        Box(Modifier.fillMaxWidth().height(1.dp).background(AppPalette.BorderSoft))
+    }
+}
+
+@Composable
+private fun EditorialShellTab(name: String, selected: Boolean, onClick: () -> Unit) {
+    Column(
+        Modifier.clickable(onClick = onClick).padding(top = 12.dp, bottom = 0.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text(
+            name.uppercase(),
+            color = if (selected) AppPalette.TextPrimary else AppPalette.TextFaint,
+            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+            fontSize = 9.5.sp,
+            letterSpacing = 1.7.sp,
+            maxLines = 1,
+            softWrap = false,
+        )
+        Box(
+            Modifier.fillMaxWidth().height(1.dp)
+                .background(if (selected) AppPalette.Accent else Color.Transparent),
+        )
     }
 }
 

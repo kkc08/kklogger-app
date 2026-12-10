@@ -9,6 +9,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
@@ -81,23 +82,25 @@ import org.json.JSONArray
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 
-private val FakeBlack = Color(0xFF000000)
-private val FakeCard = Color(0xFF363636)
-private val FakeText = Color(0xFFF2F2F2)
-private val FakeMuted = Color(0xFF8A8A8A)
-private val FakeLine = Color(0xFF1F1F1F)
-private val FakeFab = Color(0xFFB9CCFF)
-private val FakeIcon = Color(0xFFD9D9D9)
-private val FakeIconDim = Color(0xFF6F6F6F)
+private val FakeBlack = Color(0xFF0A0A0A)
+private val FakeCard = Color(0xFF121212)
+private val FakeText = Color(0xFFEBE6D5)
+private val FakeMuted = Color(0xFF8A927F)
+private val FakePaperDim = Color(0xFFC5C0A8)
+private val FakeFaint = Color(0xFF5A6552)
+private val FakeLine = Color(0xFF1C1C1C)
+private val FakeFab = Color(0xFFC9A862)
+private val FakeIcon = Color(0xFF5A6552)
+private val FakeIconDim = Color(0xFF5A6552)
 
 private val FakeScheme = darkColorScheme(
     primary = FakeFab,
-    onPrimary = Color(0xFF15213A),
+    onPrimary = Color(0xFF0A0A0A),
     background = FakeBlack,
     onBackground = FakeText,
     surface = FakeCard,
     onSurface = FakeText,
-    surfaceVariant = Color(0xFF292929),
+    surfaceVariant = Color(0xFF222222),
     onSurfaceVariant = FakeMuted,
     outline = FakeLine,
 )
@@ -496,12 +499,28 @@ internal fun ReplicaNotesHome(
                         containerColor = FakeCard,
                         titleContentColor = FakeText,
                         textContentColor = FakeMuted,
-                        title = { Text("Notepad settings") },
-                        text = { Text("Dark theme · Local demo note") },
-                        dismissButton = {
-                            TextButton(onClick = { resetSampleNote(); settingsOpen = false }) { Text("Reset JEE note") }
+                        title = {
+                            Text(
+                                "Notepad settings",
+                                fontFamily = androidx.compose.ui.text.font.FontFamily.Serif,
+                                fontSize = 22.sp,
+                                fontWeight = FontWeight.Normal,
+                                letterSpacing = (-0.25).sp,
+                            )
                         },
-                        confirmButton = { TextButton(onClick = { settingsOpen = false }) { Text("Done") } },
+                        text = {
+                            Text(
+                                "DARK THEME · LOCAL DEMO NOTE",
+                                color = FakeFaint,
+                                fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                                fontSize = 9.sp,
+                                letterSpacing = 1.6.sp,
+                            )
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { resetSampleNote(); settingsOpen = false }) { EditorialActionLabel("RESET JEE NOTE", FakeFab) }
+                        },
+                        confirmButton = { TextButton(onClick = { settingsOpen = false }) { EditorialActionLabel("DONE", FakeFab) } },
                     )
                 }
             }
@@ -531,76 +550,159 @@ private fun FakeNotesSidebar(
     Box(modifier.background(FakeBlack)) {
         Column(Modifier.fillMaxSize()) {
             Row(
-                modifier = Modifier.fillMaxWidth().height(68.dp).padding(start = 14.dp, end = 7.dp, top = 5.dp),
+                modifier = Modifier.fillMaxWidth().height(68.dp).padding(start = 22.dp, end = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(1.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Text(
-                    "Notepad",
+                Column(
                     modifier = Modifier.weight(1f).clickable(onClick = onTitleTap),
-                    color = Color(0xFFE8E8E8),
-                    fontSize = 27.sp,
-                    fontWeight = FontWeight.Normal,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                IconButton(onClick = onToggleSearch, modifier = Modifier.size(42.dp)) {
-                    Icon(Icons.Default.Search, contentDescription = "Search", tint = FakeIcon, modifier = Modifier.size(26.dp))
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        "VOLUME I · OFFLINE",
+                        color = FakeFaint,
+                        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                        fontSize = 8.5.sp,
+                        letterSpacing = 1.9.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        "Notepad",
+                        color = FakeText,
+                        fontFamily = androidx.compose.ui.text.font.FontFamily.Serif,
+                        fontSize = 22.sp,
+                        lineHeight = 25.sp,
+                        letterSpacing = (-0.4).sp,
+                        fontWeight = FontWeight.Normal,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
-                IconButton(onClick = onOpenMusic, modifier = Modifier.size(42.dp)) {
-                    Icon(Icons.Default.MusicNote, contentDescription = "Music", tint = FakeIcon, modifier = Modifier.size(25.dp))
-                }
-                Box {
-                    IconButton(onClick = onToggleCategories, modifier = Modifier.size(42.dp)) {
-                        Icon(Icons.Default.Apps, contentDescription = "Categories", tint = FakeIcon, modifier = Modifier.size(26.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = onToggleSearch, modifier = Modifier.size(40.dp)) {
+                        Icon(Icons.Default.Search, contentDescription = "Search", tint = FakeFaint, modifier = Modifier.size(18.dp))
                     }
-                    DropdownMenu(expanded = categoryMenuOpen, onDismissRequest = onToggleCategories) {
-                        listOf("All notes", "JEE").forEach { category ->
-                            DropdownMenuItem(text = { Text(category) }, onClick = { onSelectCategory(category) })
+                    IconButton(onClick = onOpenMusic, modifier = Modifier.size(40.dp)) {
+                        Icon(Icons.Default.MusicNote, contentDescription = "Music", tint = FakeFaint, modifier = Modifier.size(18.dp))
+                    }
+                    Box {
+                        IconButton(onClick = onToggleCategories, modifier = Modifier.size(40.dp)) {
+                            Icon(Icons.Default.Apps, contentDescription = "Categories", tint = FakeFaint, modifier = Modifier.size(18.dp))
+                        }
+                        DropdownMenu(expanded = categoryMenuOpen, onDismissRequest = onToggleCategories) {
+                            listOf("All notes", "JEE").forEach { category ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            category.uppercase(),
+                                            color = FakeMuted,
+                                            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                                            fontSize = 9.sp,
+                                            letterSpacing = 1.6.sp,
+                                        )
+                                    },
+                                    onClick = { onSelectCategory(category) },
+                                )
+                            }
                         }
                     }
-                }
-                IconButton(onClick = onSettings, modifier = Modifier.size(42.dp)) {
-                    Icon(Icons.Default.Settings, contentDescription = "Settings", tint = FakeIcon, modifier = Modifier.size(25.dp))
+                    IconButton(onClick = onSettings, modifier = Modifier.size(40.dp)) {
+                        Icon(Icons.Default.Settings, contentDescription = "Settings", tint = FakeFaint, modifier = Modifier.size(18.dp))
+                    }
                 }
             }
             if (searchOpen) {
-                BasicTextField(
-                    value = query,
-                    onValueChange = onQueryChange,
-                    singleLine = true,
-                    textStyle = TextStyle(color = FakeText, fontSize = 15.sp),
-                    cursorBrush = SolidColor(FakeFab),
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
-                    decorationBox = { inner ->
-                        if (query.isBlank()) Text("Search", color = FakeMuted, fontSize = 15.sp)
-                        inner()
-                    },
-                )
-                Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(1.dp).background(FakeLine))
+                Column(Modifier.fillMaxWidth().padding(horizontal = 22.dp).padding(bottom = 10.dp)) {
+                    BasicTextField(
+                        value = query,
+                        onValueChange = onQueryChange,
+                        singleLine = true,
+                        textStyle = TextStyle(
+                            color = FakeText,
+                            fontFamily = androidx.compose.ui.text.font.FontFamily.SansSerif,
+                            fontSize = 14.sp,
+                        ),
+                        cursorBrush = SolidColor(FakeFab),
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 7.dp),
+                        decorationBox = { inner ->
+                            if (query.isBlank()) Text(
+                                "SEARCH THE NOTEBOOK",
+                                color = FakeFaint,
+                                fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                                fontSize = 9.sp,
+                                letterSpacing = 1.8.sp,
+                            )
+                            inner()
+                        },
+                    )
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(FakeLine))
+                }
+                Box(Modifier.fillMaxWidth().padding(horizontal = 22.dp).height(1.dp).background(FakeLine))
             }
             if (searchMatches) {
-                Column(Modifier.fillMaxWidth().padding(horizontal = 9.dp).padding(top = 8.dp)) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 22.dp)) {
                     Column(
-                        Modifier.fillMaxWidth().clickable(onClick = onOpenNote).background(FakeCard, RoundedCornerShape(19.dp)).padding(horizontal = 18.dp, vertical = 15.dp),
+                        Modifier.fillMaxWidth().clickable(onClick = onOpenNote).padding(vertical = 15.dp),
                     ) {
-                        Text("10:52 AM", color = Color(0xFFA8A8A8), fontSize = 13.sp)
-                        Text(title, color = FakeText, fontSize = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 5.dp))
-                        Text(body.lineSequence().firstOrNull().orEmpty(), color = Color(0xFF9A9A9A), fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
+                        Text(
+                            "TODAY · 10:52",
+                            color = FakeFaint,
+                            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                            fontSize = 9.sp,
+                            letterSpacing = 1.8.sp,
+                        )
+                        Text(
+                            title,
+                            color = FakeText,
+                            fontFamily = androidx.compose.ui.text.font.FontFamily.Serif,
+                            fontSize = 19.sp,
+                            lineHeight = 23.sp,
+                            letterSpacing = (-0.25).sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(top = 7.dp),
+                        )
+                        Text(
+                            body.lineSequence().firstOrNull().orEmpty(),
+                            color = FakeMuted,
+                            fontFamily = androidx.compose.ui.text.font.FontFamily.SansSerif,
+                            fontSize = 13.sp,
+                            lineHeight = 20.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(top = 4.dp),
+                        )
                     }
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(FakeLine))
                 }
             }
             Spacer(Modifier.weight(1f))
         }
         Surface(
-            modifier = Modifier.align(Alignment.BottomStart).padding(start = 13.dp, bottom = 14.dp).size(62.dp).clickable(onClick = onNewNote),
-            shape = CircleShape,
+            modifier = Modifier.align(Alignment.BottomStart)
+                .padding(start = 22.dp, bottom = 16.dp)
+                .height(44.dp)
+                .clickable(onClick = onNewNote),
+            shape = RoundedCornerShape(2.dp),
             color = FakeFab,
-            contentColor = Color.White,
-            shadowElevation = 6.dp,
+            contentColor = FakeBlack,
+            shadowElevation = 0.dp,
         ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(Icons.Default.Add, contentDescription = "New note", tint = Color.White, modifier = Modifier.size(30.dp))
+            Row(
+                modifier = Modifier.padding(horizontal = 18.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(9.dp),
+            ) {
+                Icon(Icons.Default.Add, contentDescription = null, tint = FakeBlack, modifier = Modifier.size(13.dp))
+                Text(
+                    "NEW NOTE",
+                    color = FakeBlack,
+                    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Medium,
+                    letterSpacing = 1.6.sp,
+                )
             }
         }
     }
@@ -631,63 +733,106 @@ private fun FakeNoteEditor(
 ) {
     Column(modifier.background(FakeBlack)) {
         Row(
-            modifier = Modifier.fillMaxWidth().height(68.dp).padding(horizontal = 8.dp),
+            modifier = Modifier.fillMaxWidth().height(64.dp).padding(start = 12.dp, end = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            IconButton(onClick = onExpand, modifier = Modifier.size(42.dp)) {
-                Icon(if (expanded) Icons.Default.CloseFullscreen else Icons.Default.OpenInFull, contentDescription = if (expanded) "Return to notes list" else "Expand editor", tint = FakeIcon, modifier = Modifier.size(27.dp))
+            IconButton(onClick = onExpand, modifier = Modifier.size(40.dp)) {
+                Icon(
+                    if (expanded) Icons.Default.CloseFullscreen else Icons.Default.OpenInFull,
+                    contentDescription = if (expanded) "Return to notes list" else "Expand editor",
+                    tint = FakeFaint,
+                    modifier = Modifier.size(18.dp),
+                )
             }
             Row(
                 modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconButton(onClick = onUndo, enabled = canUndo, modifier = Modifier.size(42.dp)) {
-                    Icon(Icons.Default.Undo, contentDescription = "Undo", tint = if (canUndo) FakeIcon else FakeIconDim, modifier = Modifier.size(27.dp))
+                IconButton(onClick = onUndo, enabled = canUndo, modifier = Modifier.size(40.dp)) {
+                    Icon(Icons.Default.Undo, contentDescription = "Undo", tint = if (canUndo) FakePaperDim else FakeFaint, modifier = Modifier.size(18.dp))
                 }
-                IconButton(onClick = onRedo, enabled = canRedo, modifier = Modifier.size(42.dp)) {
-                    Icon(Icons.Default.Redo, contentDescription = "Redo", tint = if (canRedo) FakeIcon else FakeIconDim, modifier = Modifier.size(27.dp))
+                IconButton(onClick = onRedo, enabled = canRedo, modifier = Modifier.size(40.dp)) {
+                    Icon(Icons.Default.Redo, contentDescription = "Redo", tint = if (canRedo) FakePaperDim else FakeFaint, modifier = Modifier.size(18.dp))
                 }
-                IconButton(onClick = onAddChecklist, modifier = Modifier.size(42.dp)) {
-                    Icon(Icons.Default.CheckBox, contentDescription = "Insert checklist item", tint = FakeIcon, modifier = Modifier.size(26.dp))
+                IconButton(onClick = onAddChecklist, modifier = Modifier.size(40.dp)) {
+                    Icon(Icons.Default.CheckBox, contentDescription = "Insert checklist item", tint = FakeFaint, modifier = Modifier.size(18.dp))
                 }
-                IconButton(onClick = onVoice, modifier = Modifier.size(42.dp)) {
-                    Icon(Icons.Default.GraphicEq, contentDescription = "Dictate text", tint = FakeIcon, modifier = Modifier.size(26.dp))
+                IconButton(onClick = onVoice, modifier = Modifier.size(40.dp)) {
+                    Icon(Icons.Default.GraphicEq, contentDescription = "Dictate text", tint = FakeFaint, modifier = Modifier.size(18.dp))
                 }
-                IconButton(onClick = onDraw, modifier = Modifier.size(42.dp)) {
-                    Icon(Icons.Default.Brush, contentDescription = "Draw", tint = FakeIcon, modifier = Modifier.size(25.dp))
+                IconButton(onClick = onDraw, modifier = Modifier.size(40.dp)) {
+                    Icon(Icons.Default.Brush, contentDescription = "Draw", tint = FakeFaint, modifier = Modifier.size(18.dp))
                 }
             }
             TextButton(onClick = onFinish, modifier = Modifier.padding(start = 4.dp)) {
-                Text("Finish", color = FakeText, fontSize = 16.sp)
+                Text(
+                    "FINISH",
+                    color = FakeFab,
+                    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Medium,
+                    letterSpacing = 1.6.sp,
+                )
             }
         }
-        Column(Modifier.fillMaxSize().padding(horizontal = 22.dp).padding(top = 12.dp)) {
+        Box(Modifier.fillMaxWidth().height(1.dp).background(FakeLine))
+        Column(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 22.dp).padding(top = 22.dp)) {
             BasicTextField(
                 value = title,
                 onValueChange = onTitleChange,
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-                textStyle = TextStyle(color = if (titleFocused) FakeText else Color(0xFFF0F0F0), fontSize = 26.sp, fontWeight = FontWeight.Bold, lineHeight = 33.sp),
+                textStyle = TextStyle(
+                    color = FakeText,
+                    fontFamily = androidx.compose.ui.text.font.FontFamily.Serif,
+                    fontSize = 28.sp,
+                    fontWeight = FontWeight.Normal,
+                    lineHeight = 40.sp,
+                    letterSpacing = (-0.65).sp,
+                ),
                 cursorBrush = SolidColor(FakeFab),
-                modifier = Modifier.fillMaxWidth().onFocusChanged { onTitleFocus(it.isFocused) },
+                modifier = Modifier.fillMaxWidth().height(40.dp).onFocusChanged { onTitleFocus(it.isFocused) },
                 decorationBox = { inner ->
-                    if (title.isEmpty()) Text("Title", color = FakeMuted, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+                    if (title.isEmpty()) Text(
+                        "Untitled",
+                        color = FakeFaint,
+                        fontFamily = androidx.compose.ui.text.font.FontFamily.Serif,
+                        fontSize = 28.sp,
+                        fontWeight = FontWeight.Normal,
+                        lineHeight = 40.sp,
+                        letterSpacing = (-0.65).sp,
+                        fontStyle = androidx.compose.ui.text.font.FontStyle.Italic,
+                    )
                     inner()
                 },
             )
-            Spacer(Modifier.height(12.dp))
             if (drawingStrokes.isNotEmpty()) {
-                FakeDrawingPreview(drawingStrokes, Modifier.fillMaxWidth().height(100.dp))
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(14.dp))
+                FakeDrawingPreview(drawingStrokes, Modifier.fillMaxWidth().height(96.dp))
+                Spacer(Modifier.height(18.dp))
+            } else {
+                Spacer(Modifier.height(18.dp))
             }
             BasicTextField(
                 value = body,
                 onValueChange = onBodyChange,
-                textStyle = TextStyle(color = if (bodyFocused) Color(0xFFCFCFCF) else FakeMuted, fontSize = 22.sp, lineHeight = 30.sp),
+                textStyle = TextStyle(
+                    color = if (bodyFocused) FakeText else FakePaperDim,
+                    fontFamily = androidx.compose.ui.text.font.FontFamily.SansSerif,
+                    fontSize = 15.sp,
+                    lineHeight = 26.sp,
+                ),
                 cursorBrush = SolidColor(FakeFab),
                 modifier = Modifier.fillMaxWidth().weight(1f).onFocusChanged { onBodyFocus(it.isFocused) },
                 decorationBox = { inner ->
-                    if (body.isEmpty()) Text("Start writing…", color = FakeMuted, fontSize = 22.sp)
+                    if (body.isEmpty()) Text(
+                        "Begin writing…",
+                        color = FakeFaint,
+                        fontFamily = androidx.compose.ui.text.font.FontFamily.SansSerif,
+                        fontSize = 15.sp,
+                        lineHeight = 26.sp,
+                    )
                     inner()
                 },
             )
@@ -697,16 +842,31 @@ private fun FakeNoteEditor(
 
 @Composable
 private fun FakeDrawingPreview(strokes: List<FakeStroke>, modifier: Modifier = Modifier) {
-    Canvas(modifier.clip(RoundedCornerShape(12.dp)).background(Color(0xFF242424))) {
-        val strokeWidth = 3.dp.toPx()
+    Canvas(
+        modifier.clip(RoundedCornerShape(2.dp)).background(Color(0xFF0E0E0E))
+            .border(1.dp, FakeLine, RoundedCornerShape(2.dp)),
+    ) {
+        val strokeWidth = 2.dp.toPx()
         strokes.forEach { stroke ->
             val points = stroke.points.map { Offset(it.x * size.width, it.y * size.height) }
-            if (points.size == 1) drawCircle(FakeText, 4.dp.toPx(), points.first())
+            if (points.size == 1) drawCircle(FakeText, 3.dp.toPx(), points.first())
             else points.zipWithNext().forEach { (start, end) ->
                 drawLine(FakeText, start, end, strokeWidth = strokeWidth, cap = StrokeCap.Round)
             }
         }
     }
+}
+
+@Composable
+private fun EditorialActionLabel(text: String, color: Color = FakeMuted) {
+    Text(
+        text,
+        color = color,
+        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+        fontSize = 9.sp,
+        fontWeight = FontWeight.Medium,
+        letterSpacing = 1.5.sp,
+    )
 }
 
 @Composable
@@ -719,19 +879,28 @@ private fun FakeDrawingDialog(
     Dialog(onDismissRequest = onDismiss) {
         Surface(
             modifier = Modifier.fillMaxWidth().heightIn(min = 330.dp, max = 560.dp),
-            shape = RoundedCornerShape(22.dp),
+            shape = RoundedCornerShape(2.dp),
             color = FakeCard,
+            border = androidx.compose.foundation.BorderStroke(1.dp, FakeLine),
         ) {
-            Column(Modifier.fillMaxSize().padding(16.dp)) {
+            Column(Modifier.fillMaxSize().padding(18.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Drawing", modifier = Modifier.weight(1f), color = FakeText, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-                    TextButton(onClick = { if (strokes.isNotEmpty()) strokes = strokes.dropLast(1) }) { Text("Undo") }
-                    TextButton(onClick = { strokes = emptyList() }) { Text("Clear") }
+                    Text(
+                        "Drawing",
+                        modifier = Modifier.weight(1f),
+                        color = FakeText,
+                        fontFamily = androidx.compose.ui.text.font.FontFamily.Serif,
+                        fontSize = 21.sp,
+                        letterSpacing = (-0.25).sp,
+                    )
+                    TextButton(onClick = { if (strokes.isNotEmpty()) strokes = strokes.dropLast(1) }) { EditorialActionLabel("UNDO") }
+                    TextButton(onClick = { strokes = emptyList() }) { EditorialActionLabel("CLEAR") }
                 }
                 Canvas(
                     modifier = Modifier.weight(1f).fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(Color(0xFF191919))
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(Color(0xFF0B0B0B))
+                        .border(1.dp, FakeLine, RoundedCornerShape(2.dp))
                         .pointerInput(Unit) {
                             fun normalized(point: Offset) = Offset(
                                 if (size.width == 0) 0f else (point.x / size.width).coerceIn(0f, 1f),
@@ -747,18 +916,18 @@ private fun FakeDrawingDialog(
                             )
                         },
                 ) {
-                    val strokeWidth = 4.dp.toPx()
+                    val strokeWidth = 3.dp.toPx()
                     strokes.forEach { stroke ->
                         val points = stroke.points.map { Offset(it.x * size.width, it.y * size.height) }
-                        if (points.size == 1) drawCircle(FakeText, 5.dp.toPx(), points.first())
+                        if (points.size == 1) drawCircle(FakeText, 4.dp.toPx(), points.first())
                         else points.zipWithNext().forEach { (start, end) ->
                             drawLine(FakeText, start, end, strokeWidth = strokeWidth, cap = StrokeCap.Round)
                         }
                     }
                 }
-                Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.End) {
-                    TextButton(onClick = onDismiss) { Text("Cancel") }
-                    TextButton(onClick = { onSave(strokes) }) { Text("Save drawing") }
+                Row(Modifier.fillMaxWidth().padding(top = 14.dp), horizontalArrangement = Arrangement.spacedBy(18.dp, Alignment.End)) {
+                    TextButton(onClick = onDismiss) { EditorialActionLabel("CANCEL", FakeFab) }
+                    TextButton(onClick = { onSave(strokes) }) { EditorialActionLabel("SAVE DRAWING", FakeFab) }
                 }
             }
         }

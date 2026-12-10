@@ -82,7 +82,7 @@ internal fun AppAtmosphere(
             val radius = size.maxDimension * 0.77f
             drawCircle(
                 brush = Brush.radialGradient(
-                    listOf(AppPalette.Accent.copy(alpha = 0.20f * glow), Color(0xFF176C62).copy(alpha = 0.12f), Color.Transparent),
+                    listOf(AppPalette.Accent.copy(alpha = 0.11f * glow), Color(0xFF533A16).copy(alpha = 0.08f), Color.Transparent),
                     center = first,
                     radius = radius,
                 ),
@@ -91,7 +91,7 @@ internal fun AppAtmosphere(
             )
             drawCircle(
                 brush = Brush.radialGradient(
-                    listOf(Color(0xFF42A8A0).copy(alpha = 0.13f * glow), Color(0xFF4356A5).copy(alpha = 0.075f), Color.Transparent),
+                    listOf(Color(0xFFD6B978).copy(alpha = 0.075f * glow), Color(0xFF573E20).copy(alpha = 0.045f), Color.Transparent),
                     center = second,
                     radius = radius * 0.82f,
                 ),
@@ -109,54 +109,26 @@ internal fun AppAtmosphere(
     }
 }
 
-/** Compact animated Notepad glyph used across launch and navigation. */
+/** Small squared editorial monogram used in the app shell and entry screens. */
 @Composable
 internal fun AppBrandMark(modifier: Modifier = Modifier, diameter: Dp = 72.dp) {
-    val motion = rememberInfiniteTransition(label = "brand-mark")
-    val rotation by motion.animateFloat(
-        initialValue = -18f,
-        targetValue = 342f,
-        animationSpec = infiniteRepeatable(tween(9_500, easing = LinearEasing), RepeatMode.Restart),
-        label = "brand-orbit",
-    )
-    val breathe by motion.animateFloat(
-        initialValue = 0.96f,
-        targetValue = 1.04f,
-        animationSpec = infiniteRepeatable(tween(2_100), RepeatMode.Reverse),
-        label = "brand-breathe",
-    )
-    Box(modifier.size(diameter), contentAlignment = Alignment.Center) {
-        Canvas(Modifier.fillMaxSize()) {
-            val center = Offset(this.size.width / 2f, this.size.height / 2f)
-            val radius = this.size.minDimension * 0.43f
-            drawCircle(AppPalette.Accent.copy(alpha = 0.08f), radius * breathe, center)
-            drawCircle(AppPalette.Accent.copy(alpha = 0.25f), radius, center, style = Stroke(this.size.minDimension * 0.018f))
-            drawArc(
-                brush = Brush.sweepGradient(
-                    listOf(Color.Transparent, AppPalette.Accent.copy(alpha = 0.12f), AppPalette.Accent, Color(0xFF85D8E5), Color.Transparent),
-                    center = center,
-                ),
-                startAngle = rotation,
-                sweepAngle = 246f,
-                useCenter = false,
-                topLeft = Offset(center.x - radius, center.y - radius),
-                size = Size(radius * 2, radius * 2),
-                style = Stroke(width = this.size.minDimension * 0.045f),
+    Surface(
+        modifier = modifier.size(diameter),
+        shape = androidx.compose.foundation.shape.RoundedCornerShape(2.dp),
+        color = AppPalette.Background,
+        border = androidx.compose.foundation.BorderStroke(1.dp, AppPalette.Border),
+        shadowElevation = 0.dp,
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Text(
+                "N",
+                color = AppPalette.Accent,
+                fontFamily = androidx.compose.ui.text.font.FontFamily.Serif,
+                fontStyle = androidx.compose.ui.text.font.FontStyle.Italic,
+                fontWeight = FontWeight.Normal,
+                fontSize = (diameter.value * 0.52f).sp,
+                lineHeight = (diameter.value * 0.58f).sp,
             )
-            val angle = rotation * PI / 180.0
-            val orbit = Offset(center.x + (kotlin.math.cos(angle) * radius).toFloat(), center.y + (sin(angle) * radius).toFloat())
-            drawCircle(Color(0xFFBDF5D0), this.size.minDimension * 0.045f, orbit)
-        }
-        Surface(
-            modifier = Modifier.size(diameter * 0.57f).scale(breathe),
-            shape = CircleShape,
-            color = AppPalette.SurfaceElevated.copy(alpha = 0.96f),
-            border = androidx.compose.foundation.BorderStroke(1.dp, AppPalette.Accent.copy(alpha = 0.46f)),
-            shadowElevation = 12.dp,
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(Icons.Default.AutoStories, contentDescription = "Notepad", tint = AppPalette.Accent, modifier = Modifier.size(diameter * 0.29f))
-            }
         }
     }
 }
