@@ -146,6 +146,9 @@ jobs:
             fi
             echo "::error title=Gradle build diagnostic::$diagnostics"
           fi
+          if [[ -d app/build/test-results/testDebugUnitTest ]]; then
+            python3 scripts/summarize-junit-failures.py "$GITHUB_STEP_SUMMARY"
+          fi
           {
             echo '### Build/test log (last 120 lines)'
             echo '```text'
