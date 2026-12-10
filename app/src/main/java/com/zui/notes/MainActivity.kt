@@ -313,7 +313,6 @@ private val accent = AppPalette.Accent
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val sync = remember(db, online?.id) { online?.let { SyncCoordinator(context.applicationContext, db, it) } }
     val secretRestore = remember(online?.id) { online?.let { SecretRestoreCoordinator(context.applicationContext, it) } }
-    val chat = remember(online?.id) { ChatState() }
     LaunchedEffect(secretRestore) {
         if (secretRestore != null) try { secretRestore.restore() } catch (e: CancellationException) { throw e } catch (_: Exception) { }
     }
@@ -337,7 +336,11 @@ private val accent = AppPalette.Accent
                 onBrandTap = revealClassicApp,
                 onOpenMusic = { tab = "Music"; classicAppOpen = true },
                 onOpenBookView = { tab = "Notes"; bookView = true; classicAppOpen = true },
-                onOpenAiChat = { tab = "AI Chat"; classicAppOpen = true },
+                onOpenAiChat = {
+                    tab = "AI Chat"
+                    classicAppOpen = true
+                    online?.let { context.startActivity(KelivoActivity.createIntent(context, it)) }
+                },
             )
         } else {
         Scaffold(containerColor = AppPalette.Background, topBar = {
@@ -354,6 +357,7 @@ private val accent = AppPalette.Accent
                     onTabClick = { name ->
                         tab = name
                         if (name == "Files") context.startActivity(Intent(context, com.twig.app.MainActivity::class.java))
+                        if (name == "AI Chat") online?.let { context.startActivity(KelivoActivity.createIntent(context, it)) }
                     },
                 )
             }
@@ -407,13 +411,12 @@ private val accent = AppPalette.Accent
                         initialUrl = requestedBrowserUrl,
                     )
                     "Notes" -> {
-                        // AnimatedContent hosts a single layout root. Keep the search controls and
-                        // note list in a Column so they cannot overlap or drift in portrait layouts.
-                        var searchFocused by remember { mutableStateOf(false) }
+                        val filtered = notes.filter { (it.title + it.body + it.tags).contains(query, true) }
                         Column(
-                            Modifier.fillMaxSize().padding(top = 22.dp),
-                            verticalArrangement = Arrangement.spacedBy(18.dp),
+                            Modifier.fillMaxSize().padding(top = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
+                            var searchFocused by remember { mutableStateOf(false) }
                             Column(Modifier.fillMaxWidth()) {
                                 BasicTextField(
                                     value = query,
@@ -425,7 +428,7 @@ private val accent = AppPalette.Accent
                                         fontSize = 14.sp,
                                     ),
                                     cursorBrush = SolidColor(AppPalette.Accent),
-                                    modifier = Modifier.fillMaxWidth().padding(bottom = 9.dp)
+                                    modifier = Modifier.fillMaxWidth().padding(bottom = 7.dp)
                                         .onFocusChanged { searchFocused = it.isFocused },
                                     decorationBox = { inner ->
                                         if (query.isEmpty()) Text(
@@ -443,57 +446,70 @@ private val accent = AppPalette.Accent
                                         .background(if (searchFocused) AppPalette.Accent else AppPalette.Border),
                                 )
                             }
-                            Column(Modifier.fillMaxWidth()) {
-                                Row(
-                                    Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(20.dp),
+                            Row(
+                                Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Text(
+                                    if (bookView) "Your library" else "Your space",
+                                    Modifier.weight(1f),
+                                    color = AppPalette.TextPrimary,
+                                    fontFamily = androidx.compose.ui.text.font.FontFamily.Serif,
+                                    fontSize = 20.sp,
+                                    lineHeight = 24.sp,
+                                    letterSpacing = (-0.25).sp,
+                                )
+                                Text(
+                                    "${notes.size} NOTES",
+                                    color = AppPalette.TextFaint,
+                                    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                                    fontSize = 9.sp,
+                                    letterSpacing = 1.5.sp,
+                                )
+                                TextButton(
+                                    onClick = { bookView = !bookView },
+                                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
                                 ) {
-                                    EditorialFilterTab("Notes", selected = !bookView) { bookView = false }
-                                    EditorialFilterTab("Book view", selected = bookView) { bookView = true }
+                                    Text(
+                                        if (bookView) "NOTES" else "BOOK VIEW",
+                                        color = AppPalette.Accent,
+                                        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                                        fontSize = 9.sp,
+                                        letterSpacing = 1.2.sp,
+                                        maxLines = 1,
+                                    )
                                 }
-                                Box(Modifier.fillMaxWidth().height(1.dp).background(AppPalette.BorderSoft))
                             }
-                            val filtered = notes.filter { (it.title + it.body + it.tags).contains(query, true) }
+                            Box(Modifier.fillMaxWidth().height(1.dp).background(AppPalette.BorderSoft))
                             if (bookView) {
-                                BooksScreen(libraryDao, libraryItems, notes, filtered,
-                                    onOpen = { draft.open(it) }, onNew = { draft.open(null, it) },
-                                    onMove = { moveError = ""; moveNote = it }, onDelete = { deleteError = ""; deleteNote = it },
-                                    modifier = Modifier.weight(1f))
+                                BooksScreen(
+                                    libraryDao, libraryItems, notes, filtered,
+                                    onOpen = { draft.open(it) },
+                                    onNew = { draft.open(null, it) },
+                                    onMove = { moveError = ""; moveNote = it },
+                                    onDelete = { deleteError = ""; deleteNote = it },
+                                    modifier = Modifier.weight(1f),
+                                )
                             } else {
-                                Column(Modifier.fillMaxWidth()) {
-                                    Row(
-                                        Modifier.fillMaxWidth().padding(bottom = 10.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Text(
-                                            "Your space",
-                                            Modifier.weight(1f),
-                                            color = AppPalette.TextPrimary,
-                                            fontFamily = androidx.compose.ui.text.font.FontFamily.Serif,
-                                            fontSize = 20.sp,
-                                            lineHeight = 24.sp,
-                                            letterSpacing = (-0.25).sp,
-                                        )
-                                        Text(
-                                            "${notes.size} NOTES",
-                                            color = AppPalette.TextFaint,
-                                            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
-                                            fontSize = 9.sp,
-                                            letterSpacing = 1.8.sp,
-                                        )
-                                    }
-                                    Box(Modifier.fillMaxWidth().height(1.dp).background(AppPalette.BorderSoft))
-                                }
                                 LazyColumn(
                                     modifier = Modifier.weight(1f).fillMaxWidth(),
                                     verticalArrangement = Arrangement.spacedBy(0.dp),
-                                    contentPadding = PaddingValues(bottom = 34.dp),
+                                    contentPadding = PaddingValues(bottom = 88.dp),
                                 ) {
                                     items(filtered, key = { it.id }) { note ->
-                                        NoteCard(note, onOpen = { draft.open(note) }, onMove = { moveError = ""; moveNote = note }, onDelete = { deleteError = ""; deleteNote = note })
+                                        NoteCard(
+                                            note,
+                                            onOpen = { draft.open(note) },
+                                            onMove = { moveError = ""; moveNote = note },
+                                            onDelete = { deleteError = ""; deleteNote = note },
+                                        )
                                     }
-                                    if (notes.isEmpty()) item { EmptyCard("Nothing filed yet.", "The first page is the hardest. Begin with a single line — the rest tends to follow.") }
-                                    else if (filtered.isEmpty()) item { EmptyCard("No matching notes.", "Try another search.") }
+                                    if (notes.isEmpty()) item {
+                                        EmptyCard("Nothing filed yet.", "The first page is the hardest. Begin with a single line — the rest tends to follow.")
+                                    } else if (filtered.isEmpty()) item {
+                                        EmptyCard("No matching notes.", "Try another search.")
+                                    }
                                 }
                             }
                         }
@@ -501,7 +517,10 @@ private val accent = AppPalette.Accent
                     "Calendar" -> CalendarScreen(db) { calendarEditing = it }
                     "Study" -> StudyScreen(db, online?.id, viewModel(key = "study-${online?.id ?: "offline"}"))
                     "Zenith" -> ZenithScreen(db.zenith(), scope)
-                    "AI Chat" -> if (online == null) EmptyCard("AI Chat is online only", "Choose online mode and sign in to use your AI keys and web search.") else AiChatScreen(online, chat, scope, secretRestore?.revision ?: 0, onOpenSettings = { tab = "Settings" })
+                    "AI Chat" -> KelivoAiEntry(
+                        online = online,
+                        onOpen = { session -> context.startActivity(KelivoActivity.createIntent(context, session)) },
+                    )
                     else -> if (online == null || sync == null || secretRestore == null) OfflineSettings() else OnlineSettings(online, sync, secretRestore, db, onExit)
                 }
                 }
@@ -568,19 +587,55 @@ private val accent = AppPalette.Accent
 }
 
 @Composable
-private fun EditorialFilterTab(label: String, selected: Boolean, onClick: () -> Unit) {
+private fun KelivoAiEntry(online: OnlineSession?, onOpen: (OnlineSession) -> Unit) {
+    if (online == null) {
+        EmptyCard(
+            "Kelivo AI is online only",
+            "Sign in to Notepad first. Kelivo will reuse your saved AI keys and account session.",
+        )
+        return
+    }
     Column(
-        Modifier.clickable(onClick = onClick).padding(top = 2.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        Modifier.fillMaxSize().padding(top = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Text(
-            label.uppercase(),
-            color = if (selected) AppPalette.TextPrimary else AppPalette.TextFaint,
+            "YOUR INTEGRATED AI WORKSPACE",
+            color = AppPalette.TextFaint,
             fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
             fontSize = 9.sp,
-            letterSpacing = 1.5.sp,
+            letterSpacing = 1.8.sp,
         )
-        Box(Modifier.fillMaxWidth().height(1.dp).background(if (selected) AppPalette.Accent else Color.Transparent))
+        Text(
+            "Kelivo",
+            color = AppPalette.TextPrimary,
+            fontFamily = androidx.compose.ui.text.font.FontFamily.Serif,
+            fontSize = 30.sp,
+            lineHeight = 36.sp,
+            letterSpacing = (-0.5).sp,
+        )
+        Text(
+            "Open the integrated Kelivo assistant. It shares your Notepad sign-in and saved AI provider keys.",
+            color = AppPalette.TextMuted,
+            fontSize = 14.sp,
+            lineHeight = 22.sp,
+        )
+        Button(
+            onClick = { onOpen(online) },
+            colors = ButtonDefaults.buttonColors(
+                containerColor = AppPalette.Accent,
+                contentColor = AppPalette.OnAccent,
+            ),
+            shape = RoundedCornerShape(2.dp),
+        ) {
+            Text(
+                "OPEN KELIVO AI",
+                fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                fontSize = 10.sp,
+                letterSpacing = 1.5.sp,
+            )
+        }
+        Spacer(Modifier.weight(1f))
     }
 }
 
