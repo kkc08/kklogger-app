@@ -4,7 +4,7 @@ Notepad's Kikusan client connects directly from each Android device to a separat
 
 ## Shared Navidrome/Kikusan login
 
-The Android app uses one saved Navidrome login for both services. Its Navidrome base URL is built into this APK as `https://kk.tail86341f.ts.net:8443`; Kikusan is reached at `https://kk.tail86341f.ts.net:8443/kikusan`. The reverse proxy routes `/` to Navidrome and strips `/kikusan/` before forwarding to Kikusan's authenticated Nginx gateway.
+The Android app uses one saved Navidrome login for both services. Its Navidrome base URL is built into this APK as `https://kk.tail86341f.ts.net:8443/navidrome`; Kikusan is reached at `https://kk.tail86341f.ts.net:8443/kikusan`. Tailscale Funnel terminates TLS on port 8443 and forwards to Caddy; Caddy routes `/navidrome/*` to Navidrome and strips `/kikusan/` before forwarding to Kikusan's authenticated Nginx gateway.
 
 For this to work, the Kikusan HTTPS gateway must accept the same username and password as **any valid Navidrome account**, including accounts created later. The app sends the currently saved Navidrome credentials on Kikusan requests; it does not select or provision a particular server-side user. A fixed `htpasswd` file alone is not sufficient because every account/password change would need manual synchronization. The live server has been reported as configured with dynamic Navidrome validation plus the existing `htpasswd` accounts as a compatibility path. The example integration in [`docs/kikusan-gateway/`](kikusan-gateway/README.md) documents the expected security pattern: strip `Authorization` before forwarding to Kikusan, which must never receive the credentials.
 
