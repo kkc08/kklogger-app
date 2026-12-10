@@ -492,8 +492,8 @@ private val accent = AppPalette.Accent
                                             NoteCard(
                                                 note,
                                                 onOpen = { draft.open(note) },
-                                                onMove = { moveError = ""; moveNote = it },
-                                                onDelete = { deleteError = ""; deleteNote = it },
+                                                onMove = { moveError = ""; moveNote = note },
+                                                onDelete = { deleteError = ""; deleteNote = note },
                                             )
                                         }
                                         if (notes.isEmpty()) item {
