@@ -132,9 +132,16 @@ private fun htmlAttributes(raw: String): Map<String, String> = Regex("([a-zA-Z_:
     .findAll(raw).associate { it.groupValues[1].lowercase() to (it.groupValues[2].ifEmpty { it.groupValues[3] }) }
 
 internal fun parseDuckDuckGoResults(html: String): List<PhoneSearchSource> {
-    val snippets = Regex("(?is)<(div|span|a)\\b([^>]*)>(.*?)</\\1\\s*>").findAll(html).mapNotNull { match ->
-        val classes = htmlAttributes(match.groupValues[2])["class"].orEmpty()
-        if (classes.split(Regex("\\s+")).any { it in setOf("result__snippet", "result-snippet") }) cleanSearchText(match.groupValues[3], 1000).takeIf { it.isNotBlank() } else null
+    val snippets = Regex("(?is)<(div|span|a)\\b([^>]*)>").findAll(html).mapNotNull { opening ->
+        val classes = htmlAttributes(opening.groupValues[2])["class"].orEmpty()
+        if (classes.split(Regex("\\s+")).none { it in setOf("result__snippet", "result-snippet") }) {
+            return@mapNotNull null
+        }
+        val tag = opening.groupValues[1]
+        val close = Regex("(?is)</$tag\\s*>").find(html, opening.range.last + 1)
+            ?: return@mapNotNull null
+        cleanSearchText(html.substring(opening.range.last + 1, close.range.first), 1000)
+            .takeIf { it.isNotBlank() }
     }.toList()
     val seen = mutableSetOf<String>()
     var resultIndex = 0
